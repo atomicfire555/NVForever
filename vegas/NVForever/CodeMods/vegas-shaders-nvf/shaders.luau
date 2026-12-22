@@ -268,18 +268,34 @@ fn mod_post(uv_in: vec2f, scene: vec4f, u: ModPostUniforms) -> vec4f {
         if (amount > 0.0) {
             let scale = u.resolution.y / 1080.0;
             let radius = max(focused * u.params[5].y * 6.0, distant * u.params[4].w * max(u.params[4].z, 1.0) * 1.5) * scale;
+            // Same eleven golden-angle taps. Precompute their unit offsets once instead of
+            // evaluating sin, cos and sqrt per pixel per tap. Angle = k * 2.3999632,
+            // radius = sqrt((k + 0.7) / 11). Keep the engine's default shader budget.
+            const disk = array<vec2f, 11>(
+                vec2f(0.2522624731, 0.0000000000),
+                vec2f(-0.2898764312, 0.2655506134),
+                vec2f(0.0433135629, -0.4935367107),
+                vec2f(0.3528756797, 0.4602633715),
+                vec2f(-0.6436688304, -0.1138557270),
+                vec2f(0.6073758602, -0.3863629699),
+                vec2f(-0.2026055157, 0.7536855340),
+                vec2f(-0.3856231272, -0.7424922585),
+                vec2f(0.8353674412, 0.3050741851),
+                vec2f(-0.8680081367, 0.3583016992),
+                vec2f(0.4180259407, -0.8932980895)
+            );
+            let stride = px * radius;
             var sum = center;
             var bright = center;
             var weight = 1.0;
             for (var k = 0u; k < 11u; k++) {
-                let angle = f32(k) * 2.3999632;
-                let tap = uv + px * vec2f(cos(angle), sin(angle)) * (radius * sqrt((f32(k) + 0.7) / 11.0));
+                let tap = uv + stride * disk[k];
                 // Something sharp in front must not smear into the blur behind it.
                 let near_edge = clamp(1.5 - max(dist - vs_far(tap), 0.0) / (0.15 * dist), 0.0, 1.0);
                 let s = vs_show(tap);
                 sum += s * near_edge;
                 weight += near_edge;
-                bright = select(bright, s, near_edge > 0.5 && vs_luma(s) > vs_luma(bright));
+                bright = select(bright, s, near_edge > 0.5 && dot(s, vec3f(0.2126, 0.7152, 0.0722)) > dot(bright, vec3f(0.2126, 0.7152, 0.0722)));
             }
             sum /= weight;
             let bokeh = select(0.0, 0.6 * focused, vs_luma(bright) > u.params[5].x);
@@ -287,7 +303,7 @@ fn mod_post(uv_in: vec2f, scene: vec4f, u: ModPostUniforms) -> vec4f {
         }
     }
 
-    if (u.params[1].x > 0.0 || u.params[1].y > 0.0 || u.params[1].z > 0.0) {
+    if (any(u.params[1].xyz > vec3f(0.0))) {
         if (u.params[1].y > 0.0) {
             let o = u.params[1].y;
             color = (color + vs_show(uv + o) + vs_show(uv + o * 2.0) + vs_show(uv - o) + vs_show(uv - o * 2.0)) / 5.0;

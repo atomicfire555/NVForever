@@ -874,6 +874,16 @@ fn vegas_shaders_register_and_tick() {
     for name in ["codemod.toml", "config.toml", "main.luau", "shaders.luau"] {
         std::fs::copy(source.join(name), dir.join(name)).unwrap();
     }
+    // A mod can recover from a rejected pass by logging it and continuing. Check each
+    // source here as well, so CI shows the engine's full validation error and pass name.
+    let shaders = std::fs::read_to_string(dir.join("shaders.luau")).unwrap();
+    for key in ["air", "sun", "lens", "grade"] {
+        let marker = format!("VSNF_SHADERS.{key} = [[");
+        let (_, body) = shaders.split_once(marker.as_str()).unwrap();
+        let (wgsl, _) = body.split_once("]]").unwrap();
+        crate::phase3c::compile_post_shader(format!("vs-{key}"), wgsl, 100, &[], Default::default())
+            .unwrap_or_else(|why| panic!("{key}: {why}"));
+    }
     let pkg = Package::open(&dir).unwrap();
     let fixture = WorldFixture::new();
     let mut game = fixture.game();
@@ -881,7 +891,8 @@ fn vegas_shaders_register_and_tick() {
     let mut host = Host::new(None, 7, Duration::ZERO).unwrap();
     host.set_phase3c_host(p3c.clone()).unwrap();
     host.load_package_in_game(&pkg, tmp.path(), None, &mut game).unwrap();
-    assert_eq!(p3c.shaders.lock().unwrap().len(), 4, "all four passes must validate");
+    let keys = p3c.shaders.lock().unwrap().keys().map(|(_, key)| key.clone()).collect::<Vec<_>>();
+    assert_eq!(keys, ["vs-air", "vs-grade", "vs-lens", "vs-sun"]);
     let before = p3c.snapshot().len();
     host.gameplay_stage(&mut game, Some(1.0 / 60.0));
     let mut sizes = Vec::new();
