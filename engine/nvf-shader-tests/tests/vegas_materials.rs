@@ -24,13 +24,30 @@ fn the_block_compiles_in_every_object_pipeline() {
     }
 }
 
+// WESL can emit independent imports in different orders on successive compilations.
+// Its WGSL printer separates declarations by blank lines. Keep each body, its attributes
+// and duplicate declarations intact. Fail explicitly if a block ever spans a separator.
+fn declarations(wgsl: &str) -> Vec<&str> {
+    let mut parts: Vec<_> = wgsl.trim().split("\n\n").collect();
+    for part in &parts {
+        assert_eq!(part.matches('{').count(), part.matches('}').count(), "split WGSL block: {part}");
+    }
+    parts.sort_unstable();
+    parts
+}
+
 /// The def acts only under Physical lighting, and takes the desert calibration's place there.
 #[test]
 fn the_def_changes_nothing_without_physical_lighting() {
     let size = |c: &support::Compiled| c.module.functions.iter().map(|(_, f)| f.expressions.len()).sum::<usize>();
     let mut plain = Compiler::with_ambient_occlusion_hook();
     let (off, on) = (plain.compile("nvf_assets/nif_material.wesl", &[]), plain.compile("nvf_assets/nif_material.wesl", &["NVF_VEGAS_MATERIALS"]));
-    assert_eq!(off.wgsl, on.wgsl);
+    let before = declarations(&off.wgsl);
+    let after = declarations(&on.wgsl);
+    assert_eq!(before.len(), after.len());
+    for (a, b) in before.iter().zip(&after) {
+        assert_eq!(a, b, "Vegas changed a declaration without Physical lighting");
+    }
     let mut physical = Compiler::with_physical_pbr();
     let (off, on) = (physical.compile("nvf_assets/nif_material.wesl", &["NVF_PHYSICAL_PBR"]), physical.compile("nvf_assets/nif_material.wesl", &["NVF_PHYSICAL_PBR", "NVF_VEGAS_MATERIALS"]));
     assert_ne!(size(&off), size(&on));

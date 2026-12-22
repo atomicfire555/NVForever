@@ -4698,6 +4698,21 @@ mod tests {
         Args::try_parse_from(with_default_mode(line)).unwrap()
     }
 
+    /// Compare.cmd must reach the same Goodsprings view with only the material flag changed.
+    #[test]
+    fn vegas_comparison_starts_the_same_noon_scene() {
+        for (keys, vegas) in [("physical-pbr", false), ("physical-pbr,vegas-materials", true)] {
+            let args = parse(&["--data", "Data", "--play", "--cell", "Goodsprings", "--hour", "12",
+                "--still-sky", "--graphics-only", keys]);
+            assert!(args.play && !args.menu && !args.explore && args.still_sky);
+            assert_eq!(args.cell, "Goodsprings");
+            assert_eq!(args.hour, Some(12.0));
+            let graphics = crate::graphics::Graphics::only(args.graphics_only.as_deref().unwrap()).unwrap();
+            assert!(graphics.physical_pbr);
+            assert_eq!(graphics.vegas_materials, vegas);
+        }
+    }
+
     /// #5092: the text overlay starts with the build's tag while the version row is on.
     #[test]
     fn the_first_log_line_names_the_commit() {

@@ -35,6 +35,16 @@ jobs:
         run: |
           $exe = Get-Item engine/target/release/nvforever.exe
           if ($exe.VersionInfo.ProductName -notmatch 'UNOFFICIAL') { throw 'Missing product label' }
+      - name: Start the built program in help mode and confirm its revision
+        shell: python
+        run: |
+          import os, subprocess
+          from pathlib import Path
+          exe = Path("engine/target/release/nvforever.exe").resolve()
+          stamp = ("NVF-BUILD-COMMIT=" + os.environ["GITHUB_SHA"]).encode()
+          assert stamp in exe.read_bytes(), "Built game has the wrong commit"
+          subprocess.run([str(exe), "--help"], timeout=45, check=True)
+          print("Windows executable started and exited successfully at", os.environ["GITHUB_SHA"])
       - name: Generate bundled dependency notices
         shell: bash
         run: python tools/release/third_party_licenses.py --target x86_64-pc-windows-msvc --out engine/target/release/THIRD-PARTY-LICENSES.txt
@@ -110,6 +120,18 @@ jobs:
       - if: matrix.suite == 'shaders'
         working-directory: engine
         run: cargo test --release --locked -p nvf-shader-tests --test vegas_materials --test physical_pbr --test reflection_gate
+      - name: Execute the material shader on Mesa software Vulkan
+        if: matrix.suite == 'shaders'
+        run: |
+          sudo apt-get install -y mesa-vulkan-drivers python3-venv
+          python3 -m venv "$RUNNER_TEMP/vegas-wgpu"
+          py="$RUNNER_TEMP/vegas-wgpu/bin/python"
+          "$py" -m pip install --only-binary=:all: numpy==2.2.6 wgpu==0.31.0
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/vegas-xdg"
+          mkdir -m 700 -p "$XDG_RUNTIME_DIR"
+          export VK_DRIVER_FILES="$(find /usr/share/vulkan/icd.d -name 'lvp*.json' -print -quit)"
+          test -f "$VK_DRIVER_FILES"
+          WGPU_BACKEND_TYPE=Vulkan "$py" vegas/checks/parity.py
 
   package:
     needs: [windows, tools]
