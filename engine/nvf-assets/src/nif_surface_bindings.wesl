@@ -55,8 +55,9 @@ struct NifSurface {
     pipboy_b: vec4<f32>,
     // Landscape anti-tiling (nif_material.rs NifSurface::terrain_repeat): x world units per
     // texture repeat of a landscape material, 0 on every other shape; y an authored set's
-    // metal gain (NifSurface::metal_gain, #2981; 0 on every other material), read by
-    // nif_material.wesl's lift only; z outfit material class (NifSurface::outfit_kind: 0
+    // metal gain (NifSurface::metal_gain, #2981), read by nif_material.wesl's lift only, or a
+    // Vegas Shaders class (NifSurface::vegas_rule), read under NVF_VEGAS_MATERIALS only, 0 on
+    // every other material; z outfit material class (NifSurface::outfit_kind: 0
     // none, 1 leather, 2 cloth, 3 metal); w body skin flag (NifSurface::skin_body: 1 body,
     // 0 head/other).
     terrain: vec4<f32>,

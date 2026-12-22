@@ -2231,6 +2231,23 @@ The movement controls are the tab's own rows (above); after Sprint's stands its 
 - Command-line switches: `--graphics-only`
 - More: docs/design/graphics-enhanced.md §3.26
 
+### `vegas-materials`: Vegas Shaders materials (experimental)
+
+- On the page: On: metal looks like metal; wood, stone and cloth stay dull, as in the Vegas Shaders mod
+  (unofficial port). Needs Physical lighting and a restart.
+- In full: Objects, guns and armour without a material pack's set take their roughness and
+  metal the way Vegas Shaders 1.1.8 works them out from the game's own textures: a table
+  picks a class (gun, wood, rock, chrome, leather, ...) from the texture's path and the
+  shape, and the normal map's highlight mask and the texture's colour do the rest. It
+  replaces Physical lighting's own leather, cloth and metal classes and its dry desert
+  calibration on those shapes. Skin, eyes, hair, the landscape, grass, trees, water,
+  blended glass and distant buildings are untouched. A `VegasShaders.materials.txt` in the
+  NVForever home is read in place of the built-in table.
+  Greyed while Physical lighting is off.
+  Read at the start. Off by default and in every preset.
+- Command-line switches: `--graphics-only`
+- More: docs/design/vegas-shaders.md
+
 ### `ssgi`: Screen-space bounce light (experimental)
 
 - On the page: On: sunlit surfaces, signs and lamps bounce one hop of coloured light onto

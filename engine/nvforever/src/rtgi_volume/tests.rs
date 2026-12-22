@@ -395,7 +395,7 @@ fn only_the_bound_view_has_the_bit() {
 /// view: opaque or alpha to coverage, in a view with the bit, and none of the six flags.
 #[test]
 fn which_surfaces_read() {
-    for set in 0..1u32 << 13 {
+    for set in 0..1u32 << 14 {
         let on = |i: u32| set >> i & 1 == 1;
         let surface = NifSurfaceKey {
             refract: on(0),
@@ -418,6 +418,7 @@ fn which_surfaces_read() {
             eye: false,
             hair: false,
             outfit: false,
+            vegas: on(13),
         };
         let may = !(0..6).any(on);
         for n in 0..8 {

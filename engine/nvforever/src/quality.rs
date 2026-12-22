@@ -252,7 +252,7 @@ const fn effect(enhanced: [Cap; 5]) -> Entry {
 ///
 /// A row whose cost was measured cites it beside its line; the others say "unmeasured". The
 /// costs are each row against a fresh install's value, the rest of the picture unchanged.
-pub const TABLE: [(&str, Entry); 56] = [
+pub const TABLE: [(&str, Entry); 57] = [
     // Shadows.
     ("sun-shadows", Entry::Files),
     ("shadow-filter", Entry::Files),
@@ -305,6 +305,8 @@ pub const TABLE: [(&str, Entry); 56] = [
     // Off in both looks, unmeasured.
     // Slice 2: Off at Low, Medium and Steam Deck.
     ("subsurface-scattering", effect(FREE)),
+    // Off in both looks, unmeasured: the same light loop with other inputs.
+    ("vegas-materials", effect(FREE)),
     // Off in both looks; +3.4 ms GPU (780M) [observed].
     // Slice 2: Off at Low, Medium and Steam Deck.
     ("ssgi", effect(FREE)),

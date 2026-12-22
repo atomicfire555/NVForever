@@ -419,7 +419,7 @@ const MASTERS: [&str; 10] = [
     "CaravanPack.esm",
 ];
 
-/// NVForever: Fallout: New Vegas on your own game data.
+/// NVForever with Vegas Shaders (UNOFFICIAL). Requires your own Fallout: New Vegas data.
 ///
 /// With no argument that chooses a world or a mode it opens on the main menu (as
 /// `--play --menu`). The free-camera explorer needs `--explore`, or `--cell`, `--pos` or
@@ -794,7 +794,7 @@ struct Args {
     /// Instead of --graphics: exactly these improvements on, by the settings page's keys
     /// (ambient-occlusion, fine-shadows, bloom, sharpen, anisotropic, light-shafts,
     /// water-reflections, water-effects, terrain-height-blend, terrain-anti-tiling, terrain-parallax, cloud-shadows, terrain-shadows, heat-haze, desert-haze, volumetric-clouds, volumetric-light, aerial-perspective, night-sky-detail, distant-lights, physical-pbr,
-    /// subsurface-scattering, ssgi, screen-space-reflections, rt-bounce-light, rt-bounce-light-outdoors, rt-lamp-shadows, and mesh-terrain-blend, which no look turns on) and choices (fxaa, smaa or taa instead of --msaa;
+    /// subsurface-scattering, vegas-materials, ssgi, screen-space-reflections, rt-bounce-light, rt-bounce-light-outdoors, rt-lamp-shadows, and mesh-terrain-blend, which no look turns on) and choices (fxaa, smaa or taa instead of --msaa;
     /// shadow-filter-hardware or shadow-filter-temporal; full-detail-7x7 or full-detail-9x9;
     /// distant-objects-8 or distant-objects-12; volumetric-clouds-performance or
     /// volumetric-clouds-high instead of volumetric-clouds, which is Normal; authored-reflections-scene,
@@ -2637,6 +2637,16 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     nvf_assets::authored::set_physical_pbr(physical_pbr);
     let sss = settings::sss_after_ini(graphics.subsurface_scattering, start_given.as_ref());
     nvf_assets::authored::set_sss_enabled(sss);
+    // Vegas Shaders' materials (docs/design/vegas-shaders.md), after Physical lighting, which it
+    // needs; the player's own table in the NVForever home in place of the built-in one.
+    let vegas = settings::vegas_materials_after_ini(graphics.vegas_materials, start_given.as_ref());
+    let (vegas_state, vegas_warnings) = nvf_assets::vegas_materials::set_enabled(vegas, fnv_install::EngineHome::default_root().as_deref());
+    app.add_systems(Startup, move || {
+        info!("Vegas Shaders materials: {vegas_state}");
+        for message in &vegas_warnings {
+            warn!("Vegas Shaders materials: {message}");
+        }
+    });
     // The Texture size row (#3780), before any texture is loaded: read once at the start.
     let mip_skip = texture_size::wanted(start_given.is_some());
     nvf_assets::texture::set_mip_skip(mip_skip);
@@ -2826,7 +2836,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             // Desktop screenshots use exact pixels; Android and iPad UI follow the display
             // density (iPad: its native Retina scale for the full drawable).
             primary_window: Some(Window {
-                title: "NVForever".into(),
+                title: "NVForever with Vegas Shaders (UNOFFICIAL)".into(),
                 mode: if cfg!(uikit) {
                     bevy::window::WindowMode::BorderlessFullscreen(bevy::window::MonitorSelection::Primary)
                 } else {

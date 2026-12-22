@@ -48,6 +48,8 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let mut res = winresource::WindowsResource::new();
         res.set_icon("assets/nvforever.ico");
+        res.set("ProductName", "NVForever with Vegas Shaders (UNOFFICIAL)");
+        res.set("FileDescription", "NVForever with Vegas Shaders (UNOFFICIAL)");
         // Per-monitor DPI aware from the first instruction (`dpiAwareness` PerMonitorV2, the
         // awareness winit asks for once the event loop is made; `dpiAware` true/pm for Windows
         // before 10 1607) [documented: Microsoft Learn, "Application manifests", dpiAware and

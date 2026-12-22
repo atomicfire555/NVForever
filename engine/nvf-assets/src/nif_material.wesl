@@ -1295,7 +1295,7 @@ fn nif_fragment(
     // filters sub-pixel normal variance so rocky ridges and cracked roads do not sparkle wet
     // at low grazing sun angles. Authored PBR sets, env-mapped metals, glass, outfits, skin,
     // eyes, hair, and display-value lighting are untouched.
-    @if(NVF_PHYSICAL_PBR && !PREPASS_PIPELINE && !NVF_SKIN_SSS && !NVF_EYE && !NVF_HAIR && !NVF_OUTFIT && !BLEND_MULTIPLY) {
+    @if(NVF_PHYSICAL_PBR && !PREPASS_PIPELINE && !NVF_SKIN_SSS && !NVF_EYE && !NVF_HAIR && !NVF_OUTFIT && !NVF_VEGAS_MATERIALS && !BLEND_MULTIPLY) {
         let desert_dndx = dpdx(pbr_input.N);
         let desert_dndy = dpdy(pbr_input.N);
         let desert_n_var = dot(desert_dndx, desert_dndx) + dot(desert_dndy, desert_dndy);
@@ -1327,6 +1327,60 @@ fn nif_fragment(
             pbr_input.material.perceptual_roughness = clamp(sqrt(a_filtered), r_cal, 0.98);
             pbr_input.material.reflectance = min(pbr_input.material.reflectance, vec3(0.38));
         }
+    }
+    // NVF_VEGAS_MATERIALS (vegas_materials.rs, the row `vegas-materials`): roughness, dielectric
+    // reflectance and metal as Vegas Shaders 1.1.8 works them out from the game's own data
+    // [UNOFFICIAL port of its Object.hlsl: BridgeSetup, getRoughness, getMetalMask,
+    // getDerivedMetallic, getMetalFade, getMetalRoughness; docs/design/vegas-shaders.md].
+    @if(NVF_VEGAS_MATERIALS && NVF_PHYSICAL_PBR && !PREPASS_PIPELINE && !BLEND_MULTIPLY) let vegas_dndx = dpdx(pbr_input.N);
+    @if(NVF_VEGAS_MATERIALS && NVF_PHYSICAL_PBR && !PREPASS_PIPELINE && !BLEND_MULTIPLY) let vegas_dndy = dpdy(pbr_input.N);
+    @if(NVF_VEGAS_MATERIALS && NVF_PHYSICAL_PBR && !PREPASS_PIPELINE && !BLEND_MULTIPLY && VERTEX_UVS_A) let vegas_alpha = normal_map_texel(in.instance_index, (standard_material(in.instance_index).uv_transform * vec3(in.uv, 1.0)).xy).a;
+    @if(NVF_VEGAS_MATERIALS && NVF_PHYSICAL_PBR && !PREPASS_PIPELINE && !BLEND_MULTIPLY) if surface.emissive_rule.w < 0.5 && surface.terrain.y > 0.5 {
+        let rule = u32(surface.terrain.y);
+        let mask_source = rule & 3u;
+        var mask = select(0.25, 0.0, mask_source == 2u);
+        @if(VERTEX_UVS_A) if mask_source == 0u { mask = saturate(vegas_alpha); }
+        let rule_smooth = f32((rule >> 2u) & 63u) / 63.0;
+        let rule_rough = f32((rule >> 8u) & 63u) / 63.0;
+        let has_range = rule_smooth <= rule_rough;
+        let metal_code = (rule >> 14u) & 31u;
+        let replaces = ((rule >> 19u) & 1u) != 0u;
+        let reflections = f32((rule >> 20u) & 15u) * 0.1;
+        // The game's highlight, a Blinn-Phong one of power n and strength `mask`, as the GGX
+        // one of the same width and peak: alpha squared = 2 / (n + 2), which is the material's
+        // roughness to the fourth (nif_spawn.rs `gloss_roughness`; n clamped to 2..2048).
+        let bridge_rough = clamp(pbr_input.material.perceptual_roughness, 0.17673356, 0.8408964);
+        let a2 = bridge_rough * bridge_rough * bridge_rough * bridge_rough;
+        let bridge_f0 = min(4.0 * a2 * mask, 1.0);
+        let t = select(saturate(mask * 25.0), 0.0, replaces);
+        // A plain material cannot reflect more than 0.04 head on: what the game's highlight has
+        // over that widens it instead.
+        let bridge_weight = t * saturate(0.04 / max(2.0 * a2, 1e-4));
+        let own_rough = select(max(max(0.043, 1.0 - mask), min(bridge_rough, 0.4)), mix(rule_smooth, rule_rough, 1.0 - mask), has_range);
+        let plain_rough = mix(own_rough, bridge_rough, bridge_weight);
+        // Metal: grey colour (of the texture as stored) is metal, partly; the mask makes it
+        // fully metal and polished. "31" is metal whatever its colour.
+        let stored = pow(max(pbr_input.material.base_color.rgb, vec3(0.0)), vec3(1.0 / 2.2));
+        let peak = max(stored.r, max(stored.g, stored.b));
+        let chroma = (peak - min(stored.r, min(stored.g, stored.b))) / max(peak, 0.001);
+        let greyness = 1.0 - smoothstep(0.25, 0.55, chroma);
+        let metal_mask = smoothstep(0.05, 0.45, mask);
+        var bare_metal = 0.0;
+        @if(FIRST_PERSON_DEPTH) bare_metal = 0.45;
+        var metal = saturate(greyness * mix(bare_metal, 1.0, metal_mask) * f32(metal_code) / 30.0);
+        metal = select(metal, 1.0, metal_code == 31u);
+        metal *= 1.0 - smoothstep(1200.0, 2000.0, distance(view.world_position, in.world_position.xyz));
+        let polish = mix(select(0.36, rule_rough, has_range), select(0.16, rule_smooth, has_range), metal_mask);
+        let metal_rough = mix(polish, min(polish, bridge_rough), t * metal_mask);
+        // Shimmer: the normals' change across a pixel widens the highlight.
+        let n_var = dot(vegas_dndx, vegas_dndx) + dot(vegas_dndy, vegas_dndy);
+        let r = mix(plain_rough, metal_rough, metal);
+        pbr_input.material.perceptual_roughness = sqrt(saturate(r * r + min(0.045, 0.08 * n_var)));
+        pbr_input.material.reflectance = vec3(sqrt(mix(0.04, min(bridge_f0, 0.04), t) / 0.16));
+        pbr_input.material.metallic = metal;
+        // A metal reflects its surroundings at 0.75 of the class's share; every other surface
+        // keeps the engine's.
+        pbr_input.specular_occlusion = pbr_input.specular_occlusion * mix(1.0, min(0.75 * reflections, 1.0), metal);
     }
     // NVF_PBR_PARALLAX_MASK (nvf-assets authored.rs `parallax_mask`, a development switch, off
     // unless NVF_PBR_PARALLAX_MASK=1 at the start): an alpha-tested shape may carry a height
@@ -1764,6 +1818,8 @@ fn nif_fragment(
             @if(NVF_OUTFIT && NVF_PHYSICAL_PBR) if surface.emissive_rule.w < 0.5 && surface.terrain.z >= 2.5 {
                 reflection *= 0.25;
             }
+            // The metal above reflects its surroundings already (Vegas Shaders' EnvMaps WithMetal).
+            @if(NVF_VEGAS_MATERIALS && NVF_PHYSICAL_PBR && !PREPASS_PIPELINE && !BLEND_MULTIPLY) reflection *= mix(1.0, 0.25, pbr_input.material.metallic);
             out.color = vec4(out.color.rgb + reflection, out.color.a);
         }
     } else {

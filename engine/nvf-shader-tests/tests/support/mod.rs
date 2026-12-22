@@ -335,6 +335,40 @@ impl Compiler {
                 })
                 .map(ShaderDefVal::from),
         );
+        // Stored height layout, non-subdivided. Keep these compiler inputs aligned
+        // with nvf-assets nif_surface_blend::blend_shader_defs(HeightLayout::STORED).
+        if extra.contains(&"MESH_TERRAIN_BLEND") {
+            definitions.extend([
+                ShaderDefVal::UInt("MESH_TERRAIN_GRID".into(), 32),
+                ShaderDefVal::UInt("MESH_TERRAIN_SUB".into(), 1),
+                ShaderDefVal::UInt("MESH_TERRAIN_HEIGHT_TILE_WIDTH".into(), 192),
+                ShaderDefVal::UInt("MESH_TERRAIN_HEIGHT_TILE_HEIGHT".into(), 33),
+                ShaderDefVal::UInt("MESH_TERRAIN_CELL_SIZE".into(), 4_096),
+                ShaderDefVal::UInt("MESH_TERRAIN_SPACING".into(), 128),
+                ShaderDefVal::UInt("MESH_TERRAIN_COS_FULL_E6".into(), 819_152),
+                ShaderDefVal::UInt("MESH_TERRAIN_COS_NONE_E6".into(), 965_926),
+                ShaderDefVal::UInt("MESH_TERRAIN_PENETRATION_E6".into(), 2_000_000),
+                ShaderDefVal::UInt("MESH_TERRAIN_V2_COS_PARALLEL_E6".into(), 996_195),
+                ShaderDefVal::UInt("MESH_TERRAIN_V2_COS_STEEP_E6".into(), 258_819),
+                ShaderDefVal::UInt("MESH_TERRAIN_STEEP_COS_FULL_E6".into(), 500_000),
+                ShaderDefVal::UInt("MESH_TERRAIN_STEEP_COS_NONE_E6".into(), 173_648),
+                ShaderDefVal::UInt("MESH_TERRAIN_ROUGHNESS_E6".into(), 950_000),
+                ShaderDefVal::UInt("MESH_TERRAIN_REFLECTANCE_E6".into(), 200_000),
+                ShaderDefVal::UInt("MESH_TERRAIN_HEIGHT_WIDTH".into(), 576),
+                ShaderDefVal::UInt("MESH_TERRAIN_DETAIL_ROW".into(), 99),
+                ShaderDefVal::UInt("MESH_TERRAIN_DETAIL_QUADRANT_WORDS".into(), 32),
+                ShaderDefVal::UInt("MESH_TERRAIN_DETAIL_VERTEX_WORDS".into(), 11),
+                ShaderDefVal::UInt("MESH_TERRAIN_DETAIL_QUADRANTS".into(), 36),
+                ShaderDefVal::UInt("MESH_TERRAIN_QUAD_VERTICES".into(), 289),
+                ShaderDefVal::UInt("MESH_TERRAIN_DETAIL_MAX_OVERLAYS".into(), 12),
+                ShaderDefVal::UInt("MESH_TERRAIN_PALETTE_IMAGES".into(), 384),
+                ShaderDefVal::UInt("MESH_TERRAIN_PALETTE_ENTRIES".into(), 400),
+                ShaderDefVal::UInt("MESH_TERRAIN_DETAIL_NEAR".into(), 2_048),
+                ShaderDefVal::UInt("MESH_TERRAIN_DETAIL_FAR".into(), 4_096),
+                ShaderDefVal::UInt("MESH_TERRAIN_FLAG_TWO_COMPONENT".into(), 64),
+                ShaderDefVal::UInt("MESH_TERRAIN_FLAG_FLIP_Y".into(), 128),
+            ]);
+        }
         definitions.extend([
             ShaderDefVal::UInt("MATERIAL_BIND_GROUP".into(), 3),
             ShaderDefVal::UInt("MAX_CASCADES_PER_LIGHT".into(), 4),

@@ -1,0 +1,1343 @@
+[fog_enabled]
+type = "bool"
+default = true
+label = "Near fog"
+category = "1 Near fog"
+description = "A thin haze over the near and middle distance, outdoors. [VolumetricFog.NearFog] Enabled"
+
+[fog_opacity]
+type = "float"
+default = 0.18
+min = 0.0
+max = 0.85
+widget = "slider"
+step = 0.01
+decimals = 2
+label = "Opacity"
+category = "1 Near fog"
+description = "The most the haze can cover. NearFog Opacity"
+
+[fog_start]
+type = "float"
+default = 250.0
+min = 0.0
+max = 10000.0
+widget = "slider"
+step = 50.0
+decimals = 0
+label = "Start distance"
+category = "1 Near fog"
+description = "Game units (70 = 1 m) before the haze begins. NearFog StartDistance"
+
+[fog_range]
+type = "float"
+default = 4500.0
+min = 200.0
+max = 40000.0
+widget = "slider"
+step = 100.0
+decimals = 0
+label = "Range"
+category = "1 Near fog"
+description = "Distance over which it builds up. NearFog Range"
+
+[fog_height_falloff]
+type = "float"
+default = 0.45
+min = 0.0
+max = 1.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Height falloff"
+category = "1 Near fog"
+description = "How strongly it thins above eye level. NearFog HeightFalloff"
+
+[fog_sun_scatter]
+type = "float"
+default = 0.45
+min = 0.0
+max = 2.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Sun scatter"
+category = "1 Near fog"
+description = "Warm light in the haze when you look toward the sun. NearFog SunScatter"
+
+[fog_noise]
+type = "float"
+default = 0.35
+min = 0.0
+max = 1.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Drifting patches"
+category = "1 Near fog"
+description = "NearFog NoiseStrength"
+
+[fog_night]
+type = "float"
+default = 0.65
+min = 0.0
+max = 2.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Night amount"
+category = "1 Near fog"
+description = "NearFog NightScale"
+
+[fog_clear]
+type = "float"
+default = 0.15
+min = 0.0
+max = 1.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Clear weather amount"
+category = "1 Near fog"
+description = "NearFog ClearWeatherScale"
+
+[fog_foggy]
+type = "float"
+default = 1.6
+min = 0.0
+max = 3.0
+widget = "slider"
+step = 0.1
+decimals = 1
+label = "Foggy weather amount"
+category = "1 Near fog"
+description = "NearFog FoggyWeatherScale"
+
+[fog_saturation]
+type = "float"
+default = 0.85
+min = 0.0
+max = 2.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Colour saturation"
+category = "1 Near fog"
+description = "NearFog Saturation"
+
+[rays_enabled]
+type = "bool"
+default = true
+label = "God rays"
+category = "2 God rays"
+description = "Light shafts from the sun. Turn off NVForever's own Sun shafts when this is on, or you get both. [GodRays]"
+
+[rays_day]
+type = "float"
+default = 1.0
+min = 0.0
+max = 4.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Day strength"
+category = "2 God rays"
+description = "GodRays DayMultiplier"
+
+[rays_night]
+type = "float"
+default = 0.5
+min = 0.0
+max = 4.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Dusk and dawn strength"
+category = "2 God rays"
+description = "GodRays NightMultiplier"
+
+[rays_intensity]
+type = "float"
+default = 1.0
+min = 0.0
+max = 4.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Ray intensity"
+category = "2 God rays"
+description = "GodRays RayIntensity"
+
+[rays_length]
+type = "float"
+default = 1.0
+min = 0.0
+max = 3.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Ray length"
+category = "2 God rays"
+description = "GodRays RayLength"
+
+[rays_luminance]
+type = "float"
+default = 0.8
+min = 0.0
+max = 3.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Brightness threshold"
+category = "2 God rays"
+description = "Lower lets more of the sky cast rays. GodRays Luminance"
+
+[rays_time]
+type = "bool"
+default = false
+label = "Strongest near sunset"
+category = "2 God rays"
+description = "GodRays TimeEnabled"
+
+[rays_tint]
+type = "float"
+default = 0.0
+min = 0.0
+max = 1.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Custom colour amount"
+category = "2 God rays"
+description = "0 uses the sun's colour. GodRays Saturate"
+
+[rays_r]
+type = "float"
+default = 1.0
+min = 0.0
+max = 1.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Custom colour red"
+category = "2 God rays"
+description = "GodRays RayR"
+
+[rays_g]
+type = "float"
+default = 1.0
+min = 0.0
+max = 1.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Custom colour green"
+category = "2 God rays"
+description = "GodRays RayG"
+
+[rays_b]
+type = "float"
+default = 1.0
+min = 0.0
+max = 1.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Custom colour blue"
+category = "2 God rays"
+description = "GodRays RayB"
+
+[glare_enabled]
+type = "bool"
+default = false
+label = "Sun glare"
+category = "3 Sun glare"
+description = "Halo, starburst and streak round the sun. [SunGlare]"
+
+[glare_strength]
+type = "float"
+default = 1.5
+min = 0.0
+max = 10.0
+widget = "slider"
+step = 0.1
+decimals = 1
+label = "Strength"
+category = "3 Sun glare"
+description = "SunGlare Strength"
+
+[glare_halo_size]
+type = "float"
+default = 0.02
+min = 0.002
+max = 0.5
+widget = "slider"
+step = 0.005
+decimals = 3
+label = "Halo size"
+category = "3 Sun glare"
+description = "SunGlare HaloSize"
+
+[glare_halo]
+type = "float"
+default = 1.0
+min = 0.0
+max = 10.0
+widget = "slider"
+step = 0.1
+decimals = 1
+label = "Halo strength"
+category = "3 Sun glare"
+description = "SunGlare HaloStrength"
+
+[glare_spikes]
+type = "float"
+default = 16.0
+min = 0.0
+max = 16.0
+widget = "slider"
+step = 2.0
+decimals = 0
+label = "Starburst points"
+category = "3 Sun glare"
+description = "SunGlare Spikes"
+
+[glare_spike_length]
+type = "float"
+default = 0.08
+min = 0.005
+max = 1.0
+widget = "slider"
+step = 0.01
+decimals = 2
+label = "Point length"
+category = "3 Sun glare"
+description = "SunGlare SpikeLength"
+
+[glare_spike_width]
+type = "float"
+default = 0.0014
+min = 0.0003
+max = 0.05
+widget = "slider"
+step = 0.0001
+decimals = 4
+label = "Point width"
+category = "3 Sun glare"
+description = "SunGlare SpikeWidth"
+
+[glare_spike]
+type = "float"
+default = 2.5
+min = 0.0
+max = 10.0
+widget = "slider"
+step = 0.1
+decimals = 1
+label = "Point strength"
+category = "3 Sun glare"
+description = "SunGlare SpikeStrength"
+
+[glare_rotation]
+type = "float"
+default = 14.0
+min = 0.0
+max = 180.0
+widget = "slider"
+step = 1.0
+decimals = 0
+label = "Rotation"
+category = "3 Sun glare"
+description = "SunGlare SpikeRotation"
+
+[glare_streak_length]
+type = "float"
+default = 0.45
+min = 0.01
+max = 2.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Streak length"
+category = "3 Sun glare"
+description = "SunGlare StreakLength"
+
+[glare_streak_width]
+type = "float"
+default = 0.003
+min = 0.0003
+max = 0.05
+widget = "slider"
+step = 0.0005
+decimals = 4
+label = "Streak width"
+category = "3 Sun glare"
+description = "SunGlare StreakWidth"
+
+[glare_streak]
+type = "float"
+default = 0.9
+min = 0.0
+max = 10.0
+widget = "slider"
+step = 0.1
+decimals = 1
+label = "Streak strength"
+category = "3 Sun glare"
+description = "SunGlare StreakStrength"
+
+[glare_chromatic]
+type = "float"
+default = 0.25
+min = 0.0
+max = 1.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Rainbow colour"
+category = "3 Sun glare"
+description = "SunGlare Chromatic"
+
+[glare_sun_size]
+type = "float"
+default = 0.012
+min = 0.002
+max = 0.1
+widget = "slider"
+step = 0.002
+decimals = 3
+label = "Sun patch size"
+category = "3 Sun glare"
+description = "The patch round the sun checked for cover. SunGlare SunSize"
+
+[glare_sunset]
+type = "float"
+default = 0.6
+min = 0.0
+max = 4.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Sunset strength"
+category = "3 Sun glare"
+description = "SunGlare SunsetStrength"
+
+[dof_enabled]
+type = "bool"
+default = false
+label = "Autofocus"
+category = "4 Depth of field"
+description = "Blurs what is out of focus; the focus follows the crosshair. [DepthOfField] Enabled"
+
+[dof_hyperfocal]
+type = "float"
+default = 1.5
+min = 0.1
+max = 20.0
+widget = "slider"
+step = 0.1
+decimals = 1
+label = "Focus limit"
+category = "4 Depth of field"
+description = "Thousands of game units. Focused beyond this, only near things blur. DepthOfField BlurFallOff"
+
+[dof_radius]
+type = "float"
+default = 1.5
+min = 0.0
+max = 10.0
+widget = "slider"
+step = 0.1
+decimals = 1
+label = "Blur size"
+category = "4 Depth of field"
+description = "DepthOfField Radius"
+
+[dof_bokeh]
+type = "float"
+default = 0.8
+min = 0.0
+max = 1.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Highlight threshold"
+category = "4 Depth of field"
+description = "Brighter spots than this turn into discs. DepthOfField DiameterRange"
+
+[dof_near_cut]
+type = "float"
+default = 100.0
+min = 0.0
+max = 1000.0
+widget = "slider"
+step = 10.0
+decimals = 0
+label = "Near cutoff"
+category = "4 Depth of field"
+description = "Keeps the weapon sharp. DepthOfField NearBlurCutOff"
+
+[dof_speed]
+type = "float"
+default = 0.25
+min = 0.02
+max = 2.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Focus time"
+category = "4 Depth of field"
+description = "Seconds the focus takes to follow. New in this port."
+
+[dof_distant]
+type = "bool"
+default = false
+label = "Distant blur"
+category = "4 Depth of field"
+description = "Softens far terrain to hide LOD. Works without autofocus. DepthOfField DistantBlur"
+
+[dof_distant_start]
+type = "float"
+default = 30000.0
+min = 0.0
+max = 200000.0
+widget = "slider"
+step = 1000.0
+decimals = 0
+label = "Distant blur start"
+category = "4 Depth of field"
+description = "DepthOfField DistantBlurStartRange"
+
+[dof_distant_end]
+type = "float"
+default = 150000.0
+min = 1000.0
+max = 200000.0
+widget = "slider"
+step = 1000.0
+decimals = 0
+label = "Distant blur end"
+category = "4 Depth of field"
+description = "DepthOfField DistantBlurEndRange"
+
+[dof_distant_strength]
+type = "float"
+default = 1.0
+min = 0.0
+max = 4.0
+widget = "slider"
+step = 0.1
+decimals = 1
+label = "Distant blur strength"
+category = "4 Depth of field"
+description = "DepthOfField DistantBlurStrength"
+
+[dof_distant_radius]
+type = "float"
+default = 1.0
+min = 0.0
+max = 10.0
+widget = "slider"
+step = 0.1
+decimals = 1
+label = "Distant blur size"
+category = "4 Depth of field"
+description = "DepthOfField BaseBlurRadius"
+
+[sharp_enabled]
+type = "bool"
+default = false
+label = "Sharpening"
+category = "5 Sharpening"
+description = "[Sharpening]"
+
+[sharp_strength]
+type = "float"
+default = 0.75
+min = 0.0
+max = 2.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Strength"
+category = "5 Sharpening"
+description = "Sharpening Strength"
+
+[sharp_distance]
+type = "float"
+default = 2.0
+min = 0.1
+max = 20.0
+widget = "slider"
+step = 0.1
+decimals = 1
+label = "Fade distance"
+category = "5 Sharpening"
+description = "Thousands of game units. Sharpening Offset"
+
+[sharp_cas]
+type = "bool"
+default = false
+label = "Use AMD CAS"
+category = "5 Sharpening"
+description = "Sharpening CAS"
+
+[water_enabled]
+type = "bool"
+default = true
+label = "Water on the lens"
+category = "6 Screen states"
+description = "A short ripple when you come out of water. [WaterLens]"
+
+[water_amount]
+type = "float"
+default = 0.1
+min = 0.0
+max = 1.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Water amount"
+category = "6 Screen states"
+description = "WaterLens Amount"
+
+[water_viscosity]
+type = "float"
+default = 0.05
+min = 0.0
+max = 1.0
+widget = "slider"
+step = 0.01
+decimals = 2
+label = "Water viscosity"
+category = "6 Screen states"
+description = "WaterLens Viscosity"
+
+[water_time_a]
+type = "float"
+default = 0.1
+min = 0.0
+max = 2.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Ripple speed A"
+category = "6 Screen states"
+description = "WaterLens TimeMultA"
+
+[water_time_b]
+type = "float"
+default = 0.2
+min = 0.0
+max = 2.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Ripple speed B"
+category = "6 Screen states"
+description = "WaterLens TimeMultB"
+
+[low_enabled]
+type = "bool"
+default = false
+label = "Low health look"
+category = "6 Screen states"
+description = "Grey, blurred and dark at low health. [LowHF]"
+
+[low_health]
+type = "float"
+default = 0.5
+min = 0.01
+max = 1.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Health limit"
+category = "6 Screen states"
+description = "Starts below this share of full health. LowHF HealthLimit"
+
+[low_fatigue]
+type = "float"
+default = 0.25
+min = 0.01
+max = 1.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Fatigue limit"
+category = "6 Screen states"
+description = "LowHF FatigueLimit"
+
+[low_grey]
+type = "float"
+default = 1.0
+min = 0.0
+max = 2.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Grey"
+category = "6 Screen states"
+description = "LowHF LumaMultiplier"
+
+[low_blur]
+type = "float"
+default = 0.2
+min = 0.0
+max = 2.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Blur"
+category = "6 Screen states"
+description = "LowHF BlurMultiplier"
+
+[low_vignette]
+type = "float"
+default = 1.0
+min = 0.0
+max = 3.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Dark edges"
+category = "6 Screen states"
+description = "LowHF VignetteMultiplier"
+
+[low_darkness]
+type = "float"
+default = 1.0
+min = 0.0
+max = 2.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Brightness floor"
+category = "6 Screen states"
+description = "Higher is less dark. LowHF DarknessMultiplier"
+
+[cinema_enabled]
+type = "bool"
+default = true
+label = "Film look"
+category = "7 Film look"
+description = "[Cinema]. The letterbox bars are not ported."
+
+[cinema_chroma]
+type = "float"
+default = 1.0
+min = 0.0
+max = 10.0
+widget = "slider"
+step = 0.1
+decimals = 1
+label = "Lens colour split"
+category = "7 Film look"
+description = "Cinema ChromaticAberration"
+
+[cinema_grain]
+type = "float"
+default = 0.3
+min = 0.0
+max = 5.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Film grain"
+category = "7 Film look"
+description = "Cinema FilmGrainAmount"
+
+[cinema_overlay]
+type = "float"
+default = 0.1
+min = 0.0
+max = 1.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Overlay"
+category = "7 Film look"
+description = "Cinema OverlayStrength"
+
+[cinema_vignette]
+type = "float"
+default = 1.2
+min = 0.0
+max = 3.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Vignette darkness"
+category = "7 Film look"
+description = "Cinema VignetteDarkness"
+
+[cinema_vignette_radius]
+type = "float"
+default = 0.6
+min = 0.01
+max = 1.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Vignette radius"
+category = "7 Film look"
+description = "Cinema VignetteRadius"
+
+[color_enabled]
+type = "bool"
+default = false
+label = "Colour grade"
+category = "8 Colour grade"
+description = "[Coloring.Default]"
+
+[color_strength]
+type = "float"
+default = 0.5
+min = 0.0
+max = 1.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Strength"
+category = "8 Colour grade"
+description = "Coloring Strength"
+
+[color_base_gamma]
+type = "float"
+default = 1.6
+min = 0.1
+max = 4.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Base gamma"
+category = "8 Colour grade"
+description = "Coloring BaseGamma"
+
+[color_effect_gamma]
+type = "float"
+default = 0.9
+min = 0.1
+max = 4.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Effect gamma"
+category = "8 Colour grade"
+description = "Coloring EffectGamma"
+
+[color_effect_gamma_r]
+type = "float"
+default = 1.0
+min = 0.1
+max = 4.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Effect gamma red"
+category = "8 Colour grade"
+description = "Coloring EffectGammaR"
+
+[color_effect_gamma_g]
+type = "float"
+default = 1.0
+min = 0.1
+max = 4.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Effect gamma green"
+category = "8 Colour grade"
+description = "Coloring EffectGammaG"
+
+[color_effect_gamma_b]
+type = "float"
+default = 1.0
+min = 0.1
+max = 4.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Effect gamma blue"
+category = "8 Colour grade"
+description = "Coloring EffectGammaB"
+
+[color_curve]
+type = "float"
+default = 1.2
+min = 0.0
+max = 10.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Curve"
+category = "8 Colour grade"
+description = "Coloring ColorCurve"
+
+[color_curve_r]
+type = "float"
+default = 0.9
+min = 0.0
+max = 10.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Curve red"
+category = "8 Colour grade"
+description = "Coloring ColorCurveR"
+
+[color_curve_g]
+type = "float"
+default = 1.0
+min = 0.0
+max = 10.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Curve green"
+category = "8 Colour grade"
+description = "Coloring ColorCurveG"
+
+[color_curve_b]
+type = "float"
+default = 1.0
+min = 0.0
+max = 10.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Curve blue"
+category = "8 Colour grade"
+description = "Coloring ColorCurveB"
+
+[color_bleach]
+type = "float"
+default = 0.1
+min = 0.0
+max = 1.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Bleach"
+category = "8 Colour grade"
+description = "Coloring Bleach"
+
+[color_bleach_luma]
+type = "float"
+default = 0.2
+min = 0.0
+max = 1.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Bleach brightness"
+category = "8 Colour grade"
+description = "Coloring BleachLuma"
+
+[color_contrast]
+type = "float"
+default = 0.8
+min = 0.0
+max = 2.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Contrast"
+category = "8 Colour grade"
+description = "Coloring Contrast"
+
+[color_fade]
+type = "float"
+default = 0.0
+min = 0.0
+max = 1.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Fade"
+category = "8 Colour grade"
+description = "Coloring Fade"
+
+[color_linearization]
+type = "float"
+default = 1.1
+min = 0.1
+max = 4.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Linearization"
+category = "8 Colour grade"
+description = "Coloring Linearization"
+
+[color_saturation]
+type = "float"
+default = -0.1
+min = -1.0
+max = 1.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Saturation"
+category = "8 Colour grade"
+description = "Negative is more colourful. Coloring Saturation"
+
+[day_brightness]
+type = "float"
+default = 1.0
+min = 0.0
+max = 3.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Brightness"
+category = "9a Image adjust, day"
+description = "[ImageAdjust.Main] Brightness"
+
+[day_contrast]
+type = "float"
+default = 1.0
+min = 0.0
+max = 2.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Contrast"
+category = "9a Image adjust, day"
+description = "[ImageAdjust.Main] Contrast"
+
+[day_saturation]
+type = "float"
+default = 1.0
+min = 0.0
+max = 2.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Saturation"
+category = "9a Image adjust, day"
+description = "[ImageAdjust.Main] Saturation"
+
+[day_strength]
+type = "float"
+default = 1.0
+min = 0.0
+max = 1.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Strength"
+category = "9a Image adjust, day"
+description = "[ImageAdjust.Main] Strength"
+
+[day_dark_r]
+type = "float"
+default = 1.0
+min = 0.0
+max = 3.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Dark tones red"
+category = "9a Image adjust, day"
+description = "[ImageAdjust.Main] DarkColorR"
+
+[day_dark_g]
+type = "float"
+default = 1.0
+min = 0.0
+max = 3.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Dark tones green"
+category = "9a Image adjust, day"
+description = "[ImageAdjust.Main] DarkColorG"
+
+[day_dark_b]
+type = "float"
+default = 1.0
+min = 0.0
+max = 3.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Dark tones blue"
+category = "9a Image adjust, day"
+description = "[ImageAdjust.Main] DarkColorB"
+
+[day_light_r]
+type = "float"
+default = 1.0
+min = 0.0
+max = 3.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Light tones red"
+category = "9a Image adjust, day"
+description = "[ImageAdjust.Main] LightColorR"
+
+[day_light_g]
+type = "float"
+default = 1.0
+min = 0.0
+max = 3.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Light tones green"
+category = "9a Image adjust, day"
+description = "[ImageAdjust.Main] LightColorG"
+
+[day_light_b]
+type = "float"
+default = 1.0
+min = 0.0
+max = 3.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Light tones blue"
+category = "9a Image adjust, day"
+description = "[ImageAdjust.Main] LightColorB"
+
+[night_brightness]
+type = "float"
+default = 1.0
+min = 0.0
+max = 3.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Brightness"
+category = "9b Image adjust, night"
+description = "[ImageAdjust.Night] Brightness"
+
+[night_contrast]
+type = "float"
+default = 1.0
+min = 0.0
+max = 2.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Contrast"
+category = "9b Image adjust, night"
+description = "[ImageAdjust.Night] Contrast"
+
+[night_saturation]
+type = "float"
+default = 1.0
+min = 0.0
+max = 2.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Saturation"
+category = "9b Image adjust, night"
+description = "[ImageAdjust.Night] Saturation"
+
+[night_strength]
+type = "float"
+default = 1.0
+min = 0.0
+max = 1.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Strength"
+category = "9b Image adjust, night"
+description = "[ImageAdjust.Night] Strength"
+
+[night_dark_r]
+type = "float"
+default = 1.0
+min = 0.0
+max = 3.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Dark tones red"
+category = "9b Image adjust, night"
+description = "[ImageAdjust.Night] DarkColorR"
+
+[night_dark_g]
+type = "float"
+default = 1.0
+min = 0.0
+max = 3.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Dark tones green"
+category = "9b Image adjust, night"
+description = "[ImageAdjust.Night] DarkColorG"
+
+[night_dark_b]
+type = "float"
+default = 1.0
+min = 0.0
+max = 3.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Dark tones blue"
+category = "9b Image adjust, night"
+description = "[ImageAdjust.Night] DarkColorB"
+
+[night_light_r]
+type = "float"
+default = 1.0
+min = 0.0
+max = 3.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Light tones red"
+category = "9b Image adjust, night"
+description = "[ImageAdjust.Night] LightColorR"
+
+[night_light_g]
+type = "float"
+default = 1.0
+min = 0.0
+max = 3.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Light tones green"
+category = "9b Image adjust, night"
+description = "[ImageAdjust.Night] LightColorG"
+
+[night_light_b]
+type = "float"
+default = 1.0
+min = 0.0
+max = 3.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Light tones blue"
+category = "9b Image adjust, night"
+description = "[ImageAdjust.Night] LightColorB"
+
+[in_brightness]
+type = "float"
+default = 1.0
+min = 0.0
+max = 3.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Brightness"
+category = "9c Image adjust, indoors"
+description = "[ImageAdjust.Interiors] Brightness"
+
+[in_contrast]
+type = "float"
+default = 1.0
+min = 0.0
+max = 2.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Contrast"
+category = "9c Image adjust, indoors"
+description = "[ImageAdjust.Interiors] Contrast"
+
+[in_saturation]
+type = "float"
+default = 1.0
+min = 0.0
+max = 2.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Saturation"
+category = "9c Image adjust, indoors"
+description = "[ImageAdjust.Interiors] Saturation"
+
+[in_strength]
+type = "float"
+default = 1.0
+min = 0.0
+max = 1.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Strength"
+category = "9c Image adjust, indoors"
+description = "[ImageAdjust.Interiors] Strength"
+
+[in_dark_r]
+type = "float"
+default = 1.0
+min = 0.0
+max = 3.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Dark tones red"
+category = "9c Image adjust, indoors"
+description = "[ImageAdjust.Interiors] DarkColorR"
+
+[in_dark_g]
+type = "float"
+default = 1.0
+min = 0.0
+max = 3.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Dark tones green"
+category = "9c Image adjust, indoors"
+description = "[ImageAdjust.Interiors] DarkColorG"
+
+[in_dark_b]
+type = "float"
+default = 1.0
+min = 0.0
+max = 3.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Dark tones blue"
+category = "9c Image adjust, indoors"
+description = "[ImageAdjust.Interiors] DarkColorB"
+
+[in_light_r]
+type = "float"
+default = 1.0
+min = 0.0
+max = 3.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Light tones red"
+category = "9c Image adjust, indoors"
+description = "[ImageAdjust.Interiors] LightColorR"
+
+[in_light_g]
+type = "float"
+default = 1.0
+min = 0.0
+max = 3.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Light tones green"
+category = "9c Image adjust, indoors"
+description = "[ImageAdjust.Interiors] LightColorG"
+
+[in_light_b]
+type = "float"
+default = 1.0
+min = 0.0
+max = 3.0
+widget = "slider"
+step = 0.05
+decimals = 2
+label = "Light tones blue"
+category = "9c Image adjust, indoors"
+description = "[ImageAdjust.Interiors] LightColorB"

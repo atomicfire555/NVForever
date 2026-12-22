@@ -1809,7 +1809,7 @@ fn register_graphics_rows(app: &mut App, frame_generation: bool) {
         let g = w.get_resource::<Graphics>();
         cloud_height_status(g.is_some_and(|g| g.volumetric_clouds), g.is_some_and(|g| g.physical_pbr), nvf_assets::authored::physical_pbr())
     });
-    let switches: [Switch; 28] = [
+    let switches: [Switch; 29] = [
         (
             "fine-shadows",
             "Longer sun shadows",
@@ -1991,6 +1991,14 @@ fn register_graphics_rows(app: &mut App, frame_generation: bool) {
             |w, on| w.resource_mut::<Graphics>().subsurface_scattering = on,
         ),
         (
+            "vegas-materials",
+            "Vegas Shaders materials (experimental)",
+            VEGAS_MATERIALS_NOTE,
+            "--graphics-only",
+            |w| w.resource::<Graphics>().vegas_materials,
+            |w, on| w.resource_mut::<Graphics>().vegas_materials = on,
+        ),
+        (
             "ssgi",
             "Screen-space bounce light (experimental)",
             "On: sunlit surfaces, signs and lamps bounce one hop of coloured light onto nearby walls, ceilings and ground seen on screen. Costs frame rate. Not in the original.",
@@ -2084,7 +2092,7 @@ fn register_graphics_rows(app: &mut App, frame_generation: bool) {
     }
     // Read once at the start, before the first material or shader hook (main.rs
     // `authored_after_ini` and its siblings): a change takes effect at the next start.
-    for key in [crate::graphics::AUTHORED_MATERIALS_KEY, crate::graphics::AUTHORED_REFLECTIONS_KEY, "physical-pbr", "subsurface-scattering"] {
+    for key in [crate::graphics::AUTHORED_MATERIALS_KEY, crate::graphics::AUTHORED_REFLECTIONS_KEY, "physical-pbr", "subsurface-scattering", "vegas-materials"] {
         nvf_play::settings::set_applies_at_start(app, key);
     }
     // Screen-space reflections (#6151): read at the start, greyed while off where the adapter
@@ -2418,6 +2426,17 @@ const PHYSICAL_PBR_ON_NO_PACK: &str = "on (no material pack: the game's own text
 
 /// The Subsurface scattering row's note (graphics-enhanced.md §3.26).
 const SSS_NOTE: &str = "On: skin lets light through; eyes look wet, hair and outfits sheen. Needs Physical lighting and a restart. Not in the original.";
+
+/// The Vegas Shaders materials row's note (docs/design/vegas-shaders.md).
+const VEGAS_MATERIALS_NOTE: &str = "On: metal looks like metal; wood, stone and cloth stay dull, as in the Vegas Shaders mod (unofficial port). Needs Physical lighting and a restart.";
+
+/// The run's Vegas Shaders materials state by [`sss_after_ini`]'s rule, without an aid.
+/// nvf_assets `vegas_materials::enabled` is off without Physical lighting.
+pub(crate) fn vegas_materials_after_ini(command_line: bool, given: Option<&nvf_play::settings::GivenSwitches>) -> bool {
+    let Some(given) = given else { return command_line };
+    let stored = stored_at_start("vegas-materials").and_then(|v| nvf_play::settings::parse_switch(&v));
+    nvf_play::settings::switch_after_ini(command_line, stored, given, "--graphics-only")
+}
 
 /// The run's Subsurface scattering state, decided before the first shader hook and material
 /// by [`physical_pbr_asked`]'s rule (`NVF_SSS=1`/`0` overrides in a build with the
@@ -4370,6 +4389,7 @@ dlss-model=Preset K
             ("night-sky-detail", &["--graphics", "--graphics-only"]),
             ("physical-pbr", &["--graphics-only"]),
             ("subsurface-scattering", &["--graphics-only"]),
+            ("vegas-materials", &["--graphics-only"]),
             ("ssgi", &["--graphics-only"]),
             (crate::surface_buffer::reflect::KEY, &["--graphics-only"]),
             (crate::surface_buffer::reflect::REACH_KEY, &[]),
@@ -5680,7 +5700,7 @@ mod benchmark_tests {
             }
         }
         marked.sort_unstable();
-        assert_eq!(marked, ["authored-materials", "authored-reflections", "occlusion-culling", "physical-pbr", "rt-bounce-light", "rt-bounce-light-outdoors", "rt-bounce-look", "rt-lamp-shadows", "screen-space-reflections", "smooth-terrain", "subsurface-scattering", "texture-size"]);
+        assert_eq!(marked, ["authored-materials", "authored-reflections", "occlusion-culling", "physical-pbr", "rt-bounce-light", "rt-bounce-light-outdoors", "rt-bounce-look", "rt-lamp-shadows", "screen-space-reflections", "smooth-terrain", "subsurface-scattering", "texture-size", "vegas-materials"]);
     }
 
     /// Only the rows a benchmark reads, and the Upscaler row's older key, reach the rows from

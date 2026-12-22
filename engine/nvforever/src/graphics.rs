@@ -283,6 +283,9 @@ pub struct Graphics {
     /// Skin, eyes, hair and foliage scattering (graphics-enhanced.md §3.26; needs
     /// `physical_pbr`; fixed at the start: nvf_assets `authored::set_sss_enabled`) [design, #1503].
     pub subsurface_scattering: bool,
+    /// Objects drawn with Vegas Shaders' materials (nvf_assets `vegas_materials`; needs
+    /// `physical_pbr`; fixed at the start) [fork only, docs/design/vegas-shaders.md].
+    pub vegas_materials: bool,
     /// One bounce of screen-space indirect light (ssgi.rs; off in both presets; a live
     /// switch; `NVF_SSGI=1`/`0`/`debug` overrides it in a build with the developer aids)
     /// [design, #3827].
@@ -351,7 +354,7 @@ impl Reflections {
 /// The keys of `--graphics-only`: the settings page's switches and the anti-aliasing,
 /// shadow-filter, full-detail, distant-object, cloud-level, reflection and bounce-look choices
 /// that are not vanilla's, in the order of [`Graphics::describe`].
-pub const KEYS: [&str; 42] = [
+pub const KEYS: [&str; 43] = [
     "ambient-occlusion",
     "fine-shadows",
     "bloom",
@@ -385,6 +388,7 @@ pub const KEYS: [&str; 42] = [
     "night-sky-detail",
     "physical-pbr",
     "subsurface-scattering",
+    "vegas-materials",
     "ssgi",
     "screen-space-reflections",
     "distant-lights",
@@ -479,6 +483,7 @@ impl Graphics {
             night_sky_detail: false,
             physical_pbr: false,
             subsurface_scattering: false,
+            vegas_materials: false,
             ssgi: false,
             // Off in every preset: an experiment of our own [design, #6151; the fork owner's
             // decision, 2026-12-12].
@@ -542,6 +547,7 @@ impl Graphics {
             "night-sky-detail" => &mut self.night_sky_detail,
             "physical-pbr" => &mut self.physical_pbr,
             "subsurface-scattering" => &mut self.subsurface_scattering,
+            "vegas-materials" => &mut self.vegas_materials,
             "ssgi" => &mut self.ssgi,
             crate::surface_buffer::reflect::KEY => &mut self.screen_space_reflections,
             AUTHORED_MATERIALS_KEY => &mut self.authored_materials,
@@ -645,6 +651,7 @@ impl Graphics {
             // The effect needs Physical lighting (main.rs logs it off without it), so the
             // line names it only when that is on (#8524).
             (self.subsurface_scattering && self.physical_pbr, "subsurface scattering"),
+            (self.vegas_materials && self.physical_pbr, "Vegas Shaders materials"),
             (self.ssgi, "screen-space global illumination"),
             (self.screen_space_reflections, "screen-space reflections on authored materials"),
             (self.distant_lights, "distant lights"),
@@ -2256,6 +2263,17 @@ mod tests {
         assert!(!g.describe().contains("subsurface scattering"), "named without Physical lighting");
         g.physical_pbr = true;
         assert!(g.describe().contains("subsurface scattering"), "not named with Physical lighting");
+    }
+
+    #[test]
+    fn vegas_is_opt_in_and_needs_physical_lighting() {
+        for preset in [Preset::Vanilla, Preset::Enhanced] {
+            assert!(!Graphics::preset(preset).vegas_materials);
+        }
+        let off = Graphics::only(&["vegas-materials".into()]).unwrap();
+        assert!(off.vegas_materials && !off.describe().contains("Vegas Shaders materials"));
+        let on = Graphics::only(&["physical-pbr".into(), "vegas-materials".into()]).unwrap();
+        assert!(on.describe().contains("Vegas Shaders materials"));
     }
 
     #[test]

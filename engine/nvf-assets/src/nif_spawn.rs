@@ -133,6 +133,10 @@ pub(crate) struct Props {
     /// ([`game_height_slot`], #2979).
     parallax: bool,
     glossiness: Option<f32>,
+    /// NiMaterialProperty's specular colour, and the shape's name: read by the Vegas Shaders
+    /// material table only (`crate::vegas_materials`).
+    specular_color: Option<[f32; 3]>,
+    shape_name: String,
     /// BSShaderFlags bit 0 "Specular" of the shader property [documented: nif.xml].
     specular: bool,
     /// BSShaderFlags bit 3 "Vertex_Alpha" [documented: nif.xml]: vertex colour alpha is
@@ -531,6 +535,9 @@ fn apply_property(file: &NifFile, dec: &Decoded, r: i32, p: &mut Props) {
             p.emissive = s.floats("emissive_color").and_then(|e| e.try_into().ok());
             p.emissive_mult = s.float("emissive_mult");
             p.glossiness = s.float("glossiness");
+            if crate::vegas_materials::enabled() {
+                p.specular_color = s.floats("specular_color").and_then(|c| c.try_into().ok());
+            }
         }
         "NiStencilProperty" => {
             // 20.1.0.3+: draw mode in flags bits 10-11; older files: draw_mode field.
@@ -782,6 +789,9 @@ pub(crate) fn shape_props(file: &NifFile, dec: &Decoded, o: &SceneObject, by_blo
             }
         }
     }
+    if crate::vegas_materials::enabled() {
+        props.shape_name = o.name.clone().unwrap_or_default();
+    }
     props.vertex_faded = props.vertex_faded && props.unlit && props.alpha.is_none() && vertex_alpha_below_one(dec, o.block);
     props.shadow_patch = baked_shadow_patch(&props, dec, o.block);
     // A shadow patch takes its vertex alpha whatever the flag ([`baked_shadow_patch`]).
@@ -898,6 +908,34 @@ pub(crate) fn physical_unauthored_roughness(
         return base.max(0.76);
     }
     base
+}
+
+/// A shape's packed Vegas Shaders class (`crate::vegas_materials`), 0 where the switch leaves the
+/// engine's own shading: skin, eyes, hair, unlit, refracting, blended and distant shapes.
+/// `masked`: its normal map's alpha is a highlight mask ([`specular`]).
+fn vegas_rule(props: &Props, diffuse: Option<&str>, alpha_mode: AlphaMode, masked: bool) -> f32 {
+    use crate::vegas_materials::{rule, Mask, Signals};
+    let Some(diffuse) = diffuse.filter(|p| !p.is_empty()) else { return 0.0 };
+    if props.skin || props.eye || props.hair || props.unlit || props.refraction.is_some() || props.lod_building || !matches!(alpha_mode, AlphaMode::Opaque | AlphaMode::Mask(_)) {
+        return 0.0;
+    }
+    let luma = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+    let signals = Signals {
+        name: &props.shape_name,
+        window: props.env.is_some_and(|e| e.window),
+        refraction: false,
+        decal: props.decal,
+        env: props.env.filter(|e| !e.window).map(|e| (e.scale.clamp(0.0, 4.0), props.textures.get(5).is_some_and(|t| !t.is_empty()))),
+        specular: props.specular,
+        material: props.glossiness.map(|g| (g, props.specular_color.map_or(0.0, luma))),
+        emissive: props.emissive.is_some_and(|e| luma(e) * props.emissive_mult.unwrap_or(1.0) > 0.25),
+    };
+    let mask = match (props.specular, masked) {
+        (false, _) => Mask::NoHighlight,
+        (true, true) => Mask::NormalAlpha,
+        (true, false) => Mask::Missing,
+    };
+    rule(diffuse, &signals, mask)
 }
 
 /// Clean a shape's vertex colours: non-finite values become 1 and the rest are clamped
@@ -1806,7 +1844,11 @@ fn shape_material_inner(props: &Props, mesh: &mut Mesh, textures: &mut impl Text
     // strand range under subsurface scattering; shapes without the specular flag (or hair)
     // are rough, at least 0.86, so the sky's image-based light does not gloss them [design,
     // tuned by eye on #3828's branch].
-    let perceptual_roughness = if props.eye && physical {
+    let vegas_rule = if crate::vegas_materials::enabled() { vegas_rule(props, diffuse.map(String::as_str), alpha_mode, masked) } else { 0.0 };
+    let perceptual_roughness = if vegas_rule > 0.0 {
+        // The shader uses the original gloss, so skip the desert classification for these shapes.
+        gloss_roughness(gloss)
+    } else if props.eye && physical {
         gloss_roughness(gloss).clamp(0.28, 0.45)
     } else if physical && props.skin {
         gloss_roughness(gloss).clamp(0.58, 0.72)
@@ -1879,6 +1921,7 @@ fn shape_material_inner(props: &Props, mesh: &mut Mesh, textures: &mut impl Text
     material.extension.skin = props.skin;
     material.extension.skin_body = is_body_skin_shape(props, diffuse.map(String::as_str));
     material.extension.eye = props.eye;
+    material.extension.vegas_rule = vegas_rule;
     material.extension.hair = props.hair;
     // Foliage translucency waits for the foliage detection (canopy, #4266).
     material.extension.outfit_kind = classify_outfit_shape(props, diffuse.map(String::as_str), alpha_mode, false, material.extension.env_cube.is_some());
@@ -2567,6 +2610,26 @@ impl SpawnCtx<'_, '_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vegas_selection_and_highlight_source() {
+        let gun = Some("textures/weapons/gun.dds");
+        let p = Props { specular: true, ..Default::default() };
+        let lit = vegas_rule(&p, gun, AlphaMode::Mask(0.5), true);
+        assert!(lit > 0.0);
+        assert_eq!(lit as u32 & 3, 0);
+        assert_eq!(vegas_rule(&p, gun, AlphaMode::Opaque, false) as u32 & 3, 1);
+        assert_eq!(vegas_rule(&Props::default(), gun, AlphaMode::Opaque, true) as u32 & 3, 2);
+        assert_eq!(vegas_rule(&p, gun, AlphaMode::Blend, true), 0.0);
+        assert_eq!(vegas_rule(&p, None, AlphaMode::Opaque, true), 0.0);
+        for excluded in [
+            Props { hair: true, ..p.clone() }, Props { eye: true, ..p.clone() },
+            Props { skin: true, ..p.clone() }, Props { unlit: true, ..p.clone() },
+            Props { lod_building: true, ..p },
+        ] {
+            assert_eq!(vegas_rule(&excluded, gun, AlphaMode::Opaque, true), 0.0);
+        }
+    }
 
     struct NoTextures;
     impl TextureSource for NoTextures {

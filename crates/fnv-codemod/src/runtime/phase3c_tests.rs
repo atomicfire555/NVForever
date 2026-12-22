@@ -862,3 +862,35 @@ end"#));
         .load_package_in_game(&pkg, tmp.path(), None, &mut game).unwrap();
     assert!(game.pipboy_requests.is_empty());
 }
+
+/// Load the actual two-script package, including the WGSL validator and uniform limits.
+#[test]
+fn vegas_shaders_register_and_tick() {
+    let tmp = tempdir().unwrap();
+    let dir = tmp.path().join("CodeMods/vegas-shaders-nvf");
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../vegas/NVForever/CodeMods/vegas-shaders-nvf");
+    for name in ["codemod.toml", "config.toml", "main.luau", "shaders.luau"] {
+        std::fs::copy(source.join(name), dir.join(name)).unwrap();
+    }
+    let pkg = Package::open(&dir).unwrap();
+    let fixture = WorldFixture::new();
+    let mut game = fixture.game();
+    let p3c = RecordingPhase3cHost::new();
+    let mut host = Host::new(None, 7, Duration::ZERO).unwrap();
+    host.set_phase3c_host(p3c.clone()).unwrap();
+    host.load_package_in_game(&pkg, tmp.path(), None, &mut game).unwrap();
+    assert_eq!(p3c.shaders.lock().unwrap().len(), 4, "all four passes must validate");
+    let before = p3c.snapshot().len();
+    host.gameplay_stage(&mut game, Some(1.0 / 60.0));
+    let mut sizes = Vec::new();
+    for action in &p3c.snapshot()[before..] {
+        if let Phase3cAction::Command { command: Phase3cCommand::UpdatePostShaderUniforms { params, .. }, .. } = action {
+            assert!(params.iter().all(|p| p.is_finite()));
+            sizes.push(params.len());
+        }
+    }
+    sizes.sort_unstable();
+    assert_eq!(sizes, [24, 24, 32, 32]);
+}

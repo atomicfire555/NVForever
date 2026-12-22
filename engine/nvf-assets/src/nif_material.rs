@@ -1046,6 +1046,11 @@ pub struct NifSurface {
     /// cube the base colour a metal is lit with is lifted by it (nif_material.wesl
     /// `nvf_metal_base`). Reaches the shaders in the uniform's spare `terrain.y` lane.
     pub metal_gain: f32,
+    /// The shape's Vegas Shaders class packed into one number (`crate::vegas_materials::pack`);
+    /// 0 on every shape the switch does not reach. Shares the uniform's `terrain.y` with
+    /// [`NifSurface::metal_gain`], which wins: only an authored material has one, and those keep
+    /// their own values.
+    pub vegas_rule: f32,
     /// The shape's material without an authored set (#2981, `crate::authored::LegacyLook`),
     /// kept for shapes that may take one, so a change of diffuse can apply the new one's set
     /// or go back; `None` for every other material. CPU only.
@@ -1139,8 +1144,8 @@ pub struct NifSurfaceUniform {
     pub pipboy_a: Vec4,
     pub pipboy_b: Vec4,
     /// x [`NifSurface::terrain_repeat`] (0 when it cannot place anti-tiled reads); y
-    /// [`NifSurface::metal_gain`] (#2981; read only by the opted-in main pass of a view with
-    /// a reflection cube, on authored materials); z [`NifSurface::outfit_kind`]; w
+    /// [`NifSurface::metal_gain`] on authored sets or [`NifSurface::vegas_rule`] on legacy objects;
+    /// z [`NifSurface::outfit_kind`]; w
     /// [`NifSurface::skin_body`] (1 body skin, 0 head/other).
     pub terrain: Vec4,
     /// [`NifSurface::env`], [`NifSurface::env_how`].
@@ -1157,7 +1162,7 @@ pub const REFRACTION_SCREEN: f32 = 0.1;
 
 impl From<&NifSurface> for NifSurfaceUniform {
     fn from(s: &NifSurface) -> Self {
-        NifSurfaceUniform { falloff: s.falloff, alpha_cut: s.alpha_cut, add_whole: s.add_whole, refraction: s.refraction * REFRACTION_SCREEN, fire_period: s.fire_period, emissive_rule: s.emissive_rule, holes: s.holes, holes_edge: s.holes_edge, soft: s.soft, pipboy_a: s.pipboy_a, pipboy_b: s.pipboy_b, terrain: Vec4::new(if crate::terrain_sampling::repeat_valid(s.terrain_repeat) { s.terrain_repeat } else { 0.0 }, s.metal_gain, s.outfit_kind, if s.skin_body { 1.0 } else { 0.0 }), env: s.env, env_how: s.env_how }
+        NifSurfaceUniform { falloff: s.falloff, alpha_cut: s.alpha_cut, add_whole: s.add_whole, refraction: s.refraction * REFRACTION_SCREEN, fire_period: s.fire_period, emissive_rule: s.emissive_rule, holes: s.holes, holes_edge: s.holes_edge, soft: s.soft, pipboy_a: s.pipboy_a, pipboy_b: s.pipboy_b, terrain: Vec4::new(if crate::terrain_sampling::repeat_valid(s.terrain_repeat) { s.terrain_repeat } else { 0.0 }, if s.metal_gain > 0.0 { s.metal_gain } else { s.vegas_rule }, s.outfit_kind, if s.skin_body { 1.0 } else { 0.0 }), env: s.env, env_how: s.env_how }
     }
 }
 
@@ -1313,6 +1318,7 @@ impl Default for NifSurface {
             anti_tiling: false,
             lod_terrain: false,
             metal_gain: 0.0,
+            vegas_rule: 0.0,
             legacy: None,
             actor_clip_glow_path: None,
             actor_clip_glow_image: None,
@@ -1362,6 +1368,8 @@ pub struct NifSurfaceKey {
     pub hair: bool,
     /// Un-authored outfit material (`NifSurface::outfit_kind > 0.5`).
     pub outfit: bool,
+    /// Drawn with Vegas Shaders' materials (`NifSurface::vegas_rule` set).
+    pub vegas: bool,
     /// The shape fades where it meets the surface behind it ([`NifSurface::soft`] x above 0):
     /// `specialize` adds `NVF_SOFT_FADE` to its main pass, the only pipelines that read the
     /// prepass depth for it (#2868: every other opaque and cut-out pixel paid for the read).
@@ -1371,6 +1379,14 @@ pub struct NifSurfaceKey {
     pub hdr: bool,
     /// Not culled in the shadow maps ([`NifSurface::shadow_both_sides`]).
     pub shadow_both_sides: bool,
+}
+
+// Recheck the draw after copying or reclassifying a material. A mesh may become
+// foliage, a cloaked copy, an alpha fade or a Pip-Boy screen after it was spawned.
+fn vegas_applies(s: &NifSurfaceKey, mesh: MeshPipelineKey) -> bool {
+    let blend = mesh.intersection(MeshPipelineKey::BLEND_RESERVED_BITS);
+    s.vegas && (blend == MeshPipelineKey::BLEND_OPAQUE || blend == MeshPipelineKey::BLEND_ALPHA_TO_COVERAGE)
+        && !(s.skin || s.eye || s.hair || s.foliage || s.refract || s.pipboy_screen || s.terrain_layer || s.lod_terrain || s.add_linear)
 }
 
 impl From<&NifSurface> for NifSurfaceKey {
@@ -1400,6 +1416,7 @@ impl NifSurfaceKey {
             eye: surface.eye,
             hair: surface.hair,
             outfit: surface.outfit_kind > 0.5,
+            vegas: surface.vegas_rule > 0.0 && surface.metal_gain == 0.0 && surface.emissive_rule.w < 0.5,
             soft: surface.soft.x > 0.0,
             hdr,
             shadow_both_sides: surface.shadow_both_sides,
@@ -1542,8 +1559,13 @@ impl MaterialExtension for NifSurface {
         } else {
             &[]
         };
+        // Vegas Shaders' materials (vegas_materials.rs), in place of the outfit classes and the
+        // desert calibration.
+        let vegas = crate::vegas_materials::enabled() && vegas_applies(&key.bind_group_data, key.mesh_key);
+        let vegas_def: &[&str] = if vegas { &[crate::vegas_materials::DEF] } else { &[] };
         // Outfits and armour without an authored set, by material class, under Physical lighting.
         let outfit_def: &[&str] = if crate::authored::physical_pbr()
+            && !vegas
             && key.bind_group_data.outfit
             && !key.bind_group_data.eye
             && !key.bind_group_data.skin
@@ -1564,9 +1586,9 @@ impl MaterialExtension for NifSurface {
             &[]
         };
         let view_defs = crate::authored::view().shader_defs();
-        if !(view_defs.is_empty() && metallic_def.is_empty() && mask_def.is_empty() && reflect_def.is_empty() && metal_def.is_empty() && physical_def.is_empty() && sss_def.is_empty() && outfit_def.is_empty() && terrain_macro_def.is_empty()) && !descriptor.vertex.shader_defs.contains(&ShaderDefVal::from("PREPASS_PIPELINE")) {
+        if !(view_defs.is_empty() && metallic_def.is_empty() && mask_def.is_empty() && reflect_def.is_empty() && metal_def.is_empty() && physical_def.is_empty() && sss_def.is_empty() && outfit_def.is_empty() && vegas_def.is_empty() && terrain_macro_def.is_empty()) && !descriptor.vertex.shader_defs.contains(&ShaderDefVal::from("PREPASS_PIPELINE")) {
             if let Some(fragment) = descriptor.fragment.as_mut() {
-                fragment.shader_defs.extend(view_defs.iter().chain(metallic_def).chain(mask_def).chain(reflect_def).chain(metal_def).chain(physical_def).chain(sss_def).chain(outfit_def).chain(terrain_macro_def).map(|d| ShaderDefVal::from(*d)));
+                fragment.shader_defs.extend(view_defs.iter().chain(metallic_def).chain(mask_def).chain(reflect_def).chain(metal_def).chain(physical_def).chain(sss_def).chain(outfit_def).chain(vegas_def).chain(terrain_macro_def).map(|d| ShaderDefVal::from(*d)));
             }
         }
         if skin_split_applies(crate::authored::screen_sss_enabled(), descriptor, key.mesh_key, &key.bind_group_data, view_defs.is_empty()) {
@@ -2456,7 +2478,7 @@ mod tests {
     #[test]
     fn only_opaque_single_sampled_world_skin_takes_the_skin_split() {
         use bevy::render::render_resource::BlendState;
-        let skin = NifSurfaceKey { decal: false, refract: false, hard_edges: false, shade_light: false, facegen: true, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, lod_terrain: false, skin: true, foliage: false, eye: false, hair: false, outfit: false, soft: false, hdr: false, shadow_both_sides: false };
+        let skin = NifSurfaceKey { decal: false, refract: false, hard_edges: false, shade_light: false, facegen: true, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, lod_terrain: false, skin: true, foliage: false, eye: false, hair: false, outfit: false, vegas: false, soft: false, hdr: false, shadow_both_sides: false };
         let view = MeshPipelineKey::DEPTH_PREPASS | MeshPipelineKey::NVF_SKIN_ALBEDO | MeshPipelineKey::VIEW_PROJECTION_PERSPECTIVE;
         let main = main_pipeline(1, None);
         assert!(skin_split_applies(true, &main, view, &skin, true), "a face in the world view");
@@ -2788,7 +2810,7 @@ mod tests {
         // Only the switches in `NifSurfaceKey` select the pipeline; the falloff and the
         // alpha cut are uniforms.
         let mut surface = NifSurface::default();
-        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { decal: false, refract: false, hard_edges: false, shade_light: false, facegen: false, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, lod_terrain: false, skin: false, foliage: false, eye: false, hair: false, outfit: false, soft: false, hdr: false, shadow_both_sides: false });
+        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { decal: false, refract: false, hard_edges: false, shade_light: false, facegen: false, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, lod_terrain: false, skin: false, foliage: false, eye: false, hair: false, outfit: false, vegas: false, soft: false, hdr: false, shadow_both_sides: false });
         assert_eq!(surface.alpha_cut, 0.0);
         assert_eq!(surface.emissive_rule, Vec4::ZERO);
         assert_eq!(NifSurfaceUniform::from(&surface).emissive_rule, Vec4::ZERO);
@@ -2798,19 +2820,19 @@ mod tests {
         assert_eq!(NifSurfaceUniform::from(&surface).emissive_rule, surface.emissive_rule);
         assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey::from(&NifSurface::default()));
         surface.decal = true;
-        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { decal: true, refract: false, hard_edges: false, shade_light: false, facegen: false, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, lod_terrain: false, skin: false, foliage: false, eye: false, hair: false, outfit: false, soft: false, hdr: false, shadow_both_sides: false });
+        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { decal: true, refract: false, hard_edges: false, shade_light: false, facegen: false, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, lod_terrain: false, skin: false, foliage: false, eye: false, hair: false, outfit: false, vegas: false, soft: false, hdr: false, shadow_both_sides: false });
         surface.hard_edges = true;
-        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { decal: true, refract: false, hard_edges: true, shade_light: false, facegen: false, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, lod_terrain: false, skin: false, foliage: false, eye: false, hair: false, outfit: false, soft: false, hdr: false, shadow_both_sides: false });
+        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { decal: true, refract: false, hard_edges: true, shade_light: false, facegen: false, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, lod_terrain: false, skin: false, foliage: false, eye: false, hair: false, outfit: false, vegas: false, soft: false, hdr: false, shadow_both_sides: false });
         surface.shade_light = true;
-        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { decal: true, refract: false, hard_edges: true, shade_light: true, facegen: false, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, lod_terrain: false, skin: false, foliage: false, eye: false, hair: false, outfit: false, soft: false, hdr: false, shadow_both_sides: false });
+        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { decal: true, refract: false, hard_edges: true, shade_light: true, facegen: false, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, lod_terrain: false, skin: false, foliage: false, eye: false, hair: false, outfit: false, vegas: false, soft: false, hdr: false, shadow_both_sides: false });
         // The refraction strength is a uniform; whether the shape refracts is the pipeline's.
         surface.refraction = 0.1;
-        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { decal: true, refract: false, hard_edges: true, shade_light: true, facegen: false, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, lod_terrain: false, skin: false, foliage: false, eye: false, hair: false, outfit: false, soft: false, hdr: false, shadow_both_sides: false });
+        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { decal: true, refract: false, hard_edges: true, shade_light: true, facegen: false, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, lod_terrain: false, skin: false, foliage: false, eye: false, hair: false, outfit: false, vegas: false, soft: false, hdr: false, shadow_both_sides: false });
         surface.refract = true;
-        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { decal: true, refract: true, hard_edges: true, shade_light: true, facegen: false, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, lod_terrain: false, skin: false, foliage: false, eye: false, hair: false, outfit: false, soft: false, hdr: false, shadow_both_sides: false });
+        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { decal: true, refract: true, hard_edges: true, shade_light: true, facegen: false, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, lod_terrain: false, skin: false, foliage: false, eye: false, hair: false, outfit: false, vegas: false, soft: false, hdr: false, shadow_both_sides: false });
         // A FaceGen offset selects the tinting shader and also enables the skin key bit.
         surface.facegen_offset = Some(Handle::default());
-        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { decal: true, refract: true, hard_edges: true, shade_light: true, facegen: true, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, lod_terrain: false, skin: true, foliage: false, eye: false, hair: false, outfit: false, soft: false, hdr: false, shadow_both_sides: false });
+        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { decal: true, refract: true, hard_edges: true, shade_light: true, facegen: true, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, lod_terrain: false, skin: true, foliage: false, eye: false, hair: false, outfit: false, vegas: false, soft: false, hdr: false, shadow_both_sides: false });
         assert!(NifSurfaceKey::from(&NifSurface { lod_terrain: true, ..default() }).lod_terrain);
         assert!(!NifSurfaceKey::from(&NifSurface::default()).lod_terrain);
         assert!(NifSurfaceKey::from(&NifSurface { skin: true, ..default() }).skin);
@@ -2930,16 +2952,51 @@ mod tests {
         assert!(shader.contains("surface.pipboy_a, surface.pipboy_b, in.position.xy"));
     }
 
-    /// The metal gain lane (#2981): the uniform's `terrain.y` is read by the main pass's lift
-    /// only, under the reflections' opt-in in a view with a cube, on authored materials; the
-    /// prepass and anti-tiling read `terrain.x` alone, so the lane was spare.
+    #[test]
+    fn vegas_respects_authored_materials_and_late_shape_changes() {
+        let mut s = NifSurface { vegas_rule: 12345.0, ..default() };
+        let key = NifSurfaceKey::from(&s);
+        let opaque = MeshPipelineKey::BLEND_OPAQUE;
+        assert_eq!(NifSurfaceUniform::from(&s).terrain.y, 12345.0);
+        assert!(vegas_applies(&key, opaque));
+        assert!(vegas_applies(&key, MeshPipelineKey::BLEND_ALPHA_TO_COVERAGE));
+        assert!(vegas_applies(&NifSurfaceKey { first_person: true, ..key }, opaque));
+        assert!(!vegas_applies(&key, MeshPipelineKey::BLEND_ALPHA));
+        for other in [
+            NifSurfaceKey { skin: true, ..key }, NifSurfaceKey { hair: true, ..key },
+            NifSurfaceKey { eye: true, ..key }, NifSurfaceKey { foliage: true, ..key },
+            NifSurfaceKey { refract: true, ..key }, NifSurfaceKey { pipboy_screen: true, ..key },
+            NifSurfaceKey { terrain_layer: true, ..key }, NifSurfaceKey { lod_terrain: true, ..key },
+        ] {
+            assert!(!vegas_applies(&other, opaque));
+        }
+        s.metal_gain = 12.0;
+        s.emissive_rule.w = crate::authored::AUTHORED_MARK;
+        assert_eq!(NifSurfaceUniform::from(&s).terrain.y, 12.0);
+        assert!(!NifSurfaceKey::from(&s).vegas);
+        let mut mat = nif_material(StandardMaterial::default());
+        mat.extension.vegas_rule = 12345.0;
+        assert!(crate::authored::make_legacy(&mut mat));
+        assert!(!crate::authored::make_legacy(&mut mat));
+        mat.extension.vegas_rule = 12345.0;
+        crate::authored::clear_for_unlit_copy(&mut mat);
+        assert_eq!(mat.extension.vegas_rule, 0.0);
+    }
+
+    /// The only readers of terrain.y are mutually exclusive. The original metal lift
+    /// needs an authored set and a cube. Vegas only decodes a legacy rule in the main pass.
     #[test]
     fn the_metal_gain_is_read_from_terrain_y_by_the_opted_in_lift_only() {
         let shader = include_str!("nif_material.wesl");
         let prepass = include_str!("nif_prepass.wesl");
         let bindings = include_str!("nif_surface_bindings.wesl");
-        let lift: Vec<&str> = shader.lines().filter(|l| !l.trim_start().starts_with("//") && l.contains("terrain.y")).collect();
-        assert_eq!(lift.len(), 1, "one reader: {lift:?}");
+        let readers: Vec<&str> = shader.lines().map(str::trim).filter(|l| !l.starts_with("//") && l.contains("terrain.y")).collect();
+        assert_eq!(readers.len(), 3, "unexpected material lane access: {readers:?}");
+        let gate = "@if(NVF_VEGAS_MATERIALS && NVF_PHYSICAL_PBR && !PREPASS_PIPELINE && !BLEND_MULTIPLY) if surface.emissive_rule.w < 0.5 && surface.terrain.y > 0.5 {";
+        assert_eq!(readers[0], gate);
+        assert_eq!(readers[1], "let rule = u32(surface.terrain.y);");
+        assert!(shader.replace("\r\n", "\n").contains(&format!("{gate}\n        let rule = u32(surface.terrain.y);")));
+        let lift = &readers[2..];
         assert!(lift[0].trim_start().starts_with("@if((NVF_PBR_REFLECT || NVF_PBR_METAL) && ENVIRONMENT_MAP && !PREPASS_PIPELINE) if surface.emissive_rule.w > 0.5 && nvf_view_has_cube() {"), "{}", lift[0]);
         assert!(lift[0].contains("nvf_metal_base(pbr_input.material.base_color.rgb, surface.terrain.y, pbr_input.material.metallic)"));
         assert!(!prepass.contains("terrain.y") && !bindings.contains(".terrain.y"));

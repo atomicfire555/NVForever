@@ -1,0 +1,12 @@
+id = "vegas-shaders-nvf"
+name = "Vegas Shaders for NVForever (UNOFFICIAL)"
+version = "0.1.1"
+api = "0.3.1"
+runtime = "luau"
+scripts = ["shaders.luau", "main.luau"]
+authors = ["atomicfire555", "Vegas Shaders and New Vegas Reloaded contributors (see CREDITS.md)"]
+license = "GPL-3.0-or-later"
+description = "Unofficial port of Vegas Shaders screen effects: near fog, god rays, sun glare, depth of field, sharpening, water lens, low health, colour grading, film look."
+permissions = ["events", "config", "game.read", "weather.write", "render.shader"]
+script-permissions = ["events", "config", "game.read", "weather.write", "render.shader"]
+function-prefix = "VSNF_"

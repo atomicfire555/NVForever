@@ -476,6 +476,8 @@ pub struct NifSurfaceBlendColour {
     /// The source's authored metal gain (nif_material.rs `NifSurface::metal_gain`, #2981), in
     /// the ordinary uniform's place (`terrain.y`).
     pub metal_gain: f32,
+    /// The source's Vegas Shaders class (nif_material.rs `NifSurface::vegas_rule`).
+    pub vegas_rule: f32,
     pub blended_cutout: Option<f32>,
     pub holes: Vec4,
     pub holes_edge: Vec4,
@@ -526,7 +528,7 @@ pub struct NifSurfaceBlendUniform {
 
 impl From<&NifSurfaceBlendColour> for NifSurfaceBlendUniform {
     fn from(s: &NifSurfaceBlendColour) -> Self {
-        NifSurfaceBlendUniform { falloff: s.falloff, alpha_cut: s.alpha_cut, add_whole: s.add_whole, refraction: s.refraction * REFRACTION_SCREEN, fire_period: s.fire_period, emissive_rule: s.emissive_rule, holes: s.holes, holes_edge: s.holes_edge, soft: s.soft, pipboy_a: s.pipboy_a, pipboy_b: s.pipboy_b, terrain: Vec4::new(if crate::terrain_sampling::repeat_valid(s.terrain_repeat) { s.terrain_repeat } else { 0.0 }, s.metal_gain, 0.0, 0.0), mesh_terrain: s.mesh_terrain, mesh_terrain_origin: s.mesh_terrain_origin, mesh_terrain_widths: s.mesh_terrain_widths }
+        NifSurfaceBlendUniform { falloff: s.falloff, alpha_cut: s.alpha_cut, add_whole: s.add_whole, refraction: s.refraction * REFRACTION_SCREEN, fire_period: s.fire_period, emissive_rule: s.emissive_rule, holes: s.holes, holes_edge: s.holes_edge, soft: s.soft, pipboy_a: s.pipboy_a, pipboy_b: s.pipboy_b, terrain: Vec4::new(if crate::terrain_sampling::repeat_valid(s.terrain_repeat) { s.terrain_repeat } else { 0.0 }, if s.metal_gain > 0.0 { s.metal_gain } else { s.vegas_rule }, 0.0, 0.0), mesh_terrain: s.mesh_terrain, mesh_terrain_origin: s.mesh_terrain_origin, mesh_terrain_widths: s.mesh_terrain_widths }
     }
 }
 
@@ -562,6 +564,7 @@ impl From<&NifSurfaceBlendColour> for NifSurfaceBlendKey {
             // Hair is never blended into the landscape.
             hair: false,
             outfit: false,
+            vegas: s.vegas_rule > 0.0 && s.metal_gain == 0.0 && s.emissive_rule.w < 0.5,
             // A soft distance, as in the ordinary type's key (NVF_SOFT_FADE, #2868).
             soft: s.soft.x > 0.0,
             // HDR output, as in the ordinary type's key (a live switch prepares both again).
@@ -705,6 +708,7 @@ impl NifSurfaceBlendColour {
             terrain_repeat: source.terrain_repeat,
             anti_tiling: source.anti_tiling,
             metal_gain: source.metal_gain,
+            vegas_rule: source.vegas_rule,
             blended_cutout: source.blended_cutout,
             holes: source.holes,
             holes_edge: source.holes_edge,

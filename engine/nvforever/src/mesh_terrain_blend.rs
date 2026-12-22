@@ -568,6 +568,7 @@ impl SourceStamp {
         hash_f32(&mut h, e.terrain_repeat);
         e.anti_tiling.hash(&mut h);
         hash_f32(&mut h, e.metal_gain);
+        hash_f32(&mut h, e.vegas_rule);
         e.blended_cutout.map(norm_f32).hash(&mut h);
         hash_vec4(&mut h, e.holes);
         hash_vec4(&mut h, e.holes_edge);
@@ -2234,6 +2235,7 @@ mod tests {
             extension.fire_period => 0.371,
             extension.terrain_repeat => 0.371,
             extension.metal_gain => 0.371,
+            extension.vegas_rule => 0.371,
             extension.refract => !e.refract,
             extension.decal => !e.decal,
             extension.hard_edges => !e.hard_edges,

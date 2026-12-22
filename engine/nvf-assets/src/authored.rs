@@ -1337,7 +1337,9 @@ pub fn is_authored(material: &crate::NifMaterial) -> bool {
 /// target only after their material was made (nvforever `actors.rs`, `facegen.rs`). Whether
 /// anything changed.
 pub fn make_legacy(material: &mut crate::NifMaterial) -> bool {
-    let Some(legacy) = material.extension.legacy.take() else { return false };
+    // Hair and skin keep the engine's own shading (vegas_materials.rs).
+    let had_rule = std::mem::take(&mut material.extension.vegas_rule) > 0.0;
+    let Some(legacy) = material.extension.legacy.take() else { return had_rule };
     take_off(material, &legacy);
     Stats::add(&stats().made_legacy);
     true
@@ -1349,6 +1351,7 @@ pub fn make_legacy(material: &mut crate::NifMaterial) -> bool {
 /// fields go back to the legacy look's), the mark, the metal gain and the legacy look, so nothing of a set reaches it whatever its source wore [design, a second
 /// guard beside the `textures\pipboy3000\` exclusion].
 pub fn clear_for_unlit_copy(material: &mut crate::NifMaterial) {
+    material.extension.vegas_rule = 0.0;
     material.base.metallic_roughness_texture = None;
     material.base.occlusion_texture = None;
     // A height overlay of this module's: its settings back to the legacy look's (or Bevy's
@@ -1397,6 +1400,9 @@ pub fn retexture(
     formats: Option<&bevy::image::CompressedImageFormatSupport>,
 ) -> Retextured {
     use crate::nif_spawn::TextureSource;
+    if material.extension.vegas_rule > 0.0 {
+        material.extension.vegas_rule = crate::vegas_materials::retextured(material.extension.vegas_rule, texture);
+    }
     let Some(legacy) = material.extension.legacy.clone() else { return Retextured::Untouched };
     let mut source = crate::nif_spawn::StoreTextures { textures, data, images, formats };
     let key = source.resolve(texture);

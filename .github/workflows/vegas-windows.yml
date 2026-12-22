@@ -1,0 +1,159 @@
+name: Vegas Shaders Windows x64
+on:
+  push:
+    branches: [vegas-shaders]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: vegas-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_RELEASE_DEBUG: "0"
+  NVF_BUILD_ORIGIN: ${{ github.repository }}
+  NVF_GIT_COMMIT: ${{ github.sha }}
+  NVF_REPORTS: "0"
+
+jobs:
+  windows:
+    name: Windows x64 release
+    runs-on: windows-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+        with:
+          toolchain: stable
+      - name: Compile the game and viewer
+        working-directory: engine
+        run: cargo build --release --locked -p nvforever -p nvf-viewer
+      - name: Verify the unofficial product label
+        shell: pwsh
+        run: |
+          $exe = Get-Item engine/target/release/nvforever.exe
+          if ($exe.VersionInfo.ProductName -notmatch 'UNOFFICIAL') { throw 'Missing product label' }
+      - name: Generate bundled dependency notices
+        shell: bash
+        run: python tools/release/third_party_licenses.py --target x86_64-pc-windows-msvc --out engine/target/release/THIRD-PARTY-LICENSES.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: vegas-engine
+          path: |
+            engine/target/release/nvforever.exe
+            engine/target/release/nvf-viewer.exe
+            engine/target/release/THIRD-PARTY-LICENSES.txt
+          if-no-files-found: error
+          retention-days: 3
+
+  tools:
+    name: Launcher, tools and mod validation
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+        with:
+          toolchain: stable
+      - run: cargo build --release --locked -p fnvtool -p nvf-launcher
+      - run: .\target\release\fnvtool.exe codemod check vegas/NVForever/CodeMods/vegas-shaders-nvf
+      - uses: actions/upload-artifact@v7
+        with:
+          name: vegas-tools
+          path: |
+            target/release/fnvtool.exe
+            target/release/nvforever-launcher.exe
+          if-no-files-found: error
+          retention-days: 3
+
+  checks:
+    name: Check ${{ matrix.suite }}
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [materials, play, game, host, shaders]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+        with:
+          toolchain: stable
+      - name: Install engine prerequisites
+        run: bash .github/scripts/linux-libs.sh
+      - name: Check the script decisions with Lua 5.4
+        if: matrix.suite == 'host'
+        run: |
+          sudo apt-get install -y liblua5.4-0
+          python3 vegas/checks/screen_cases.py
+      - if: matrix.suite == 'materials'
+        run: |
+          bash vegas/checks/check-matcher.sh
+          cd engine
+          cargo test --release --locked -p nvf-assets
+      - if: matrix.suite == 'play'
+        working-directory: engine
+        run: cargo test --release --locked -p nvf-play --lib --features nvf-play/test-support,nvf-play/report-test-support,nvf-play/test-fixtures,nvf-play/dev-aids,nvf-assets/test-support
+      - if: matrix.suite == 'game'
+        working-directory: engine
+        run: cargo test --release --locked -p nvforever --lib
+      - if: matrix.suite == 'host'
+        run: |
+          cargo test --release --locked -p nvf-settings-layout
+          cargo test --release --locked -p fnv-codemod --lib vegas_shaders_register_and_tick
+      - if: matrix.suite == 'shaders'
+        working-directory: engine
+        run: cargo test --release --locked -p nvf-shader-tests --test vegas_materials --test physical_pbr --test reflection_gate
+
+  package:
+    needs: [windows, tools]
+    name: Package unofficial build
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: vegas-engine
+          path: engine/target/release
+      - uses: actions/download-artifact@v8
+        with:
+          name: vegas-tools
+          path: target/release
+      - name: Package game, source, notices and optional screen effects
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="NVForever-Vegas-UNOFFICIAL"
+          mkdir -p dist/"$root"
+          cp target/release/{fnvtool,nvforever-launcher}.exe engine/target/release/{nvforever,nvf-viewer}.exe dist/"$root/"
+          cp engine/target/release/THIRD-PARTY-LICENSES.txt dist/"$root/"
+          cp -r schemas lang dist/"$root/"
+          cp README.md LICENSE LEGAL.md LICENSE-VegasShaders.md tools/release/{README-release.md,nvforever.cmd,nvf-viewer.cmd} dist/"$root/"
+          cp vegas/{TESTING.md,Compare.cmd} docs/design/vegas-shaders.md dist/"$root/"
+          printf '%s/%s/tree/%s\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_SHA" > dist/"$root"/SOURCE.txt
+          git archive --format=zip -o dist/Source.zip HEAD
+          (cd vegas && 7z a -tzip ../dist/Vegas_Shaders_for_NVForever_0.1.1.zip NVForever >/dev/null)
+          (cd dist && 7z a -tzip "$root-Windows-x64.zip" "$root" >/dev/null && sha256sum *.zip > SHA256SUMS.txt)
+          python vegas/checks/package.py
+      - uses: actions/upload-artifact@v7
+        with:
+          name: NVForever-Vegas-UNOFFICIAL-Windows-x64
+          path: dist/*.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+      - uses: actions/upload-artifact@v7
+        with:
+          name: SHA256SUMS
+          path: dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14
