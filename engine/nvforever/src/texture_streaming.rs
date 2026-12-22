@@ -1485,8 +1485,13 @@ mod tests {
         let fov = 60f32.to_radians();
         let views = Views { primary: Some(primary), others: Vec::new() };
         for (centre, layers) in [(Vec3::new(0.0, 0.0, -2000.0), RenderLayers::default()), (Vec3::new(0.0, 0.0, 2000.0), RenderLayers::layer(9))] {
-            let today = projected_px(50.0, centre.length(), fov, 1000.0);
-            assert_eq!(views.size(centre, 50.0, &layers), Some(ShapeSize { px: today, primary: today }), "{centre}");
+            let expected = projected_px(50.0, centre.length(), fov, 1000.0).expect("outside the sphere");
+            let size = views.size(centre, 50.0, &layers).expect("the primary view always counts");
+            assert_eq!(size.px, size.primary, "{centre}");
+            let actual = size.primary.expect("outside the sphere");
+            // An independently evaluated perspective projection can round one f32 step
+            // differently in release builds. The two live sizes must still match exactly.
+            assert!(actual.to_bits().abs_diff(expected.to_bits()) <= 1, "{centre}: {actual} vs {expected}");
         }
         let inside = views.size(Vec3::new(0.0, 0.0, -10.0), 50.0, &RenderLayers::default());
         assert_eq!(inside, Some(ShapeSize { px: None, primary: None }), "the eye inside: the floor");
