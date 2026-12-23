@@ -1172,7 +1172,7 @@ pub fn prepare_lights(
     ),
     // NVForever held shadow maps: the hold, and the directional shadow texture of the last
     // frame (see where the texture is taken below).
-    (mut hold_directional, nvf_reuse_directional, mut last_directional_texture, mut nvf_directional_high_water, mut nvf_last_directional_cascades, nvf_outdoor_sun, nvf_primary_key, hold_lights, mut nvf_light_record, mut nvf_last_point_texture, mut nvf_view_cache, mut nvf_parked, mut nvf_was_on): (
+    (mut hold_directional, nvf_reuse_directional, mut last_directional_texture, mut nvf_directional_high_water, mut nvf_last_directional_cascades, nvf_outdoor_sun, nvf_primary_key, hold_lights, mut nvf_light_record, mut nvf_last_point_texture, mut nvf_view_cache, mut nvf_parked, mut nvf_was_on, nvf_lamp_shapes): (
         Option<ResMut<HoldDirectionalShadowMaps>>,
         // NVForever shared directional shadow maps: donor + skip views.
         Option<Res<NvfReuseDirectionalShadowMaps>>,
@@ -1197,6 +1197,8 @@ pub fn prepare_lights(
         Option<ResMut<NvfParkedShadowViews>>,
         // NVForever held light shadow maps: whether the hold was active last frame.
         Local<bool>,
+        // NVForever lamp shapes.
+        Option<Res<NvfLampShapes>>,
     ),
 ) {
     // NVForever held light shadow maps: the hold counts only while the game marks it
@@ -1866,7 +1868,10 @@ pub fn prepare_lights(
                         }
                         _ => flags.bits(),
                     }
-                },
+                } | nvf_lamp_shapes
+                    .as_deref()
+                    .and_then(|shapes| shapes.0.get(&point_lights.get(*entity).unwrap().1.id()))
+                    .map_or(0, |bits| bits & NVF_LAMP_SHAPE_BITS),
                 shadow_depth_bias: light.shadow_depth_bias,
                 shadow_normal_bias: light.shadow_normal_bias,
                 shadow_map_near_z: light.shadow_map_near_z,
@@ -4313,6 +4318,22 @@ const NVF_LAYER_BITS_MAX: usize = 0xff;
 /// weight (1, Bevy's default; shadows.wesl `nvf_shadow_weight`).
 pub fn nvf_fade_bits(fade: f32) -> u32 {
     (255 - (fade.clamp(0.0, NVF_SHADOW_WEIGHT_MAX) * 200.0).round() as u32) << 24
+}
+
+/// NVForever lamp shapes (engine/vendor/README.md): per main-world light, bits 8..=10 of its
+/// flags for the game's own lighting patch; upstream uses none of them. Empty or missing, the
+/// flags are upstream's.
+#[derive(Resource, Clone, Default, Debug)]
+pub struct NvfLampShapes(pub EntityHashMap<u32>);
+
+/// The flag bits [`NvfLampShapes`] may set.
+pub const NVF_LAMP_SHAPE_BITS: u32 = 0x700;
+
+impl bevy_render::extract_resource::ExtractResource<RenderApp> for NvfLampShapes {
+    type Source = NvfLampShapes;
+    fn extract_resource(source: &Self::Source) -> Self {
+        source.clone()
+    }
 }
 
 /// The largest shadow weight the light's flags carry ([`nvf_fade_bits`]).

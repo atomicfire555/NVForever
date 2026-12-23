@@ -102,6 +102,9 @@ fn production_grass_and_tree_positions_are_invariant_in_both_passes() {
         // The instanced plants (grass.rs module notes), with and without tuft normals.
         ("nvforever/grass.wesl", &["GRASS_INSTANCED"][..]),
         ("nvforever/grass.wesl", &["GRASS_INSTANCED", "GRASS_TUFT_NORMALS"][..]),
+        // Vegas Shaders' bending (vegas_grass.rs).
+        ("nvforever/grass.wesl", &["NVF_VEGAS_FRAME"][..]),
+        ("nvforever/grass.wesl", &["GRASS_INSTANCED", "NVF_VEGAS_FRAME"][..]),
         ("nvforever/tree.wesl", &[][..]),
         ("nvforever/tree.wesl", &["TREE_LEAVES"][..]),
         ("nvforever/tree.wesl", &["TREE_BILLBOARD"][..]),

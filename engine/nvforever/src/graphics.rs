@@ -286,6 +286,28 @@ pub struct Graphics {
     /// Objects drawn with Vegas Shaders' materials (nvf_assets `vegas_materials`; needs
     /// `physical_pbr`; fixed at the start) [fork only, docs/design/vegas-shaders.md].
     pub vegas_materials: bool,
+    /// Vegas Shaders sandstorms (vegas_screen.rs; off in both presets) [design].
+    pub vegas_sandstorm: bool,
+    /// Vegas Shaders snow (vegas_screen.rs; off in both presets) [design].
+    pub vegas_snow: bool,
+    /// Vegas Shaders motion blur (vegas_screen.rs; off in both presets) [design].
+    pub vegas_motion_blur: bool,
+    /// Vegas Shaders fog (vegas_screen.rs; off in both presets) [design].
+    pub vegas_fog: bool,
+    /// Vegas Shaders dust motes (vegas_screen.rs; off in both presets) [design].
+    pub vegas_dust_motes: bool,
+    /// Vegas Shaders gun smoke (vegas_screen.rs; off in both presets) [design].
+    pub vegas_gun_smoke: bool,
+    /// Vegas Shaders local exposure (vegas_look.rs; off in both presets) [design].
+    pub vegas_local_exposure: bool,
+    /// Vegas Shaders lens smudges (vegas_look.rs; off in both presets) [design].
+    pub vegas_lens_smudges: bool,
+    /// Vegas Shaders dream look (vegas_look.rs; off in both presets) [design].
+    pub vegas_dream: bool,
+    /// Vegas Shaders body camera look (vegas_look.rs; off in both presets) [design].
+    pub vegas_body_camera: bool,
+    pub vegas_sun: bool,
+    pub vegas_lamps: bool,
     /// One bounce of screen-space indirect light (ssgi.rs; off in both presets; a live
     /// switch; `NVF_SSGI=1`/`0`/`debug` overrides it in a build with the developer aids)
     /// [design, #3827].
@@ -354,7 +376,7 @@ impl Reflections {
 /// The keys of `--graphics-only`: the settings page's switches and the anti-aliasing,
 /// shadow-filter, full-detail, distant-object, cloud-level, reflection and bounce-look choices
 /// that are not vanilla's, in the order of [`Graphics::describe`].
-pub const KEYS: [&str; 43] = [
+pub const KEYS: [&str; 55] = [
     "ambient-occlusion",
     "fine-shadows",
     "bloom",
@@ -389,6 +411,18 @@ pub const KEYS: [&str; 43] = [
     "physical-pbr",
     "subsurface-scattering",
     "vegas-materials",
+    "vegas-sandstorm",
+    "vegas-snow",
+    "vegas-motion-blur",
+    "vegas-fog",
+    "vegas-dust-motes",
+    "vegas-gun-smoke",
+    "vegas-local-exposure",
+    "vegas-lens-smudges",
+    "vegas-dream",
+    "vegas-body-camera",
+    "vegas-sun",
+    "vegas-lamps",
     "ssgi",
     "screen-space-reflections",
     "distant-lights",
@@ -484,6 +518,18 @@ impl Graphics {
             physical_pbr: false,
             subsurface_scattering: false,
             vegas_materials: false,
+            vegas_sandstorm: false,
+            vegas_snow: false,
+            vegas_motion_blur: false,
+            vegas_fog: false,
+            vegas_dust_motes: false,
+            vegas_gun_smoke: false,
+            vegas_local_exposure: false,
+            vegas_lens_smudges: false,
+            vegas_dream: false,
+            vegas_body_camera: false,
+            vegas_sun: false,
+            vegas_lamps: false,
             ssgi: false,
             // Off in every preset: an experiment of our own [design, #6151; the fork owner's
             // decision, 2026-12-12].
@@ -548,6 +594,18 @@ impl Graphics {
             "physical-pbr" => &mut self.physical_pbr,
             "subsurface-scattering" => &mut self.subsurface_scattering,
             "vegas-materials" => &mut self.vegas_materials,
+            "vegas-sandstorm" => &mut self.vegas_sandstorm,
+            "vegas-snow" => &mut self.vegas_snow,
+            "vegas-motion-blur" => &mut self.vegas_motion_blur,
+            "vegas-fog" => &mut self.vegas_fog,
+            "vegas-dust-motes" => &mut self.vegas_dust_motes,
+            "vegas-gun-smoke" => &mut self.vegas_gun_smoke,
+            "vegas-local-exposure" => &mut self.vegas_local_exposure,
+            "vegas-lens-smudges" => &mut self.vegas_lens_smudges,
+            "vegas-dream" => &mut self.vegas_dream,
+            "vegas-body-camera" => &mut self.vegas_body_camera,
+            "vegas-sun" => &mut self.vegas_sun,
+            "vegas-lamps" => &mut self.vegas_lamps,
             "ssgi" => &mut self.ssgi,
             crate::surface_buffer::reflect::KEY => &mut self.screen_space_reflections,
             AUTHORED_MATERIALS_KEY => &mut self.authored_materials,
@@ -637,6 +695,18 @@ impl Graphics {
             (self.cloud_shadows, "cloud shadows"),
             (self.terrain_shadows, "terrain shadows"),
             (self.heat_haze, "heat haze"),
+            (self.vegas_sandstorm, "Vegas Shaders sandstorms"),
+            (self.vegas_snow, "Vegas Shaders snow"),
+            (self.vegas_motion_blur, "Vegas Shaders motion blur"),
+            (self.vegas_fog, "Vegas Shaders fog"),
+            (self.vegas_dust_motes, "Vegas Shaders dust motes"),
+            (self.vegas_gun_smoke, "Vegas Shaders gun smoke"),
+            (self.vegas_local_exposure, "Vegas Shaders local exposure"),
+            (self.vegas_lens_smudges, "Vegas Shaders lens smudges"),
+            (self.vegas_dream, "Vegas Shaders dream look"),
+            (self.vegas_body_camera, "Vegas Shaders body camera look"),
+            (self.vegas_sun, "Vegas Shaders sun and moon"),
+            (self.vegas_lamps, "Vegas Shaders lamps"),
             (self.desert_haze, "desert haze"),
             (!self.authored_materials, "no authored materials"),
             (!self.authored_reflections, "no authored reflections"),
@@ -1039,8 +1109,10 @@ impl Plugin for GraphicsPlugin {
         app.insert_resource(g)
             .insert_resource(MsaaSetting(self.1))
             .insert_resource(DirectionalLightShadowMap { size: SHADOW_MAP })
-            .add_plugins((crate::ssao::SsaoPlugin, crate::ssgi::SsgiPlugin, crate::post::PostPlugin, crate::taa::TaaPlugin, crate::shafts::ShaftsPlugin, crate::heat_haze::HeatHazePlugin, crate::upscaler::prep::PrepPlugin, crate::fsr::FsrPlugin, crate::dlss::DlssPassPlugin, crate::upscaler::sgsr2::Sgsr2Plugin, crate::upscaler::scale::ScalePlugin))
+            .add_plugins((crate::ssao::SsaoPlugin, crate::ssgi::SsgiPlugin, crate::post::PostPlugin, crate::taa::TaaPlugin, crate::shafts::ShaftsPlugin, (crate::heat_haze::HeatHazePlugin, crate::vegas_smoke::VegasSmokePlugin, crate::vegas_screen::VegasScreenPlugin, crate::vegas_look::VegasLookPlugin, crate::vegas_lamps::VegasLampsPlugin), crate::upscaler::prep::PrepPlugin, crate::fsr::FsrPlugin, crate::dlss::DlssPassPlugin, crate::upscaler::sgsr2::Sgsr2Plugin, crate::upscaler::scale::ScalePlugin))
             .add_systems(Startup, |g: Res<Graphics>| info!("graphics: {}", g.describe()))
+            .init_resource::<crate::vegas_overlap::VegasOverlap>()
+            .add_systems(Update, crate::vegas_overlap::follow.before(apply))
             .add_systems(Update, (crate::upscaler::follow_request, apply, sun_shadow_key.pipe(sun_shadow_quality).after(crate::sky::update_sky)).chain())
             .add_systems(Update, crate::upscaler::announce_missing_files.after(crate::upscaler::follow_request))
             .add_systems(PostUpdate, log_shadow_map.before(bevy::light::SimulationLightSystems::UpdateDirectionalLightCascades));
@@ -1388,7 +1460,7 @@ fn done_scale(done: &Option<(Graphics, Msaa, bool, UpscalerChoice, Vec<Entity>, 
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn apply(
     mut commands: Commands,
-    g: Res<Graphics>,
+    chosen: Res<Graphics>,
     msaa: Res<MsaaSetting>,
     fsr_support: Res<crate::fsr::FsrSupport>,
     status: Option<Res<UpscalerStatus>>,
@@ -1402,8 +1474,12 @@ fn apply(
     scale_wanted: Option<Res<crate::upscaler::scale::RenderScaleWanted>>,
     scaled: Query<&crate::upscaler::scale::RenderScale, With<FlyCam>>,
     work: Option<ResMut<crate::quality_probe::Work>>,
-    air: Option<Res<crate::medium_air_demand::AirWanted>>,
+    // Two in one: `apply` is at Bevy's limit of system parameters.
+    (air, vegas): (Option<Res<crate::medium_air_demand::AirWanted>>, Option<Res<crate::vegas_overlap::VegasOverlap>>),
 ) {
+    // Vegas Shaders' own god rays and sharpening stand in for these rows (vegas_overlap.rs).
+    let drawn = vegas.as_deref().copied().unwrap_or_default().over(*chosen);
+    let g = &drawn;
     let cam_count = cams.iter().count();
     if cam_count == 0 {
         return;
@@ -1612,6 +1688,16 @@ fn apply(
             e.insert(crate::heat_haze::HeatHaze::default());
         } else {
             e.remove::<crate::heat_haze::HeatHaze>();
+        }
+        if crate::vegas_screen::wanted(g) {
+            e.insert(crate::vegas_screen::VegasScreen::default());
+        } else {
+            e.remove::<crate::vegas_screen::VegasScreen>();
+        }
+        if crate::vegas_look::wanted(g) {
+            e.insert(crate::vegas_look::VegasLook::default());
+        } else {
+            e.remove::<crate::vegas_look::VegasLook>();
         }
         if crate::ssgi::effective_enabled(g.ssgi) {
             e.insert(crate::ssgi::ScreenSpaceGi::default());

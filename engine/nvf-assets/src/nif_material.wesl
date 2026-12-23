@@ -79,8 +79,11 @@ import bevy_pbr::{
 };
 @if(VISIBILITY_RANGE_DITHER) import bevy_pbr::render::pbr_functions::visibility_range_dither;
 @if(PREPASS_COVERAGE) import nvf_assets::coverage::{edge_share, sample_mask};
-@if(NVF_SURFACE_WEATHER && !PREPASS_PIPELINE) import nvf_assets::terrain_pbr::wet_ground;
+@if(NVF_SURFACE_WEATHER && !NVF_VEGAS_FRAME && !PREPASS_PIPELINE) import nvf_assets::terrain_pbr::wet_ground;
+@if(NVF_VEGAS_FRAME && !PREPASS_PIPELINE) import nvf_assets::terrain_pbr::{vegas_wet, vegas_snow};
+@if(NVF_VEGAS_FRAME && VERTEX_UVS_A && !PREPASS_PIPELINE) import nvf_assets::terrain_pbr::vegas_drops;
 @if(TERRAIN_ANTI_TILING) import nvf_assets::terrain_pbr::{terrain_footprint_from_derivatives, terrain_pbr_standard};
+@if(TERRAIN_ANTI_TILING && NVF_VEGAS_MATERIALS && NVF_PHYSICAL_PBR && !PREPASS_PIPELINE && !BLEND_MULTIPLY) import nvf_assets::terrain_pbr::terrain_base_gloss;
 @if(NVF_TERRAIN_MACRO && !PREPASS_PIPELINE) import nvf_assets::terrain_macro::terrain_macro_apply;
 
 @if(PREPASS_PIPELINE) import bevy_pbr::{
@@ -100,7 +103,7 @@ import bevy_pbr::{
 // variants that take screen derivatives of the position (`camera_p` in nif_fragment, and
 // soft_fade's two surfaces). Landscape anti-tiling runs in the main pass only. Never in a
 // shader with the ray-traced lighting compiled in (#8437; nif_fragment's `camera_p`).
-@if((TERRAIN_ANTI_TILING || (!PREPASS_PIPELINE && (MESH_TERRAIN_BLEND || (NVF_SKIN_SSS && !VERTEX_UVS_B) || ((NVF_SKIN_SSS || NVF_EYE || NVF_HAIR || NVF_OUTFIT) && VERTEX_UVS_A) || (NVF_SOFT_FADE && DEPTH_PREPASS)))) && !NVF_RT_SHADOWS && !NVF_RTGI_VOLUME) import bevy_pbr::render::pbr_fragment::parallax_camera_relative_position;
+@if((TERRAIN_ANTI_TILING || (!PREPASS_PIPELINE && (MESH_TERRAIN_BLEND || (NVF_SKIN_SSS && !VERTEX_UVS_B) || ((NVF_SKIN_SSS || NVF_EYE || NVF_HAIR || NVF_OUTFIT || NVF_VEGAS_FRAME) && VERTEX_UVS_A) || (NVF_SOFT_FADE && DEPTH_PREPASS)))) && !NVF_RT_SHADOWS && !NVF_RTGI_VOLUME) import bevy_pbr::render::pbr_fragment::parallax_camera_relative_position;
 @if(!PREPASS_PIPELINE && BLEND_MULTIPLY && DISTANCE_FOG && NVF_PHYSICAL_PBR) import bevy_pbr::render::pbr_functions::apply_fog;
 // NVForever surface buffer, the general writer's encoding (#8634).
 @if(NVF_SURFACE_BUFFER && !PREPASS_PIPELINE && !FIRST_PERSON_DEPTH) import nvf_assets::surface_buffer::{nvf_surface_0, nvf_surface_1, MARK_NONE, KIND_SOLID};
@@ -127,6 +130,7 @@ import bevy_pbr::{
 
 import nvf_assets::nif_surface_bindings::{NifSurface, nif_surface, standard_material, holes_alpha, facegen_size, facegen_texel, base_color_texel, base_color_texel_level, base_color_size, normal_map_texel};
 @if(NVF_PBR_VIEW_OCCLUSION && !PREPASS_PIPELINE) import nvf_assets::nif_surface_bindings::occlusion_texel;
+@if((NVF_VEGAS_MATERIALS || NVF_VEGAS_MAP_ONLY) && VERTEX_UVS_A && !PREPASS_PIPELINE) import nvf_assets::nif_surface_bindings::vegas_map_texel;
 @if(NVF_PBR_VIEW_OCCLUSION && !PREPASS_PIPELINE) import bevy_pbr::render::pbr_types::STANDARD_MATERIAL_FLAGS_OCCLUSION_TEXTURE_BIT;
 @if(NVF_PBR_VIEW_HEIGHT && !PREPASS_PIPELINE) import nvf_assets::nif_surface_bindings::height_texel;
 @if(NVF_PBR_VIEW_HEIGHT && !PREPASS_PIPELINE) import bevy_pbr::render::pbr_types::STANDARD_MATERIAL_FLAGS_DEPTH_MAP_BIT;
@@ -1013,8 +1017,8 @@ fn nif_fragment(
     // Vulkan driver lost the device with the rebuild beside the ray queries, and the rebuild
     // does not go into these shaders without a run on that driver. There `camera_p` is the
     // absolute position, so with the ray-traced rows on these sites keep the old precision.
-    @if((TERRAIN_ANTI_TILING || (!PREPASS_PIPELINE && (MESH_TERRAIN_BLEND || (NVF_SKIN_SSS && !VERTEX_UVS_B) || ((NVF_SKIN_SSS || NVF_EYE || NVF_HAIR || NVF_OUTFIT) && VERTEX_UVS_A)))) && !NVF_RT_SHADOWS && !NVF_RTGI_VOLUME) let camera_p = parallax_camera_relative_position(in.position);
-    @if((TERRAIN_ANTI_TILING || (!PREPASS_PIPELINE && (MESH_TERRAIN_BLEND || (NVF_SKIN_SSS && !VERTEX_UVS_B) || ((NVF_SKIN_SSS || NVF_EYE || NVF_HAIR || NVF_OUTFIT) && VERTEX_UVS_A)))) && (NVF_RT_SHADOWS || NVF_RTGI_VOLUME)) let camera_p = in.world_position.xyz;
+    @if((TERRAIN_ANTI_TILING || (!PREPASS_PIPELINE && (MESH_TERRAIN_BLEND || (NVF_SKIN_SSS && !VERTEX_UVS_B) || ((NVF_SKIN_SSS || NVF_EYE || NVF_HAIR || NVF_OUTFIT || NVF_VEGAS_FRAME) && VERTEX_UVS_A)))) && !NVF_RT_SHADOWS && !NVF_RTGI_VOLUME) let camera_p = parallax_camera_relative_position(in.position);
+    @if((TERRAIN_ANTI_TILING || (!PREPASS_PIPELINE && (MESH_TERRAIN_BLEND || (NVF_SKIN_SSS && !VERTEX_UVS_B) || ((NVF_SKIN_SSS || NVF_EYE || NVF_HAIR || NVF_OUTFIT || NVF_VEGAS_FRAME) && VERTEX_UVS_A)))) && (NVF_RT_SHADOWS || NVF_RTGI_VOLUME)) let camera_p = in.world_position.xyz;
     // [design] Mesh terrain blend: the derivatives of the fragment's position (camera-relative,
     // above: the same world-axis change per pixel as the world position's), for
     // the face's geometric normal (the steepness fade, nif_surface_bindings.wesl
@@ -1054,6 +1058,18 @@ fn nif_fragment(
     @if(NVF_HAIR && VERTEX_UVS_A && !PREPASS_PIPELINE) let hair_dp_dx = dpdx(camera_p);
     @if(NVF_HAIR && VERTEX_UVS_A && !PREPASS_PIPELINE) let hair_dp_dy = dpdy(camera_p);
     // Micro-pore / fabric / leather grain derivatives captured in uniform control flow.
+    // The drops' size and directions on the surface (terrain_pbr.wesl `vegas_drops`).
+    @if(NVF_VEGAS_FRAME && VERTEX_UVS_A && !PREPASS_PIPELINE) let drop_px = dpdx(camera_p);
+    @if(NVF_VEGAS_FRAME && VERTEX_UVS_A && !PREPASS_PIPELINE) let drop_py = dpdy(camera_p);
+    @if(NVF_VEGAS_FRAME && VERTEX_UVS_A && !PREPASS_PIPELINE) let drop_ux = dpdx(in.uv);
+    @if(NVF_VEGAS_FRAME && VERTEX_UVS_A && !PREPASS_PIPELINE) let drop_uy = dpdy(in.uv);
+    @if(NVF_VEGAS_FRAME && VERTEX_UVS_A && !PREPASS_PIPELINE) let drop_pixel = length(drop_ux) + length(drop_uy);
+    @if(NVF_VEGAS_FRAME && VERTEX_UVS_A && !PREPASS_PIPELINE) let drop_units = (length(drop_px) + length(drop_py)) / max(drop_pixel, 1e-6);
+    @if(NVF_VEGAS_FRAME && VERTEX_UVS_A && !PREPASS_PIPELINE) let drop_turn = select(-1.0, 1.0, drop_ux.x * drop_uy.y - drop_uy.x * drop_ux.y >= 0.0);
+    @if(NVF_VEGAS_FRAME && VERTEX_UVS_A && !PREPASS_PIPELINE) let drop_t = (drop_px * drop_uy.y - drop_py * drop_ux.y) * drop_turn;
+    @if(NVF_VEGAS_FRAME && VERTEX_UVS_A && !PREPASS_PIPELINE) let drop_b = (drop_py * drop_ux.x - drop_px * drop_uy.x) * drop_turn;
+    @if(NVF_VEGAS_FRAME && VERTEX_UVS_A && !PREPASS_PIPELINE) let drop_u = drop_t / max(length(drop_t), 1e-12);
+    @if(NVF_VEGAS_FRAME && VERTEX_UVS_A && !PREPASS_PIPELINE) let drop_v = drop_b / max(length(drop_b), 1e-12);
     @if((NVF_SKIN_SSS || NVF_OUTFIT) && VERTEX_UVS_A && !PREPASS_PIPELINE) let detail_dp_dx = dpdx(camera_p);
     @if((NVF_SKIN_SSS || NVF_OUTFIT) && VERTEX_UVS_A && !PREPASS_PIPELINE) let detail_dp_dy = dpdy(camera_p);
     @if((NVF_SKIN_SSS || NVF_OUTFIT) && VERTEX_UVS_A && !PREPASS_PIPELINE) let detail_duv_dx = dpdx(in.uv);
@@ -1334,7 +1350,14 @@ fn nif_fragment(
     // getDerivedMetallic, getMetalFade, getMetalRoughness; docs/design/vegas-shaders.md].
     @if(NVF_VEGAS_MATERIALS && NVF_PHYSICAL_PBR && !PREPASS_PIPELINE && !BLEND_MULTIPLY) let vegas_dndx = dpdx(pbr_input.N);
     @if(NVF_VEGAS_MATERIALS && NVF_PHYSICAL_PBR && !PREPASS_PIPELINE && !BLEND_MULTIPLY) let vegas_dndy = dpdy(pbr_input.N);
-    @if(NVF_VEGAS_MATERIALS && NVF_PHYSICAL_PBR && !PREPASS_PIPELINE && !BLEND_MULTIPLY && VERTEX_UVS_A) let vegas_alpha = normal_map_texel(in.instance_index, (standard_material(in.instance_index).uv_transform * vec3(in.uv, 1.0)).xy).a;
+    @if(NVF_VEGAS_MATERIALS && NVF_PHYSICAL_PBR && !PREPASS_PIPELINE && !BLEND_MULTIPLY && VERTEX_UVS_A && TERRAIN_ANTI_TILING) let vegas_alpha = terrain_base_gloss(in.instance_index, terrain_fp);
+    @if(NVF_VEGAS_MATERIALS && NVF_PHYSICAL_PBR && !PREPASS_PIPELINE && !BLEND_MULTIPLY && VERTEX_UVS_A && !TERRAIN_ANTI_TILING) let vegas_alpha = normal_map_texel(in.instance_index, (standard_material(in.instance_index).uv_transform * vec3(in.uv, 1.0)).xy).a;
+    @if(NVF_VEGAS_MATERIALS && NVF_PHYSICAL_PBR && !PREPASS_PIPELINE && !BLEND_MULTIPLY && VERTEX_UVS_A) let vegas_map = vegas_map_texel(in.instance_index, (standard_material(in.instance_index).uv_transform * vec3(in.uv, 1.0)).xy, view.mip_bias);
+    // On a copy the block below does not reach, Bevy read the map as another kind: its
+    // roughness is the red.
+    @if(NVF_VEGAS_MAP_ONLY && !PREPASS_PIPELINE && VERTEX_UVS_A) {
+        pbr_input.material.perceptual_roughness = max(vegas_map_texel(in.instance_index, (standard_material(in.instance_index).uv_transform * vec3(in.uv, 1.0)).xy, view.mip_bias).r, 0.02);
+    }
     @if(NVF_VEGAS_MATERIALS && NVF_PHYSICAL_PBR && !PREPASS_PIPELINE && !BLEND_MULTIPLY) if surface.emissive_rule.w < 0.5 && surface.terrain.y > 0.5 {
         let rule = u32(surface.terrain.y);
         let mask_source = rule & 3u;
@@ -1345,7 +1368,7 @@ fn nif_fragment(
         let has_range = rule_smooth <= rule_rough;
         let metal_code = (rule >> 14u) & 31u;
         let replaces = ((rule >> 19u) & 1u) != 0u;
-        let reflections = f32((rule >> 20u) & 15u) * 0.1;
+        var reflections = f32((rule >> 20u) & 15u) * 0.1;
         // The game's highlight, a Blinn-Phong one of power n and strength `mask`, as the GGX
         // one of the same width and peak: alpha squared = 2 / (n + 2), which is the material's
         // roughness to the fourth (nif_spawn.rs `gloss_roughness`; n clamped to 2..2048).
@@ -1369,14 +1392,32 @@ fn nif_fragment(
         @if(FIRST_PERSON_DEPTH) bare_metal = 0.45;
         var metal = saturate(greyness * mix(bare_metal, 1.0, metal_mask) * f32(metal_code) / 30.0);
         metal = select(metal, 1.0, metal_code == 31u);
-        metal *= 1.0 - smoothstep(1200.0, 2000.0, distance(view.world_position, in.world_position.xyz));
         let polish = mix(select(0.36, rule_rough, has_range), select(0.16, rule_smooth, has_range), metal_mask);
         let metal_rough = mix(polish, min(polish, bridge_rough), t * metal_mask);
         // Shimmer: the normals' change across a pixel widens the highlight.
         let n_var = dot(vegas_dndx, vegas_dndx) + dot(vegas_dndy, vegas_dndy);
-        let r = mix(plain_rough, metal_rough, metal);
+        var map_rough = 1.0;
+        var f0 = mix(0.04, min(bridge_f0, 0.04), t);
+        // A `_rmaos` map says it all itself (Object.hlsl RmaosRead): red roughness, green metal,
+        // blue occlusion of the ambient light, alpha the share of 0.04 a plain surface reflects.
+        // On a class that is never metal a half-hearted green is taken for a guess and dropped.
+        @if(VERTEX_UVS_A) if mask_source == 3u {
+            map_rough = vegas_map.r;
+            metal = vegas_map.g;
+            if metal_code == 0u {
+                map_rough = select(map_rough, max(map_rough, rule_smooth * 0.85), has_range && metal > 0.10 && metal < 0.62);
+                metal *= smoothstep(0.58, 0.75, metal);
+            }
+            map_rough = max(map_rough, 0.02);
+            f0 = 0.04 * vegas_map.a;
+            reflections = select(reflections, 1.0, metal > 0.65);
+            pbr_input.diffuse_occlusion = pbr_input.diffuse_occlusion * vegas_map.b;
+            pbr_input.specular_occlusion = pbr_input.specular_occlusion * vegas_map.b;
+        }
+        metal *= 1.0 - smoothstep(1200.0, 2000.0, distance(view.world_position, in.world_position.xyz));
+        let r = select(mix(plain_rough, metal_rough, metal), map_rough, mask_source == 3u);
         pbr_input.material.perceptual_roughness = sqrt(saturate(r * r + min(0.045, 0.08 * n_var)));
-        pbr_input.material.reflectance = vec3(sqrt(mix(0.04, min(bridge_f0, 0.04), t) / 0.16));
+        pbr_input.material.reflectance = vec3(sqrt(f0 / 0.16));
         pbr_input.material.metallic = metal;
         // A metal reflects its surroundings at 0.75 of the class's share; every other surface
         // keeps the engine's.
@@ -1685,10 +1726,38 @@ fn nif_fragment(
         }
         @if(!PREPASS_PIPELINE && SHADE_LIGHT) pbr_input = apply_shade_light(pbr_input);
         // [design] Puddles share the landscape coordinates and the live view cube.
-        @if(NVF_SURFACE_WEATHER && !FIRST_PERSON_DEPTH && !SKINNED && !NVF_SKIN_SSS && !NVF_OUTFIT && !NVF_EYE && !NVF_HAIR && (!NVF_BLENDED || TERRAIN_LAYER) && !PIPBOY_SCREEN && !PREPASS_PIPELINE) if globals.surface_weather != 0u {
+        @if(NVF_SURFACE_WEATHER && !NVF_VEGAS_FRAME && !FIRST_PERSON_DEPTH && !SKINNED && !NVF_SKIN_SSS && !NVF_OUTFIT && !NVF_EYE && !NVF_HAIR && (!NVF_BLENDED || TERRAIN_LAYER) && !PIPBOY_SCREEN && !PREPASS_PIPELINE) if globals.surface_weather != 0u {
             var sky_weight = pbr_input.specular_occlusion;
             @if(NVF_PBR_REFLECT && ENVIRONMENT_MAP) if nvf_view_has_cube() { sky_weight = reflect_occ; }
             pbr_input = wet_ground(pbr_input, sky_weight);
+        }
+        // Snow lying on the still world (terrain_pbr.wesl `vegas_snow`).
+        @if(NVF_VEGAS_FRAME && !SKINNED && !FIRST_PERSON_DEPTH && !NVF_SKIN_SSS && !NVF_OUTFIT && !NVF_EYE && !NVF_HAIR && (!NVF_BLENDED || TERRAIN_LAYER) && !PIPBOY_SCREEN && !PREPASS_PIPELINE) if globals.vegas.snow.x > 0.0 {
+            pbr_input = vegas_snow(pbr_input, -1.0);
+        }
+        // Vegas Shaders' rain wetness (terrain_pbr.wesl `vegas_wet`), in place of the puddles
+        // above: every solid shape, people and what is held too, and drops on them.
+        @if(NVF_VEGAS_FRAME && !NVF_EYE && (!NVF_BLENDED || TERRAIN_LAYER) && !PIPBOY_SCREEN && !PREPASS_PIPELINE) if globals.vegas.wet.x + globals.vegas.wet.y + globals.vegas.wet.w > 0.0 {
+            var sky_weight = pbr_input.specular_occlusion;
+            @if(NVF_PBR_REFLECT && ENVIRONMENT_MAP) if nvf_view_has_cube() { sky_weight = reflect_occ; }
+            // The colour texture's own light and dark stands for the relief: seams and cracks
+            // fill first.
+            var wet_height = -1.0;
+            @if(VERTEX_UVS_A && !SKINNED && !FIRST_PERSON_DEPTH) if globals.vegas.wet.y > 0.001 && (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_BASE_COLOR_TEXTURE_BIT) != 0u {
+                let lum = vec3(0.3, 0.59, 0.11);
+                let level = max(0.0, log2(distance(view.world_position, in.world_position.xyz) / 256.0));
+                let here = pow(max(base_color_texel_level(in.instance_index, in.uv, level).rgb, vec3(0.0)), vec3(1.0 / 2.2));
+                let mean = pow(max(base_color_texel_level(in.instance_index, in.uv, 14.0).rgb, vec3(0.0)), vec3(1.0 / 2.2));
+                wet_height = saturate(0.5 + 0.6 * dot(here - mean, lum));
+            }
+            @if(!SKINNED && !FIRST_PERSON_DEPTH && !NVF_HAIR && !NVF_SKIN_SSS) let holds_water = true;
+            @if(SKINNED || FIRST_PERSON_DEPTH || NVF_HAIR || NVF_SKIN_SSS) let holds_water = false;
+            @if(NVF_SKIN_SSS) let wet_skin = true;
+            @if(!NVF_SKIN_SSS) let wet_skin = false;
+            pbr_input = vegas_wet(pbr_input, sky_weight, wet_height, holds_water, wet_skin);
+            @if(VERTEX_UVS_A && !NVF_HAIR && !TERRAIN_LAYER) if globals.vegas.wet.w > 0.0 {
+                pbr_input = vegas_drops(pbr_input, in.uv, drop_units, drop_pixel, drop_u, drop_v);
+            }
         }
         out.color = apply_pbr_lighting(pbr_input);
         // [design, #8634] NVForever surface buffer, the general writer (nvf_assets
@@ -1819,7 +1888,11 @@ fn nif_fragment(
                 reflection *= 0.25;
             }
             // The metal above reflects its surroundings already (Vegas Shaders' EnvMaps WithMetal).
-            @if(NVF_VEGAS_MATERIALS && NVF_PHYSICAL_PBR && !PREPASS_PIPELINE && !BLEND_MULTIPLY) reflection *= mix(1.0, 0.25, pbr_input.material.metallic);
+            // A `_rmaos` map leaves the game's own reflection to window glass alone.
+            @if(NVF_VEGAS_MATERIALS && NVF_PHYSICAL_PBR && !PREPASS_PIPELINE && !BLEND_MULTIPLY) if surface.emissive_rule.w < 0.5 {
+                reflection *= mix(1.0, 0.25, pbr_input.material.metallic);
+                reflection *= select(1.0, 0.0, (u32(surface.terrain.y) & 3u) == 3u && surface.env_how.z < 0.5);
+            }
             out.color = vec4(out.color.rgb + reflection, out.color.a);
         }
     } else {

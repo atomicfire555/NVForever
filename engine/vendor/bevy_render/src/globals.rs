@@ -9,6 +9,7 @@ use bevy_diagnostic::FrameCount;
 use bevy_ecs::prelude::*;
 use bevy_reflect::prelude::*;
 use bevy_shader::load_shader_library;
+use bevy_math::{UVec4, Vec4};
 use bevy_time::Time;
 
 pub struct GlobalsPlugin;
@@ -33,7 +34,8 @@ fn extract_frame_count(mut commands: Commands, frame_count: Extract<Res<FrameCou
     commands.insert_resource(**frame_count);
 }
 
-fn extract_time(mut commands: Commands, time: Extract<Res<Time>>, weather: Extract<Option<Res<SurfaceWeather>>>) {
+fn extract_time(mut commands: Commands, time: Extract<Res<Time>>, weather: Extract<Option<Res<SurfaceWeather>>>, vegas: Extract<Option<Res<VegasFrame>>>) {
+    commands.insert_resource(vegas.as_deref().copied().unwrap_or_default());
     commands.insert_resource(weather.as_deref().copied().unwrap_or_default());
     commands.insert_resource(**time);
 }
@@ -53,11 +55,45 @@ pub struct GlobalsUniform {
     /// It wraps to zero when it reaches `u32::MAX`.
     frame_count: u32,
     surface_weather: u32,
+    /// NVForever: what Vegas Shaders' effects read each frame ([`VegasFrame`]).
+    vegas: VegasFrame,
 }
 
 /// [design] Wetness and rainfall packed as two UNORM16 values. Zero for dry views.
 #[derive(Resource, Clone, Copy, Default)]
 pub struct SurfaceWeather(pub u32);
+
+/// Cells of the rain cover along one side, and the `vec4<u32>`s that hold them (two
+/// UNORM16 to a word).
+pub const RAIN_COVER_SIDE: usize = 48;
+pub const RAIN_COVER_WORDS: usize = RAIN_COVER_SIDE * RAIN_COVER_SIDE / 8;
+
+/// NVForever: what the ported Vegas Shaders effects read each frame (`vegas_grass.rs`,
+/// `vegas_weather.rs`). All zero: nothing bends and nothing is wet.
+#[derive(Resource, Clone, Copy, Reflect, ShaderType)]
+pub struct VegasFrame {
+    /// Grass pushed aside by the player, this frame and the last: xyz the centre (world
+    /// space), w the push per unit of height above the plant's foot.
+    pub bend: Vec4,
+    pub bend_before: Vec4,
+    /// x: how wet the rain has made things; y: the puddles' water level; z: how hard it rains;
+    /// w: how wet objects are for the drops on them.
+    pub wet: Vec4,
+    /// x: how deep snow lies on open ground, 0 to 1.
+    pub snow: Vec4,
+    /// The rain cover: x, y the window's lowest cell (world x and z, in cells), z the height the
+    /// cells are relative to, w 1 with a map.
+    pub cover_at: Vec4,
+    /// The highest surface over each cell, at (cell x mod side) + side * (cell z mod side): a
+    /// share of 8192 units, from 4096 under `cover_at.z`. 0: nothing there.
+    pub cover: [UVec4; RAIN_COVER_WORDS],
+}
+
+impl Default for VegasFrame {
+    fn default() -> Self {
+        Self { bend: Vec4::ZERO, bend_before: Vec4::ZERO, wet: Vec4::ZERO, snow: Vec4::ZERO, cover_at: Vec4::ZERO, cover: [UVec4::ZERO; RAIN_COVER_WORDS] }
+    }
+}
 
 /// The buffer containing the [`GlobalsUniform`]
 #[derive(Resource, Default)]
@@ -72,12 +108,14 @@ fn prepare_globals_buffer(
     time: Res<Time>,
     frame_count: Res<FrameCount>,
     weather: Res<SurfaceWeather>,
+    vegas: Res<VegasFrame>,
 ) {
     let buffer = globals_buffer.buffer.get_mut();
     buffer.time = time.elapsed_secs_wrapped();
     buffer.delta_time = time.delta_secs();
     buffer.frame_count = frame_count.0;
     buffer.surface_weather = weather.0;
+    buffer.vegas = *vegas;
 
     globals_buffer
         .buffer

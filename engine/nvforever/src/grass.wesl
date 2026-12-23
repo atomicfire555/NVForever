@@ -155,6 +155,20 @@ const SINK: f32 = 24.0;
 const WAVE_ALONG: f32 = 900.0;
 const WAVE_ACROSS: f32 = 2300.0;
 
+// Vegas Shaders' grass bending (`[Shaders.Grass.Interaction]`, GrassWind.hlsl `GrassBend`,
+// after There Stands The Grass; UNOFFICIAL port): a vertex is pushed away from the player,
+// level, by (1 - distance / reach) squared times the push per unit of its height over the
+// foot, so the root stays put and a blade leans as one. `bend` from vegas_grass.rs.
+const BEND_REACH: f32 = 100.0;
+@if(NVF_VEGAS_FRAME)
+fn bent(world: vec3<f32>, height: f32, bend: vec4<f32>) -> vec3<f32> {
+    let away = world.xz - bend.xz;
+    let inverse = inverseSqrt(dot(away, away) + 1.0);
+    let near = max(1.0 - 1.0 / (inverse * BEND_REACH), 0.0);
+    let push = away * inverse * (near * near * bend.w * max(height, 0.0));
+    return world + vec3<f32>(push.x, 0.0, push.y);
+}
+
 // Evaluate the identical deformation at either frame's model, time and camera.
 // `distance_sink` is disabled in orthographic shadow prepasses where `view.world_position`
 // is the shadow cascade camera origin rather than the player camera.
@@ -195,6 +209,7 @@ fn grass_vertex(
     @if(PREPASS_PIPELINE && VIEW_PROJECTION_ORTHOGRAPHIC) let distance_sink = false;
     @if(!PREPASS_PIPELINE || !VIEW_PROJECTION_ORTHOGRAPHIC) let distance_sink = true;
     @if(VERTEX_UVS_B) world = deform(world, uv_b, grass.wind, grass.motion, globals.time, view.world_position.xyz, burn, distance_sink);
+    @if(VERTEX_UVS_B && NVF_VEGAS_FRAME) world = bent(world, uv_b.y, globals.vegas.bend);
     @if(VERTEX_UVS_B) out.uv_b = uv_b;
 
     out.world_position = vec4<f32>(world, 1.0);
@@ -220,6 +235,7 @@ fn grass_vertex(
             let previous_time_unwrapped = globals.time - globals.delta_time;
             let previous_time = select(previous_time_unwrapped, previous_time_unwrapped + 3600.0, previous_time_unwrapped < 0.0);
             previous_world = deform(previous_world, uv_b, wind, motion, previous_time, camera, burn, distance_sink);
+            @if(NVF_VEGAS_FRAME) previous_world = bent(previous_world, uv_b.y, globals.vegas.bend_before);
         }
         out.previous_world_position = vec4(previous_world, 1.0);
     }

@@ -211,12 +211,15 @@ pub struct LandTexture {
     /// TXST TX00 / TX01 as stored (relative to `textures\`).
     pub diffuse: Option<String>,
     pub normal: Option<String>,
+    /// SNAM: the exponent of the landscape's highlight, 0 for ground without one.
+    pub specular_exponent: u8,
 }
 
 pub fn land_texture(lo: &LoadOrder, schema: &Schema, ltex: u32) -> Option<LandTexture> {
     let (pi, r) = winner(lo, ltex)?;
     let f = Fields::new(r, pi, schema).ok()?;
     let mut t = LandTexture { form_id: ltex, edid: f.string(b"EDID"), ..Default::default() };
+    t.specular_exponent = f.raw(b"SNAM").and_then(|s| s.data.first().copied()).unwrap_or(0);
     if let Some(ts) = f.formid(b"TNAM", lo) {
         let (tpi, tr) = winner(lo, ts)?;
         let tf = Fields::new(tr, tpi, schema).ok()?;

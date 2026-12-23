@@ -565,6 +565,7 @@ impl From<&NifSurfaceBlendColour> for NifSurfaceBlendKey {
             hair: false,
             outfit: false,
             vegas: s.vegas_rule > 0.0 && s.metal_gain == 0.0 && s.emissive_rule.w < 0.5,
+            vegas_map: crate::vegas_materials::mapped(s.vegas_rule) && s.metal_gain == 0.0 && s.emissive_rule.w < 0.5,
             // A soft distance, as in the ordinary type's key (NVF_SOFT_FADE, #2868).
             soft: s.soft.x > 0.0,
             // HDR output, as in the ordinary type's key (a live switch prepares both again).

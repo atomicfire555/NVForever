@@ -20,6 +20,7 @@ fn world(f: &Fixture) -> WorldData {
 
 pub(super) fn sky() -> SkyState {
     SkyState {
+        vegas_sun: false, vegas_room: 0.0,
         climate: Climate::default(), weather: Weather::default(), hour: 12.0,
         fog_override: None, interior: None, interior_grade: None, shadows: false,
         shadow_distance: DEFAULT_SHADOW_DISTANCE, shadow_reach: 1.0,

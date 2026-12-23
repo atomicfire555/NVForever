@@ -395,6 +395,48 @@ pub enum Mask {
     NoHighlight = 2,
 }
 
+/// The [`Mask`] bits of a shape with a `_rmaos` material map: the map decides, no mask is read.
+pub const MAPPED: u32 = 3;
+const REPLACE_BIT: u32 = 1 << 19;
+
+/// Whether a packed class says the shape draws with a `_rmaos` map ([`with_map`]).
+pub fn mapped(rule: f32) -> bool {
+    rule as u32 & 3 == MAPPED
+}
+
+/// `rule` for a shape that has a `_rmaos` map. The `replace` bit means nothing then (the map
+/// stands over the game's highlight data already) and keeps [`Mask::NoHighlight`] for a later swap.
+pub(crate) fn with_map(rule: f32) -> f32 {
+    let bits = rule as u32;
+    let none = if bits & 3 == Mask::NoHighlight as u32 { REPLACE_BIT } else { 0 };
+    (bits & !(3 | REPLACE_BIT) | MAPPED | none) as f32
+}
+
+/// Where the `_rmaos` map of a resolved diffuse may lie, best first, as Vegas Shaders looks
+/// (its Render.cpp `BuildCandidateRelPaths`): beside the texture, then the same path under
+/// `textures\pbr\`; in each, the texture's name, that without a final `_d`, and for a
+/// first-person texture the names without `1stperson` (`1stperson_`).
+pub fn map_paths(diffuse: &str) -> Vec<String> {
+    let path = normalize(diffuse);
+    let Some(base) = path.strip_suffix(".dds").filter(|b| b.len() > TEXTURES.len()) else { return Vec::new() };
+    let without_d = |s: &str| s.strip_suffix("_d").filter(|s| !s.ends_with('\\')).map(str::to_owned);
+    let mut stems = vec![base.to_owned()];
+    stems.extend(without_d(base));
+    let (dir, name) = base.split_at(base.rfind('\\').map_or(0, |at| at + 1));
+    if let Some(plain) = name.strip_prefix("1stperson").map(|n| n.strip_prefix('_').unwrap_or(n)).filter(|n| !n.is_empty()) {
+        let plain = format!("{dir}{plain}");
+        let short = without_d(&plain);
+        stems.push(plain);
+        stems.extend(short);
+    }
+    let mut paths: Vec<String> = stems.iter().map(|s| format!("{s}_rmaos.dds")).collect();
+    if !base.starts_with(fnv_pbr::PBR_DIR) {
+        paths.extend(stems.iter().map(|s| format!("{}{}_rmaos.dds", fnv_pbr::PBR_DIR, &s[TEXTURES.len()..])));
+    }
+    paths
+}
+const TEXTURES: &str = "textures\\";
+
 /// The class as one whole number an `f32` holds exactly (24 bits), 0 on every other shape. Low to
 /// high: 2 bits the [`Mask`]; 6 bits each the ends of the roughness range (the first above the
 /// second: no range); 5 bits the metal's strength (0 none, 1 to 30 thirtieths of the guess, 31
@@ -411,17 +453,28 @@ pub fn pack(class: &Class, mask: Mask) -> f32 {
     bits as f32
 }
 
+/// The packed class of the landscape's own draws: never metal, as rough as its highlight mask is
+/// dark (Vegas Shaders' Terrain.hlsl `getSunLighting`: roughness 1 - gloss, reflectance 0.04).
+/// `gloss`: the ground texture has a highlight ([`fnv_world`]'s `specular_exponent`) and a mask.
+pub fn land_rule(gloss: bool) -> f32 {
+    let land = Class { name: "land".into(), metal: Metal::Off, strength: 0.0, rough: Some((0.0, 1.0)), reflections: 1.0, replace: true };
+    pack(&land, if gloss { Mask::NormalAlpha } else { Mask::NoHighlight })
+}
+
 /// The packed class of a shape drawn with `diffuse` (a NIF texture path).
 pub(crate) fn rule(diffuse: &str, sig: &Signals, mask: Mask) -> f32 {
     pack(table().resolve(diffuse, sig), mask)
 }
 
 /// The packed class after a swap of the diffuse for `texture` on a shape that had `old`. The
-/// shape's own signals are not kept, so the path alone decides; the mask's source stays.
-pub(crate) fn retextured(old: f32, texture: &str) -> f32 {
-    let mask = match old as u32 & 3 {
+/// shape's own signals are not kept, so the path alone decides; the mask's source stays (`masked`: the
+/// shape's own normal map has one, asked of a shape that had a `_rmaos` map).
+pub(crate) fn retextured(old: f32, texture: &str, masked: bool) -> f32 {
+    let bits = old as u32;
+    let mask = match bits & 3 {
         0 => Mask::NormalAlpha,
         1 => Mask::Missing,
+        MAPPED if bits & REPLACE_BIT == 0 => if masked { Mask::NormalAlpha } else { Mask::Missing },
         _ => Mask::NoHighlight,
     };
     rule(texture, &Signals { specular: mask != Mask::NoHighlight, ..Default::default() }, mask)
@@ -537,11 +590,50 @@ mod tests {
         }
     }
 
+    /// The range covers everything, so the shader's `mix(0, 1, 1 - mask)` is 1 - gloss.
+    #[test]
+    fn the_ground_is_as_rough_as_its_mask_is_dark() {
+        for gloss in [false, true] {
+            let u = land_rule(gloss) as u32;
+            assert_eq!((u & 3, u >> 2 & 63, u >> 8 & 63, u >> 14 & 31, u >> 19 & 1), (if gloss { 0 } else { 2 }, 0, 63, 0, 1));
+        }
+    }
+
     #[test]
     fn a_swapped_texture_takes_its_own_class_and_keeps_the_mask() {
         let wood = rule(r"textures\architecture\woodplank.dds", &plain(), Mask::Missing);
         let brick = rule(r"textures\architecture\brickwall.dds", &plain(), Mask::Missing);
         assert!(wood != brick);
-        assert_eq!(retextured(wood, r"textures\architecture\brickwall.dds"), brick);
+        assert_eq!(retextured(wood, r"textures\architecture\brickwall.dds", true), brick);
+    }
+
+    #[test]
+    fn the_map_is_looked_for_where_vegas_shaders_looks() {
+        assert_eq!(map_paths(r"textures\weapons\1stperson_gun_d.dds"), [
+            r"textures\weapons\1stperson_gun_d_rmaos.dds",
+            r"textures\weapons\1stperson_gun_rmaos.dds",
+            r"textures\weapons\gun_d_rmaos.dds",
+            r"textures\weapons\gun_rmaos.dds",
+            r"textures\pbr\weapons\1stperson_gun_d_rmaos.dds",
+            r"textures\pbr\weapons\1stperson_gun_rmaos.dds",
+            r"textures\pbr\weapons\gun_d_rmaos.dds",
+            r"textures\pbr\weapons\gun_rmaos.dds",
+        ]);
+        assert_eq!(map_paths("Data/Textures/Walls/Brick.DDS"), [r"textures\walls\brick_rmaos.dds", r"textures\pbr\walls\brick_rmaos.dds"]);
+        assert!(map_paths(r"textures\walls\brick.tga").is_empty() && map_paths(r"textures\.dds").is_empty());
+    }
+
+    #[test]
+    fn a_mapped_class_keeps_its_values_and_gives_the_mask_back() {
+        for mask in [Mask::NormalAlpha, Mask::Missing, Mask::NoHighlight] {
+            for path in [r"textures\weapons\a.dds", r"textures\landscape\rocks\a.dds"] {
+                let plain = rule(path, &Signals { specular: mask != Mask::NoHighlight, ..Default::default() }, mask);
+                let with = with_map(plain);
+                assert!(mapped(with) && !mapped(plain) && with < (1u32 << 24) as f32);
+                let values = !(3u32 | REPLACE_BIT);
+                assert_eq!(with as u32 & values, plain as u32 & values);
+                assert_eq!(retextured(with, path, mask == Mask::NormalAlpha), plain, "{path} {mask:?}");
+            }
+        }
     }
 }

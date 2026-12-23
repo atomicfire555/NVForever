@@ -1382,7 +1382,10 @@ pub(crate) fn preset_scale(
     let slot = presets.map_or(crate::tone_presets::LightingSlot::default(), |t| {
         t.effective_lighting(in_studio, sky.interior.is_some(), sky.sun_elevation())
     });
-    ibl_preset_scale(slot, sky.interior.is_some())
+    // Times what Vegas Shaders' sun, moon and lamps leave of it (1 without them).
+    let balance = sky.light_balance();
+    let scale = ibl_preset_scale(slot, sky.interior.is_some());
+    if balance == 1.0 { scale } else { scale * balance }
 }
 
 /// What the developer aid env_light_log.rs (#6467 slice S0) reads of the sky's cubes, from

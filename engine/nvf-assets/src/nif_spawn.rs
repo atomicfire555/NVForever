@@ -1324,6 +1324,11 @@ pub(crate) trait TextureSource {
     /// source implements it (no default, so none can leave the feature off by omission); test
     /// doubles answer for themselves.
     fn pbr_set(&mut self, resolved_diffuse: &str) -> Option<crate::authored::PbrSet>;
+    /// The Vegas Shaders `_rmaos` map of a resolved diffuse key (`crate::authored::find_vegas_map`).
+    /// The default (none) is for test doubles; every production source answers.
+    fn vegas_map(&mut self, _resolved_diffuse: &str) -> Option<Handle<Image>> {
+        None
+    }
     /// Whether authored sets are in use at all (the run's setting, `crate::authored::enabled`,
     /// for every production source): off, no shape is looked up and no legacy look is kept,
     /// so an off run's materials carry nothing new. No default, as for [`Self::pbr_set`].
@@ -1376,6 +1381,13 @@ impl TextureSource for StoreTextures<'_> {
             let (h, _) = textures.exact(path, usage, data, images, formats)?;
             let format = images.get(&h).map(|i| i.texture_descriptor.format);
             Some((h, format))
+        })
+    }
+
+    fn vegas_map(&mut self, resolved_diffuse: &str) -> Option<Handle<Image>> {
+        let workers = self.textures.workers.clone();
+        crate::authored::find_vegas_map(self.data, resolved_diffuse, &workers.authored, |path, usage| {
+            self.textures.exact(path, usage, self.data, self.images, self.formats).map(|(h, _)| (h, None))
         })
     }
 }
@@ -1845,6 +1857,13 @@ fn shape_material_inner(props: &Props, mesh: &mut Mesh, textures: &mut impl Text
     // are rough, at least 0.86, so the sky's image-based light does not gloss them [design,
     // tuned by eye on #3828's branch].
     let vegas_rule = if crate::vegas_materials::enabled() { vegas_rule(props, diffuse.map(String::as_str), alpha_mode, masked) } else { 0.0 };
+    // Its `_rmaos` material map, where the texture has one and no authored set.
+    let vegas_map = diffuse
+        .filter(|_| vegas_rule > 0.0 && authored.is_none() && has_uv)
+        .map(|t| textures.resolve(t))
+        .filter(|k| crate::authored::key_eligible(k))
+        .and_then(|k| textures.vegas_map(&k));
+    let vegas_rule = if vegas_map.is_some() { crate::vegas_materials::with_map(vegas_rule) } else { vegas_rule };
     let perceptual_roughness = if vegas_rule > 0.0 {
         // The shader uses the original gloss, so skip the desert classification for these shapes.
         gloss_roughness(gloss)
@@ -1871,6 +1890,7 @@ fn shape_material_inner(props: &Props, mesh: &mut Mesh, textures: &mut impl Text
         // docs/spec-notes/nif.md §6 "Normal maps"].
         flip_normal_map_y: true,
         perceptual_roughness,
+        metallic_roughness_texture: vegas_map,
         metallic: 0.0,
         reflectance,
         emissive: emissive.unwrap_or(LinearRgba::BLACK),

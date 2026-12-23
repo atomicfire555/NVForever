@@ -199,6 +199,16 @@ impl Plugin for LightsPlugin {
     }
 }
 
+/// The lighting shaders' patches alone, for a test that draws (vegas_gpu_tests.rs).
+#[cfg(test)]
+pub(crate) fn patch_shaders(app: &mut App) {
+    let load = |app: &App, path: &'static str| -> Handle<Shader> { app.world().resource::<AssetServer>().load(path) };
+    let (handle, functions) = (load(app, PBR_LIGHTING), load(app, PBR_FUNCTIONS));
+    app.insert_resource(LightingShader { handle, patched: false })
+        .insert_resource(FunctionsShader { handle: functions, patched: false })
+        .add_systems(Update, (patch_attenuation, patch_display_sum));
+}
+
 /// Marks a created light whose light [`dropped_lights`] has dealt with.
 #[derive(Component)]
 struct DroppedLightDone;
@@ -585,6 +595,23 @@ pub struct SessionLight {
     base_intensity: f32,
     /// Last visual preset `point_lights` multiplier written to `PointLight`/`SpotLight`.
     preset_scale: f32,
+    /// What lamp the LIGH's own model is (vegas_lamps.rs).
+    lamp: Option<crate::vegas_lamps::Kind>,
+}
+
+impl SessionLight {
+    pub(crate) fn model_kind(&self) -> Option<crate::vegas_lamps::Kind> {
+        self.lamp
+    }
+
+    /// The record's flags and colour (display values), as the game's data stores them.
+    pub(crate) fn flags(&self) -> u32 {
+        self.original.flags
+    }
+
+    pub(crate) fn shown(&self) -> [f32; 3] {
+        light_values(self.original, self).shown
+    }
 }
 
 #[cfg(test)]
@@ -608,6 +635,7 @@ impl SessionLight {
             seen: None,
             base_intensity: lumens(1.0, crate::sky::light_unit()),
             preset_scale: 1.0,
+            lamp: None,
         }
     }
 }
@@ -776,7 +804,7 @@ type PresetPointLights<'w, 's> = Query<
 /// `MovingLight::full`, `ModelDimmerLight::full`, or non-placed lights (flashlight, studio,
 /// minigames) [design, #7524]. Runs in `PostUpdate` so newly streamed-in or script-toggled
 /// lights are scaled on the same frame and paused views (Photo Mode, preset editor) update live.
-fn sync_preset_point_lights(
+pub(crate) fn sync_preset_point_lights(
     presets: Option<Res<crate::tone_presets::TonePresets>>,
     sky: Option<Res<crate::sky::SkyState>>,
     creator: Option<Res<nvf_play::creator::CreatorMenu>>,
@@ -981,6 +1009,7 @@ pub fn spawn_light(
         seen: None,
         base_intensity: 0.0,
         preset_scale: 1.0,
+        lamp: model.filter(|m| !m.is_empty()).map(crate::vegas_lamps::kind),
     };
     let values = light_values(l, &instance);
     let shown = values.shown;

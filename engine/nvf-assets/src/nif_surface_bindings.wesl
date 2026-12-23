@@ -1084,6 +1084,15 @@ fn occlusion_texel(instance_index: u32, uv: vec2<f32>, bias: f32) -> f32 {
     @if(!BINDLESS) return textureSampleBias(pbr_bindings::occlusion_texture, pbr_bindings::occlusion_sampler, uv, bias).r;
 }
 
+// All four channels of the metallic-roughness slot sampled at `uv` with the view's mip bias
+// `bias`: a Vegas Shaders `_rmaos` map (red roughness, green metal, blue occlusion, alpha
+// specular level; nif_material.wesl "NVF_VEGAS_MATERIALS"), white on a material without one.
+fn vegas_map_texel(instance_index: u32, uv: vec2<f32>, bias: f32) -> vec4<f32> {
+    @if(BINDLESS) let i = material_indices[material_slot(instance_index)];
+    @if(BINDLESS) return textureSampleBias(bindless_textures_2d[i.metallic_roughness_texture], bindless_samplers_filtering[i.metallic_roughness_sampler], uv, bias);
+    @if(!BINDLESS) return textureSampleBias(pbr_bindings::metallic_roughness_texture, pbr_bindings::metallic_roughness_sampler, uv, bias);
+}
+
 // The depth map's red channel (the authored height map as stored: 1 high, 0 low, #2981)
 // sampled at `uv` with the view's mip bias `bias` (the authored materials' height view,
 // nif_material.wesl "NVF_PBR_VIEW"); the caller checks the material has one.

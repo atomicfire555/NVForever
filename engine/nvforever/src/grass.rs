@@ -180,6 +180,13 @@ fn specialize_grass(descriptor: &mut RenderPipelineDescriptor, mesh_key: MeshPip
     // Grass fades in and out with its cell (fade.rs).
     nvf_assets::fade_prepass(descriptor, mesh_key);
     nvf_assets::enable_foliage_canopy(descriptor);
+    // Vegas Shaders: the player pushes the grass aside, in every pass (vegas_grass.rs).
+    if nvf_assets::vegas_materials::enabled() {
+        push_def(&mut descriptor.vertex.shader_defs, "NVF_VEGAS_FRAME");
+        if let Some(fragment) = descriptor.fragment.as_mut() {
+            push_def(&mut fragment.shader_defs, "NVF_VEGAS_FRAME");
+        }
+    }
     if nvf_assets::authored::physical_pbr()
         && nvf_assets::authored::sss_enabled()
         && !descriptor.vertex.shader_defs.contains(&"PREPASS_PIPELINE".into())

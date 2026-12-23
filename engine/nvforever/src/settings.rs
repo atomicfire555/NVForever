@@ -1809,7 +1809,7 @@ fn register_graphics_rows(app: &mut App, frame_generation: bool) {
         let g = w.get_resource::<Graphics>();
         cloud_height_status(g.is_some_and(|g| g.volumetric_clouds), g.is_some_and(|g| g.physical_pbr), nvf_assets::authored::physical_pbr())
     });
-    let switches: [Switch; 29] = [
+    let switches: [Switch; 41] = [
         (
             "fine-shadows",
             "Longer sun shadows",
@@ -1941,6 +1941,102 @@ fn register_graphics_rows(app: &mut App, frame_generation: bool) {
             "--graphics-only",
             |w| w.resource::<Graphics>().heat_haze,
             |w, on| w.resource_mut::<Graphics>().heat_haze = on,
+        ),
+        (
+            "vegas-sandstorm",
+            "Sandstorms (Vegas Shaders, experimental)",
+            "On: while the weather is a sandstorm, wind-driven dust rolls past and swallows the distance, as in the Vegas Shaders mod (unofficial port). Not in the original.",
+            "--graphics-only",
+            |w| w.resource::<Graphics>().vegas_sandstorm,
+            |w, on| w.resource_mut::<Graphics>().vegas_sandstorm = on,
+        ),
+        (
+            "vegas-snow",
+            "Falling snow (Vegas Shaders, experimental)",
+            "On: snow falls around you in snowy weather, as in the Vegas Shaders mod (unofficial port). Not in the original.",
+            "--graphics-only",
+            |w| w.resource::<Graphics>().vegas_snow,
+            |w, on| w.resource_mut::<Graphics>().vegas_snow = on,
+        ),
+        (
+            "vegas-motion-blur",
+            "Motion blur (Vegas Shaders, experimental)",
+            "On: fast turns blur the picture in first person, as in the Vegas Shaders mod (unofficial port). Not in the original.",
+            "--graphics-only",
+            |w| w.resource::<Graphics>().vegas_motion_blur,
+            |w, on| w.resource_mut::<Graphics>().vegas_motion_blur = on,
+        ),
+        (
+            "vegas-fog",
+            "Fog patches (Vegas Shaders, experimental)",
+            "On: thin fog drifts in patches outdoors, thicker at sunrise and sunset and bright round a low sun, as in the Vegas Shaders mod (unofficial port). Not in the original.",
+            "--graphics-only",
+            |w| w.resource::<Graphics>().vegas_fog,
+            |w, on| w.resource_mut::<Graphics>().vegas_fog = on,
+        ),
+        (
+            "vegas-dust-motes",
+            "Dust motes (Vegas Shaders, experimental)",
+            "On: specks of dust drift in the light of lamps near you, as in the Vegas Shaders mod (unofficial port). Not in the original.",
+            "--graphics-only",
+            |w| w.resource::<Graphics>().vegas_dust_motes,
+            |w, on| w.resource_mut::<Graphics>().vegas_dust_motes = on,
+        ),
+        (
+            "vegas-gun-smoke",
+            "Gun smoke (Vegas Shaders, experimental)",
+            "On: shots leave puffs of smoke at the muzzle and the shell port, and a hot barrel trails smoke, as in the Vegas Shaders mod (unofficial port). Not in the original.",
+            "--graphics-only",
+            |w| w.resource::<Graphics>().vegas_gun_smoke,
+            |w, on| w.resource_mut::<Graphics>().vegas_gun_smoke = on,
+        ),
+        (
+            "vegas-local-exposure",
+            "Local exposure (Vegas Shaders, experimental)",
+            "On: shade is lifted and glare calmed, each part of the picture by its own brightness, as in the Vegas Shaders mod (unofficial port). Not in the original.",
+            "--graphics-only",
+            |w| w.resource::<Graphics>().vegas_local_exposure,
+            |w, on| w.resource_mut::<Graphics>().vegas_local_exposure = on,
+        ),
+        (
+            "vegas-lens-smudges",
+            "Lens smudges (Vegas Shaders, experimental)",
+            "On: smudges on the glass light up near bright light, as in the Vegas Shaders mod (unofficial port). Not in the original.",
+            "--graphics-only",
+            |w| w.resource::<Graphics>().vegas_lens_smudges,
+            |w, on| w.resource_mut::<Graphics>().vegas_lens_smudges = on,
+        ),
+        (
+            "vegas-dream",
+            "Dream look (Vegas Shaders, experimental)",
+            "On: the picture warps, trails and drifts through colours like a trip, as in the Vegas Shaders mod (unofficial port). Not in the original.",
+            "--graphics-only",
+            |w| w.resource::<Graphics>().vegas_dream,
+            |w, on| w.resource_mut::<Graphics>().vegas_dream = on,
+        ),
+        (
+            "vegas-body-camera",
+            "Body camera look (Vegas Shaders, experimental)",
+            "On: the picture looks like police body camera video, as in the Vegas Shaders mod (unofficial port). Not in the original.",
+            "--graphics-only",
+            |w| w.resource::<Graphics>().vegas_body_camera,
+            |w, on| w.resource_mut::<Graphics>().vegas_body_camera = on,
+        ),
+        (
+            "vegas-sun",
+            "Sun and moon (Vegas Shaders, experimental)",
+            "On: a lower sun that crosses the south, deeper shade in full sun, nights as bright as the moon, as in the Vegas Shaders mod (unofficial port). Needs Physical lighting. Not in the original.",
+            "--graphics-only",
+            |w| w.resource::<Graphics>().vegas_sun,
+            |w, on| w.resource_mut::<Graphics>().vegas_sun = on,
+        ),
+        (
+            "vegas-lamps",
+            "Lamps (Vegas Shaders, experimental)",
+            "On: hooded lamps light what is under them, fires redden as they flicker, rooms dim away from lamps, as in Vegas Shaders (unofficial port). Needs Physical lighting. Not in the original.",
+            "--graphics-only",
+            |w| w.resource::<Graphics>().vegas_lamps,
+            |w, on| w.resource_mut::<Graphics>().vegas_lamps = on,
         ),
         (
             "desert-haze",
@@ -2152,8 +2248,12 @@ fn register_graphics_rows(app: &mut App, frame_generation: bool) {
         let aid = w.get_resource::<crate::medium_air_demand::AirAid>().is_some_and(|a| a.0);
         #[cfg(not(any(test, debug_assertions, feature = "dev-aids")))]
         let aid = false;
-        shafts_status(w.get_resource::<AirWanted>().is_some_and(|a| a.0), aid, w.get_resource::<AirStrengthSetting>().copied().unwrap_or_default().0)
+        crate::vegas_overlap::rays_status(w).or(shafts_status(w.get_resource::<AirWanted>().is_some_and(|a| a.0), aid, w.get_resource::<AirStrengthSetting>().copied().unwrap_or_default().0))
     });
+    nvf_play::settings::set_disabled_status(app, "sharpen", crate::vegas_overlap::sharpen_status);
+    for key in ["desert-haze", "aerial-perspective"] {
+        nvf_play::settings::set_disabled_status(app, key, crate::vegas_overlap::haze_status);
+    }
     add_setting(app, Setting::slider(VOLUMETRIC_LIGHT_STRENGTH_KEY, GROUP_GRAPHICS, "Volumetric light strength", VOLUMETRIC_LIGHT_STRENGTH_NOTE, air_strength_slider()));
 }
 
@@ -2612,7 +2712,8 @@ fn register_pipeline_waits(app: &mut App) {
         "anti-aliasing", "shadow-filter", "upscaler", "upscaler-quality", "ambient-occlusion",
         "fine-shadows", "bloom", "glow", "eye-adaptation", "neon-glow", "sharpen",
         "light-shafts", "water-reflections", "water-effects", "water-mirror", "sun-shadows", "grade",
-        "terrain-height-blend", "terrain-anti-tiling", "terrain-parallax", "cloud-shadows", "terrain-shadows", "heat-haze", CLOUDS_KEY, VOLUMETRIC_LIGHT_KEY, MESH_BLEND_KEY, "distant-lights",
+        "terrain-height-blend", "terrain-anti-tiling", "terrain-parallax", "cloud-shadows", "terrain-shadows", "heat-haze", "vegas-sandstorm", "vegas-snow", "vegas-motion-blur",
+        "vegas-fog", "vegas-dust-motes", "vegas-gun-smoke", "vegas-local-exposure", "vegas-lens-smudges", "vegas-dream", "vegas-body-camera", "vegas-sun", "vegas-lamps", CLOUDS_KEY, VOLUMETRIC_LIGHT_KEY, MESH_BLEND_KEY, "distant-lights",
         // ALC shadows' first point and spot light shadow views specialize their passes.
         "light-shadows",
     ] {
@@ -4390,6 +4491,18 @@ dlss-model=Preset K
             ("physical-pbr", &["--graphics-only"]),
             ("subsurface-scattering", &["--graphics-only"]),
             ("vegas-materials", &["--graphics-only"]),
+            ("vegas-sandstorm", &["--graphics-only"]),
+            ("vegas-snow", &["--graphics-only"]),
+            ("vegas-motion-blur", &["--graphics-only"]),
+            ("vegas-fog", &["--graphics-only"]),
+            ("vegas-dust-motes", &["--graphics-only"]),
+            ("vegas-gun-smoke", &["--graphics-only"]),
+            ("vegas-local-exposure", &["--graphics-only"]),
+            ("vegas-lens-smudges", &["--graphics-only"]),
+            ("vegas-dream", &["--graphics-only"]),
+            ("vegas-body-camera", &["--graphics-only"]),
+            ("vegas-sun", &["--graphics-only"]),
+            ("vegas-lamps", &["--graphics-only"]),
             ("ssgi", &["--graphics-only"]),
             (crate::surface_buffer::reflect::KEY, &["--graphics-only"]),
             (crate::surface_buffer::reflect::REACH_KEY, &[]),

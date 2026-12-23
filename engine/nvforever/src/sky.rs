@@ -1109,6 +1109,10 @@ impl Look {
 #[derive(Resource, Clone)]
 #[cfg_attr(test, derive(Default))]
 pub struct SkyState {
+    /// The sun and moon are Vegas Shaders' (vegas_sun.rs; [`Self::set_vegas_sun`]).
+    pub vegas_sun: bool,
+    /// How far lamps dim a room's own light, 0 to 1 (vegas_lamps.rs).
+    pub vegas_room: f32,
     pub climate: Climate,
     pub weather: Weather,
     pub hour: f32,
@@ -1465,6 +1469,8 @@ impl SkyState {
             })
             .collect();
         Ok(SkyState {
+            vegas_sun: false,
+            vegas_room: 0.0,
             climate: clim,
             weather: w,
             hour,
@@ -2238,7 +2244,7 @@ impl SkyState {
         if let Some(dir) = self.codemod_override.as_deref().and_then(|o| o.sun_direction_game) {
             return game_to_bevy().rotation * Vec3::from_array(dir);
         }
-        game_to_bevy().rotation * Vec3::from_array(sun_direction(&self.climate, self.sun_light_hour(), SUN_SOUTH))
+        game_to_bevy().rotation * Vec3::from_array(self.sun_path(self.sun_light_hour()))
     }
 
     /// Sun elevation above the horizon in degrees at [`Self::sun_light_hour`].
@@ -2720,7 +2726,7 @@ impl SkyState {
         let w_sun = Vec3::from_array(self.color(ColorType::Sunlight));
         let sun_dir = self.sun_dir().normalize_or(Vec3::Y);
         if sun_dir.y < 0.0 {
-            return w_sun.to_array();
+            return if self.vegas_sun { crate::vegas_sun::moonlit(w_sun, crate::vegas_sun::moon_now(self)) } else { w_sun }.to_array();
         }
         let clearness = self.physical_sky_clearness();
         let phys_weight = smoothstep(0.10, 0.85, clearness);
@@ -2905,8 +2911,7 @@ impl SkyState {
         // once the sun is down].
         let fade = if self.interior.is_some() { 0.0 } else { smoothstep(-2.0, 3.0, self.sun_elevation()) };
         let sun_col = Vec3::from_array(self.color(ColorType::Sun)) * fade;
-        let south = SUN_SOUTH;
-        let dir = game_to_bevy().rotation * Vec3::from_array(sun_direction(&self.climate, self.hour, south));
+        let dir = game_to_bevy().rotation * Vec3::from_array(self.sun_path(self.hour));
         let half_tan = |deg: f32| (deg / 2.0).to_radians().tan();
         let fair_value = |base: f32, fair: f32| base + (fair - base) * fair_sun;
         let [fair_size, fair_glare, fair_gain] = FairSun::get().at(self.sun_elevation());
@@ -2954,12 +2959,37 @@ impl SkyState {
         if v > 0.0 && v.is_finite() { v } else { 1.0 }
     }
 
+    /// Unit vector towards the sun in game axes at `hour` on the path in force.
+    fn sun_path(&self, hour: f32) -> [f32; 3] {
+        if self.vegas_sun {
+            crate::vegas_sun::direction(&self.climate, hour)
+        } else {
+            sun_direction(&self.climate, hour, SUN_SOUTH)
+        }
+    }
+
+    /// Vegas Shaders' sun and moon on or off (vegas_sun.rs), drawn from the next frame on.
+    pub fn set_vegas_sun(&mut self, on: bool) {
+        self.changed |= self.vegas_sun != on;
+        self.vegas_sun = on;
+    }
+
+    /// What Vegas Shaders' sun, moon and lamps leave of the light all round (1 without them):
+    /// `physical_ibl::preset_scale`.
+    pub fn light_balance(&self) -> f32 {
+        match (self.interior.is_some(), self.vegas_sun) {
+            (true, _) => crate::vegas_lamps::room_balance(self.vegas_room),
+            (false, true) => crate::vegas_sun::balance_now(self),
+            (false, false) => 1.0,
+        }
+    }
+
     /// Direction towards the sun, in Bevy's axes (also below the horizon).
     pub fn sun_dir(&self) -> Vec3 {
         if let Some(dir) = self.codemod_override.as_deref().and_then(|o| o.sun_direction_game) {
             return game_to_bevy().rotation * Vec3::from_array(dir);
         }
-        game_to_bevy().rotation * Vec3::from_array(sun_direction(&self.climate, self.hour, SUN_SOUTH))
+        game_to_bevy().rotation * Vec3::from_array(self.sun_path(self.hour))
     }
 
     /// Direction towards the sun, in game axes (also below the horizon).
@@ -2967,7 +2997,7 @@ impl SkyState {
         if let Some(dir) = self.codemod_override.as_deref().and_then(|o| o.sun_direction_game) {
             return dir;
         }
-        sun_direction(&self.climate, self.hour, SUN_SOUTH)
+        self.sun_path(self.hour)
     }
 
     /// Direction towards the sun at [`Self::real_hour`], in game axes, so non-visual
@@ -2982,19 +3012,19 @@ impl SkyState {
 
     /// Compass heading of the sun in degrees (0 north, 90 east).
     pub fn sun_heading(&self) -> f32 {
-        let d = sun_direction(&self.climate, self.hour, SUN_SOUTH);
+        let d = self.sun_path(self.hour);
         d[0].atan2(d[1]).to_degrees().rem_euclid(360.0)
     }
 
     /// Sun elevation above the horizon in degrees.
     pub fn sun_elevation(&self) -> f32 {
-        sun_direction(&self.climate, self.hour, SUN_SOUTH)[2].clamp(-1.0, 1.0).asin().to_degrees()
+        self.sun_path(self.hour)[2].clamp(-1.0, 1.0).asin().to_degrees()
     }
 
     /// Sun elevation in degrees at another `hour` of the same climate (any value; the
     /// heat haze's afternoon lag, `heat_haze.rs`).
     pub fn sun_elevation_at(&self, hour: f32) -> f32 {
-        sun_direction(&self.climate, hour, SUN_SOUTH)[2].clamp(-1.0, 1.0).asin().to_degrees()
+        self.sun_path(hour)[2].clamp(-1.0, 1.0).asin().to_degrees()
     }
 
     /// Star and moon visibility (0..1) at this hour.
@@ -4076,7 +4106,7 @@ pub fn log_sun_cascades(
 /// the directional light is the moon, from the opposite side) and the share of its
 /// strength the light has at that height (it fades out within [`HORIZON_FADE`]; [`update_sky`]).
 pub fn sun_height_and_fade(sky: &SkyState) -> (f32, f32) {
-    let y = (game_to_bevy().rotation * Vec3::from_array(sun_direction(&sky.climate, sky.hour, SUN_SOUTH))).y;
+    let y = (game_to_bevy().rotation * Vec3::from_array(sky.sun_path(sky.hour))).y;
     (y, (y.abs() / HORIZON_FADE.sin()).min(1.0))
 }
 
@@ -4270,7 +4300,8 @@ pub fn update_night_sky(
         t.look_at(cam_pos, Vec3::Y);
         let phase = sky.moon_phase();
         if refresh || disc.shown != Some(phase) {
-            let color = Color::LinearRgba(LinearRgba::new(1.0, 1.0, 1.0, moon_vis));
+            let tint = if sky.vegas_sun { crate::vegas_sun::moon_now(&sky).disc } else { Vec3::ONE };
+            let color = Color::LinearRgba(LinearRgba::new(tint.x, tint.y, tint.z, moon_vis));
             // Read first, as the stars.
             if materials.get(&m.0).is_some_and(|mat| mat.base.base_color_texture != disc.phases[phase] || mat.base.base_color != color) {
                 if let Some(mut mat) = materials.get_mut(&m.0) {
@@ -4668,7 +4699,11 @@ pub fn update_sky(
     // The sun light turns with the game clock every frame, not with the sky's half-minute
     // steps (`SkyState::sun_light_hour`); its colour still changes with the sky below.
     let light_dir = sky.sun_light_dir();
-    let moon_mult = sky.moon_brightness_multiplier();
+    let (moon_mult, axis) = if sky.vegas_sun {
+        (crate::vegas_sun::moon_now(&sky).strength, crate::vegas_sun::axis())
+    } else {
+        (sky.moon_brightness_multiplier(), Vec3::Y)
+    };
     if let Ok((mut light, mut t)) = sun.single_mut() {
         let dir_mult = sky
             .codemod_override
@@ -4677,7 +4712,7 @@ pub fn update_sky(
             .unwrap_or(1.0);
         let base_full = PI * unit * sky.sun_scale() * sun_mod * dir_mult;
         let full = if preset_light.sun == 1.0 { base_full } else { base_full * preset_light.sun };
-        aim_sun(&mut light, &mut t, light_dir, to_bevy.rotation * Vec3::Y, full, moon_mult);
+        aim_sun(&mut light, &mut t, light_dir, to_bevy.rotation * axis, full, moon_mult);
         // The display lighting's illuminance, whatever the mode (DisplayLights).
         sky.display_lights.sun_illuminance = sun_illuminance(light_dir.y, full, moon_mult, false);
     }
@@ -5071,6 +5106,8 @@ mod tests {
         let weather = |id| Weather { form_id: id, ..Default::default() };
         let choice = |id| Choice { weather: weather(id), chance: 100, global: None };
         let mut sky = SkyState {
+            vegas_sun: false,
+            vegas_room: 0.0,
             climate: Climate { volatility: 255, ..Default::default() },
             weather: weather(SAVED),
             hour: 12.0,
@@ -5155,6 +5192,8 @@ mod tests {
         let weather = |id| Weather { form_id: id, edid: Some(format!("W{id}")), ..Default::default() };
         let gate = Gate { id: GATE, edid: None, stored: Some(0.0) };
         SkyState {
+            vegas_sun: false,
+            vegas_room: 0.0,
             climate: Climate::default(),
             weather: weather(HELD),
             hour: 12.0,

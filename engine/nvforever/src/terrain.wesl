@@ -64,7 +64,8 @@ import bevy_pbr::{
     render::mesh_functions::get_local_from_world,
     render::pbr_types::{StandardMaterial, STANDARD_MATERIAL_FLAGS_TWO_COMPONENT_NORMAL_MAP},
 };
-@if(NVF_SURFACE_WEATHER && !SURFACE_BAKE) import nvf_assets::terrain_pbr::wet_ground;
+@if(NVF_SURFACE_WEATHER && !NVF_VEGAS_FRAME && !SURFACE_BAKE) import nvf_assets::terrain_pbr::wet_ground;
+@if(NVF_VEGAS_FRAME && !SURFACE_BAKE) import nvf_assets::terrain_pbr::{vegas_wet, vegas_snow};
 @if(SURFACE_BAKE) import nvforever::terrain_surface::surface_bake;
 @if(NVF_PHYSICAL_PBR && !SURFACE_BAKE) import nvf_assets::terrain_macro::terrain_macro_apply;
 @if(VISIBILITY_RANGE_DITHER) import bevy_pbr::render::pbr_functions::visibility_range_dither;
@@ -84,6 +85,8 @@ import bevy_pbr::{
 @if(TERRAIN_ANTI_TILING && BINDLESS) import nvf_assets::terrain_pbr::{terrain_bindless_diffuse, terrain_bindless_normal};
 // NVForever surface buffer, the general writer's encoding (#8634).
 @if(NVF_SURFACE_BUFFER) import nvf_assets::surface_buffer::{nvf_surface_0, nvf_surface_1, MARK_NONE, KIND_SOLID};
+@if(NVF_VEGAS_MATERIALS && !TERRAIN_PARALLAX && !TERRAIN_ANTI_TILING) import nvf_assets::terrain_sampling::{TerrainFootprint, TerrainTap, TerrainTaps};
+@if(NVF_VEGAS_MATERIALS && !TERRAIN_PARALLAX && TERRAIN_ANTI_TILING) import nvf_assets::terrain_sampling::TerrainTap;
 
 struct TerrainLayers {
     // x: how many layers the material holds (0 to 6); y: bit i set when layer i has a
@@ -814,12 +817,116 @@ const PARALLAX_RELIEF_STEPS: u32 = 4u;
     }
 }
 
+// Vegas Shaders' ground (nvf_assets vegas_materials.rs) [UNOFFICIAL port of its Terrain.hlsl:
+// blendNormalMaps' gloss and getSunLighting's roughness; docs/design/vegas-shaders.md]: the
+// alpha of layer `k`'s normal map (0 the base's, else layer k - 1) is its highlight mask.
+@if(NVF_VEGAS_MATERIALS && NVF_PHYSICAL_PBR && !SURFACE_BAKE) fn vegas_ground_alpha(k: u32, instance_index: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> f32 {
+    @if(BINDLESS) {
+        let slot = material_slot(instance_index);
+        let i = terrain_indices[slot];
+        let m = material_indices[slot];
+        var t = m.normal_map_texture;
+        if k == 1u { t = i.normal0; }
+        if k == 2u { t = i.normal1; }
+        if k == 3u { t = i.normal2; }
+        if k == 4u { t = i.normal3; }
+        if k == 5u { t = i.normal4; }
+        if k == 6u { t = i.normal5; }
+        return textureSampleGrad(bindless_textures_2d[t], bindless_samplers_filtering[m.base_color_sampler], uv, dx, dy).a;
+    }
+    @if(!BINDLESS) {
+        if k == 1u { return textureSampleGrad(normal0, pbr_bindings::base_color_sampler, uv, dx, dy).a; }
+        if k == 2u { return textureSampleGrad(normal1, pbr_bindings::base_color_sampler, uv, dx, dy).a; }
+        if k == 3u { return textureSampleGrad(normal2, pbr_bindings::base_color_sampler, uv, dx, dy).a; }
+        if k == 4u { return textureSampleGrad(normal3, pbr_bindings::base_color_sampler, uv, dx, dy).a; }
+        if k == 5u { return textureSampleGrad(normal4, pbr_bindings::base_color_sampler, uv, dx, dy).a; }
+        if k == 6u { return textureSampleGrad(normal5, pbr_bindings::base_color_sampler, uv, dx, dy).a; }
+        return textureSampleGrad(pbr_bindings::normal_map_texture, pbr_bindings::normal_map_sampler, uv, dx, dy).a;
+    }
+}
+
+// The blended mask under the drawn blend's weights `w` (the base first): only grounds with a
+// highlight count (`counts_y` bits 24 to 29 the layers, 30 the base; terrain.rs `vegas_gloss`).
+@if(NVF_VEGAS_MATERIALS && NVF_PHYSICAL_PBR && !SURFACE_BAKE) fn vegas_ground_gloss(instance_index: u32, counts_y: u32, w: array<f32, 7>, n: u32, taps: TerrainTaps, fp: TerrainFootprint) -> f32 {
+    var weights = w;
+    var ts = taps;
+    var gloss = 0.0;
+    for (var k = 0u; k <= n; k += 1u) {
+        let bit = select(23u + k, 30u, k == 0u);
+        if weights[k] >= 0.005 && ((counts_y >> bit) & 1u) != 0u {
+            for (var j = 0u; j < ts.count; j += 1u) {
+                let tap = ts.taps[j];
+                if tap.weight > 0.0 {
+                    gloss += weights[k] * tap.weight * vegas_ground_alpha(k, instance_index, tap.uv, tap.rotation * fp.dx, tap.rotation * fp.dy);
+                }
+            }
+        }
+    }
+    return saturate(gloss);
+}
+
+// Each layer's share of the painted opacities, later layers over earlier ones (the base first).
+@if(NVF_VEGAS_MATERIALS && NVF_PHYSICAL_PBR && !SURFACE_BAKE) fn vegas_ground_shares(opacity: array<f32, 6>, n: u32) -> array<f32, 7> {
+    var o = opacity;
+    var w = array<f32, 7>(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    var rest = 1.0;
+    for (var i = i32(n) - 1; i >= 0; i -= 1) {
+        let k = u32(i);
+        w[k + 1u] = saturate(o[k]) * rest;
+        rest *= 1.0 - saturate(o[k]);
+    }
+    w[0] = rest;
+    return w;
+}
+
+// The average colour of layer `k` (0 the base, else layer k - 1): its last mip.
+@if(NVF_VEGAS_FRAME && NVF_VEGAS_MATERIALS && NVF_PHYSICAL_PBR && !SURFACE_BAKE) fn vegas_ground_mean(k: u32, instance_index: u32) -> vec3<f32> {
+    let at = vec2(0.5);
+    @if(BINDLESS) {
+        let slot = material_slot(instance_index);
+        let i = terrain_indices[slot];
+        let m = material_indices[slot];
+        var t = m.base_color_texture;
+        if k == 1u { t = i.diffuse0; }
+        if k == 2u { t = i.diffuse1; }
+        if k == 3u { t = i.diffuse2; }
+        if k == 4u { t = i.diffuse3; }
+        if k == 5u { t = i.diffuse4; }
+        if k == 6u { t = i.diffuse5; }
+        return textureSampleLevel(bindless_textures_2d[t], bindless_samplers_filtering[m.base_color_sampler], at, 14.0).rgb;
+    }
+    @if(!BINDLESS) {
+        if k == 1u { return textureSampleLevel(diffuse0, pbr_bindings::base_color_sampler, at, 14.0).rgb; }
+        if k == 2u { return textureSampleLevel(diffuse1, pbr_bindings::base_color_sampler, at, 14.0).rgb; }
+        if k == 3u { return textureSampleLevel(diffuse2, pbr_bindings::base_color_sampler, at, 14.0).rgb; }
+        if k == 4u { return textureSampleLevel(diffuse3, pbr_bindings::base_color_sampler, at, 14.0).rgb; }
+        if k == 5u { return textureSampleLevel(diffuse4, pbr_bindings::base_color_sampler, at, 14.0).rgb; }
+        if k == 6u { return textureSampleLevel(diffuse5, pbr_bindings::base_color_sampler, at, 14.0).rgb; }
+        return textureSampleLevel(pbr_bindings::base_color_texture, pbr_bindings::base_color_sampler, at, 14.0).rgb;
+    }
+}
+
+// The ground's relief for the puddles, from its colour against its own average (0.5): dark
+// hollows fill first (Vegas Shaders reads the texture's height map, where it has one).
+@if(NVF_VEGAS_FRAME && NVF_VEGAS_MATERIALS && NVF_PHYSICAL_PBR && !SURFACE_BAKE) fn vegas_ground_relief(colour: vec3<f32>, tint: vec3<f32>, instance_index: u32, w: array<f32, 7>, n: u32) -> f32 {
+    var weights = w;
+    var mean = vec3(0.0);
+    for (var k = 0u; k <= n; k += 1u) {
+        if weights[k] >= 0.005 {
+            mean += weights[k] * vegas_ground_mean(k, instance_index);
+        }
+    }
+    let here = pow(max(colour, vec3(0.0)), vec3(1.0 / 2.2)) - pow(max(mean * tint, vec3(0.0)), vec3(1.0 / 2.2));
+    return saturate(0.5 + 0.6 * dot(here, vec3(0.3, 0.59, 0.11)));
+}
+
 @fragment
 fn fragment(
     vertex: VertexOutput,
     @builtin(front_facing) is_front: bool,
 ) -> FragmentOutput {
     var in = vertex;
+    @if(NVF_VEGAS_FRAME && !SURFACE_BAKE) var vegas_relief = 0.5;
     // Anti-tiling's footprint first, while every fragment of the quad runs (screen
     // derivatives; nothing has been discarded or branched on yet).
     @if(TERRAIN_ANTI_TILING) let fp = terrain_footprint(in.world_position, layer_repeat(in.instance_index), standard_material(in.instance_index).uv_transform);
@@ -976,6 +1083,13 @@ fn fragment(
         var normal = pbr_input.N;
         let plain = normalize(pbr_input.world_normal);
         @if(VERTEX_TANGENTS) let tbn = calculate_tbn_mikktspace(in.world_normal, in.world_tangent);
+        @if(NVF_VEGAS_MATERIALS && NVF_PHYSICAL_PBR && !SURFACE_BAKE) var vegas_w = vegas_ground_shares(opacity, min(counts.x, 6u));
+        @if(NVF_VEGAS_MATERIALS && NVF_PHYSICAL_PBR && !SURFACE_BAKE && !TERRAIN_ANTI_TILING && !TERRAIN_PARALLAX) let vegas_fp = TerrainFootprint(uv, dpdx(uv) * exp2(view.mip_bias), dpdy(uv) * exp2(view.mip_bias));
+        @if(NVF_VEGAS_MATERIALS && NVF_PHYSICAL_PBR && !SURFACE_BAKE && !TERRAIN_ANTI_TILING && TERRAIN_PARALLAX) let vegas_fp = parallax_fp;
+        @if(NVF_VEGAS_MATERIALS && NVF_PHYSICAL_PBR && !SURFACE_BAKE && TERRAIN_ANTI_TILING) let vegas_fp = fp;
+        @if(NVF_VEGAS_MATERIALS && NVF_PHYSICAL_PBR && !SURFACE_BAKE && !TERRAIN_ANTI_TILING) let vegas_tap = TerrainTap(vegas_fp.uv, mat2x2<f32>(1.0, 0.0, 0.0, 1.0), 1.0);
+        @if(NVF_VEGAS_MATERIALS && NVF_PHYSICAL_PBR && !SURFACE_BAKE && !TERRAIN_ANTI_TILING) let vegas_taps = TerrainTaps(array<TerrainTap, 3>(vegas_tap, vegas_tap, vegas_tap), 1u);
+        @if(NVF_VEGAS_MATERIALS && NVF_PHYSICAL_PBR && !SURFACE_BAKE && TERRAIN_ANTI_TILING) var vegas_taps = terrain_taps(fp.uv);
         @if(!TERRAIN_HEIGHT_BLEND && !TERRAIN_ANTI_TILING) {
             // The coordinate's screen derivatives, taken once before the loop (#2868), with the
             // view's mip bias folded in as a scale (a gradient read takes no bias of its own):
@@ -1023,6 +1137,7 @@ fn fragment(
                 // `parallax_w` at the plain UV above: skip redundant base/layer/reference
                 // fetches and only sample diffuse + normal for layers with non-zero weight.
                 let f = parallax_w;
+                @if(NVF_VEGAS_MATERIALS && NVF_PHYSICAL_PBR && !SURFACE_BAKE) vegas_w = f;
                 colour = f[0] * colour;
                 normal = f[0] * normal;
                 for (var k = 0u; k < n; k += 1u) {
@@ -1071,6 +1186,7 @@ fn fragment(
                     }
                 }
                 let f = terrain_height_weights(w, height, params.x);
+                @if(NVF_VEGAS_MATERIALS && NVF_PHYSICAL_PBR && !SURFACE_BAKE) vegas_w = f;
                 // Colour and normal with the same weights; the normal made unit length once.
                 colour = f[0] * colour;
                 normal = f[0] * normal;
@@ -1163,6 +1279,8 @@ fn fragment(
                     pom_shadow_footprint = anti_footprint;
                 }
             }
+            @if(NVF_VEGAS_MATERIALS && NVF_PHYSICAL_PBR && !SURFACE_BAKE) vegas_w = f;
+            @if(NVF_VEGAS_MATERIALS && NVF_PHYSICAL_PBR && !SURFACE_BAKE) vegas_taps = taps;
             // Colour and normal with the same weights; a normal map read only where its
             // texture contributes. Layer normals in the frame the ordinary path uses.
             var colour_sum = vec3(0.0);
@@ -1189,6 +1307,14 @@ fn fragment(
             pbr_input.material.base_color = vec4(colour_sum, 1.0);
             pbr_input.N = select(plain, normalize(normal_sum), dot(normal_sum, normal_sum) > 1e-12);
             pbr_input = terrain_pbr_occlusion(pbr_input, n_pre);
+        }
+        // As rough as the ground's highlight mask is dark, a non-metal's 0.04 head on.
+        @if(NVF_VEGAS_MATERIALS && NVF_PHYSICAL_PBR && !SURFACE_BAKE) {
+            @if(NVF_VEGAS_FRAME) if globals.vegas.wet.y > 0.001 || globals.vegas.snow.x > 0.0 {
+                vegas_relief = vegas_ground_relief(pbr_input.material.base_color.rgb, tint * standard.base_color.rgb, in.instance_index, vegas_w, min(counts.x, 6u));
+            }
+            pbr_input.material.perceptual_roughness = 1.0 - vegas_ground_gloss(in.instance_index, counts.y, vegas_w, min(counts.x, 6u), vegas_taps, vegas_fp);
+            pbr_input.material.reflectance = vec3(0.5);
         }
     }
     // [design] Surface bake of a folded base (terrain_surface.rs): its unlit colour.
@@ -1228,8 +1354,14 @@ fn fragment(
         pbr_input.directional_shadow_factor *= parallax_self_shadow(in.instance_index, pom_shadow_taps, in.world_position, calculate_tbn_mikktspace(in.world_normal, in.world_tangent), pom_shadow_w, min(counts.x, 6u), pom_shadow_footprint);
     }
     var out: FragmentOutput;
-    @if(NVF_SURFACE_WEATHER && !SURFACE_BAKE) if globals.surface_weather != 0u {
+    @if(NVF_SURFACE_WEATHER && !NVF_VEGAS_FRAME && !SURFACE_BAKE) if globals.surface_weather != 0u {
         pbr_input = wet_ground(pbr_input, pbr_input.specular_occlusion);
+    }
+    @if(NVF_VEGAS_FRAME && !SURFACE_BAKE) if globals.vegas.snow.x > 0.0 {
+        pbr_input = vegas_snow(pbr_input, vegas_relief);
+    }
+    @if(NVF_VEGAS_FRAME && !SURFACE_BAKE) if globals.vegas.wet.x + globals.vegas.wet.y > 0.0 {
+        pbr_input = vegas_wet(pbr_input, pbr_input.specular_occlusion, vegas_relief, true, false);
     }
     out.color = apply_pbr_lighting(pbr_input);
     // [design, #8634] NVForever surface buffer, the general writer (nvf_assets

@@ -1427,6 +1427,9 @@ impl TextureSource for Stores<'_> {
     fn pbr_set(&mut self, resolved_diffuse: &str) -> Option<crate::authored::PbrSet> {
         self.textures.pbr_set(resolved_diffuse)
     }
+    fn vegas_map(&mut self, resolved_diffuse: &str) -> Option<Handle<Image>> {
+        self.textures.vegas_map(resolved_diffuse)
+    }
     fn authored_on(&self) -> bool {
         self.textures.authored_on()
     }
@@ -1525,6 +1528,12 @@ impl TextureSource for Deferred {
             let (h, format, no_alpha) = worker_texture_exact(path, usage, data, cached, workers, images, bc)?;
             unmasked.insert(h.id(), no_alpha);
             Some((h, Some(format)))
+        })
+    }
+    fn vegas_map(&mut self, resolved_diffuse: &str) -> Option<Handle<Image>> {
+        let (data, cached, workers, images, bc) = (&self.data, &self.cached, &self.workers, &self.providers.images, self.bc_supported);
+        crate::authored::find_vegas_map(data, resolved_diffuse, &workers.authored, |path, usage| {
+            worker_texture_exact(path, usage, data, cached, workers, images, bc).map(|(h, format, _)| (h, Some(format)))
         })
     }
 }

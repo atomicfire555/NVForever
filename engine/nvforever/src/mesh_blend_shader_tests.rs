@@ -223,12 +223,14 @@ fn composed_production_blend_module_validates_with_key_on_and_off() {
     }
     // The skin, eye and hair variants (part 6 of #3828's split, their own shader defs, never
     // with the blend) take their own derivatives, and the landscape footprint (anti-tiling) takes
-    // the same two on its own line; every other variant takes them once.
+    // the same two on its own line, as do Vegas Shaders' raindrops (their own def, off unless
+    // the player turns that look on; they may meet the blend); every other variant takes them
+    // once.
     let shared = |needle: &str| {
         material
             .lines()
             .filter(|l| l.contains(needle))
-            .filter(|l| !["NVF_SKIN_SSS", "NVF_EYE", "NVF_HAIR", "NVF_OUTFIT", "TERRAIN_ANTI_TILING"].iter().any(|d| l.trim_start().starts_with("@if(") && l.split(')').next().is_some_and(|gate| gate.contains(d))))
+            .filter(|l| !["NVF_SKIN_SSS", "NVF_EYE", "NVF_HAIR", "NVF_OUTFIT", "TERRAIN_ANTI_TILING", "NVF_VEGAS_FRAME"].iter().any(|d| l.trim_start().starts_with("@if(") && l.split(')').next().is_some_and(|gate| gate.contains(d))))
             .count()
     };
     assert_eq!(shared("dpdx(camera_p)"), 1, "the position's derivatives are taken once");

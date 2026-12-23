@@ -3465,8 +3465,11 @@ pub fn spawn_model(
         stats.refs_random_start += usize::from(phase > 0.0 && rig.idle.is_some());
         let (root, drawn, nodes) = rig.spawn_nodes(commands, parent, Transform::from_matrix(Mat4::from(rt)), &path, phase);
         commands.entity(root).insert(RefVisual(r));
-        for e in &drawn {
+        for (e, s) in drawn.iter().zip(&rig.shapes) {
             commands.entity(*e).insert(RefVisual(r));
+            if let Some(part) = crate::vegas_lamps::LampPart::of(&path, &base.sig == b"LIGH", s.look.1, s.look.2) {
+                commands.entity(*e).insert(part);
+            }
             if fixture {
                 commands.entity(*e).insert(crate::light_shadows::LightFixture);
             }
@@ -3646,6 +3649,9 @@ pub fn spawn_model(
         }
         if fixture {
             commands.entity(e).insert(crate::light_shadows::LightFixture);
+        }
+        if let Some(part) = crate::vegas_lamps::LampPart::of(&path, &base.sig == b"LIGH", s.look.colour, s.look.mult) {
+            commands.entity(e).insert(part);
         }
         stats.shapes += 1;
     }

@@ -112,7 +112,7 @@ fn getDistanceAttenuation(",
 
 /// Exact IEC 61966-2-1 HDR-preserving sRGB decode for physical PBR clustered light
 /// uniforms (the Physical lighting row); directional lights receive pure linear RGB directly.
-const PHYSICAL_SPECULAR_EDITS: [(&str, &str); 2] = [
+const PHYSICAL_SPECULAR_EDITS: [(&str, &str); 4] = [
     (
         "fn getDistanceAttenuation(",
         "// NVForever (nvforever lights.rs PHYSICAL_SPECULAR_EDITS): the sRGB decode, kept above 1.
@@ -133,7 +133,37 @@ fn nvf_light_colour(c: vec3<f32>) -> vec3<f32> {
     return nvf_srgb_to_linear_hdr(c * k) / k;
 }
 
+// NVForever (nvforever vegas_lamps.rs; Vegas Shaders DeferredLamps.comp `lampConeLobe`): bits 8
+// and 9 of a light's flags are its hood, `up` how far the light stands over the surface (the sine).
+fn nvf_lamp_beam(flags: u32, up: f32) -> f32 {
+    let hood = (flags >> 8u) & 3u;
+    if hood == 0u {
+        return 1.0;
+    }
+    return mix(1.0, mix(0.18, 1.15, smoothstep(-0.25, 0.45, up)), select(0.6, 0.2625, hood == 1u));
+}
+
 fn getDistanceAttenuation(",
+    ),
+    (
+        "    let rangeAttenuation = getDistanceAttenuation(distance_square, (*light).color_inverse_square_range.w);
+
+    // Base layer
+",
+        "    let rangeAttenuation = getDistanceAttenuation(distance_square, (*light).color_inverse_square_range.w) * nvf_lamp_beam((*light).flags, L.y);
+
+    // Base layer
+",
+    ),
+    (
+        "    // Sphere area light visibility (solid-angle attenuation)
+    let light_radius = (*light).position_radius.w;",
+        "    // NVForever (nvforever vegas_lamps.rs): an invisible fill light hardly shines back.
+    if ((*light).flags & 1024u) != 0u {
+        specular_light *= 0.15;
+    }
+    // Sphere area light visibility (solid-angle attenuation)
+    let light_radius = (*light).position_radius.w;",
     ),
     (
         "    return color_times_NdotL * (*light).color_inverse_square_range.rgb *

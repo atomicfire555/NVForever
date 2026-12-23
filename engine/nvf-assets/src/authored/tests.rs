@@ -501,6 +501,63 @@ fn retexturing_goes_from_set_to_set_to_legacy_from_the_legacy_look() {
     assert_eq!(retexture(&mut skin, r"walls\brick.dds", &mut cache, &pack.data, &mut images, None), Retextured::Untouched);
 }
 
+/// A Vegas Shaders `_rmaos` map follows the diffuse across swaps: beside the texture before
+/// `textures\\pbr\\`, never over an authored set, refused where its channels would be misread,
+/// and off with the class on a shape made legacy.
+#[test]
+fn a_vegas_map_follows_the_diffuse_across_swaps() {
+    use crate::nif_spawn::{shape_material, Props};
+    use crate::texture::bc5_tests::triangle;
+    use crate::vegas_materials::{mapped, Mask};
+    let dxt1 = || legacy(b"DXT1", 4, 4, &[0; 8]);
+    let bc7 = |v: u8| dx10(98, 4, 4, &[v; 16]);
+    let pack_files = Pack::of(vec![
+        ("textures/walls/plain.dds", dxt1()),
+        ("textures/walls/near_d.dds", dxt1()),
+        ("textures/walls/near_rmaos.dds", bc7(1)),
+        ("textures/pbr/walls/near_d_rmaos.dds", bc7(2)),
+        ("textures/walls/far.dds", dxt1()),
+        ("textures/pbr/walls/far_rmaos.dds", bc7(3)),
+        ("textures/walls/set.dds", dxt1()),
+        ("textures/walls/set_rmaos.dds", bc7(4)),
+        ("textures/pbr/walls/set_orm.dds", bc7(5)),
+        ("textures/walls/twochannel.dds", dxt1()),
+        ("textures/walls/twochannel_rmaos.dds", legacy(b"ATI2", 4, 4, &[0; 16])),
+        ("textures/walls/broken.dds", dxt1()),
+        ("textures/walls/broken_rmaos.dds", b"not a dds".to_vec()),
+    ]);
+    let mut cache = TextureCache::default();
+    let mut images = Assets::<Image>::default();
+    let mut p = Props::default();
+    p.textures = vec![r"walls\plain.dds".into()];
+    let (mut m, _) = shape_material(&p, &mut triangle(), &mut cache, &pack_files.data, &mut images, None);
+    let mut swap = |m: &mut crate::NifMaterial, t: &str| retexture(m, t, &mut cache, &pack_files.data, &mut images, None);
+    // Without a class (the switch off) nothing is looked for.
+    swap(&mut m, r"walls\near_d.dds");
+    assert!(m.base.metallic_roughness_texture.is_none() && m.extension.vegas_rule == 0.0);
+    let wall = crate::vegas_materials::rule(r"walls\plain.dds", &crate::vegas_materials::Signals { specular: true, ..Default::default() }, Mask::Missing);
+    m.extension.vegas_rule = wall;
+    let mut seen = Vec::new();
+    for (texture, map) in [("near_d", true), ("far", true), ("plain", false), ("far", true), ("twochannel", false), ("broken", false)] {
+        assert_eq!(swap(&mut m, &format!(r"walls\{texture}.dds")), Retextured::Legacy, "{texture}");
+        assert_eq!(m.base.metallic_roughness_texture.is_some(), map, "{texture}");
+        assert_eq!(mapped(m.extension.vegas_rule), map, "{texture}");
+        assert!(m.base.occlusion_texture.is_none() && m.base.metallic == 0.0);
+        seen.push(m.base.metallic_roughness_texture.clone());
+    }
+    assert_ne!(seen[0], seen[1]);
+    assert_eq!(seen[1], seen[3], "one image per file");
+    // An authored set stands over the map, and leaves nothing behind.
+    assert_eq!(swap(&mut m, r"walls\set.dds"), Retextured::Authored);
+    assert!(m.base.metallic_roughness_texture == m.base.occlusion_texture && !mapped(m.extension.vegas_rule));
+    swap(&mut m, r"walls\plain.dds");
+    assert_eq!(m.extension.vegas_rule, wall, "back where it began");
+    assert!(m.base.metallic_roughness_texture.is_none());
+    // Found to be hair or skin: the map goes with the class.
+    swap(&mut m, r"walls\far.dds");
+    assert!(make_legacy(&mut m) && m.base.metallic_roughness_texture.is_none() && m.extension.vegas_rule == 0.0);
+}
+
 /// Review of stage 3 (#2981): a specular colour a script set itself stays drawn when a swap
 /// puts another set on the copy, and when it puts the legacy look back; the stored colour the
 /// mirror writes back with another value's edit does not, and the next set draws white.

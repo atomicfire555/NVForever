@@ -1035,6 +1035,10 @@ docs/design/graphics-enhanced.md §3.17 "Rewrite of 2026-11-24"):
   `HoldLightShadowMaps::soft_size` gives a light's soft-shadow size while the hold is
   active, in place of `soft_shadows_enabled` and `radius` (upstream takes the size from the
   radius, which its lighting also reads). A light not in the map is upstream's.
+- **Lamp shapes**, marked `NVForever lamp shapes`, in `src/render/light.rs`:
+  `NvfLampShapes` sets bits 8 to 10 of a point or spot light's flags, which upstream leaves 0;
+  nvforever `vegas_lamps.rs` writes them and its lighting patch reads them. Without the
+  resource nothing changes.
 - **ALCS unready casters**, marked `NVForever ALCS unready casters`, in
   `src/render/light.rs`: `queue_shadows` counts, for each point or spot light view drawn
   this frame while the hold is active, the casters it could not queue or that will be
@@ -1687,6 +1691,11 @@ wetness and rainfall as two packed UNORM16 values. Keep the matching
 `0u` for dry views. Faithful RTGI omits the shader field and retains the
 original WebGL2 padding. Ordinary views and non-Faithful RTGI looks set
 `NVF_SURFACE_WEATHER` on the material fragment pipeline.
+
+[design] The same file holds `VegasFrame` (`src/globals.rs`, `src/globals.wesl`), the per-frame
+values of the ported Vegas Shaders effects, after the fourth word. `extract_time` copies the
+optional resource; the shader field exists only under `NVF_VEGAS_FRAME`, so every other shader
+binds the larger buffer and reads the same first 16 bytes (docs/design/vegas-shaders.md).
 
 [documented: `Cargo.toml`, `src/settings.rs`, `src/view/window/mod.rs`]
 macOS and iPadOS default to Metal; `WGPU_BACKEND` still overrides it. Only Apple targets enable

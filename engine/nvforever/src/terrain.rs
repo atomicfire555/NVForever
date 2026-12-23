@@ -212,6 +212,9 @@ pub struct TerrainCache {
     textures: HashMap<u32, Option<String>>,
     /// Diffuse texture path → normal map path (the LTEX's TXST TX01).
     normals: HashMap<String, String>,
+    /// Diffuse texture paths whose LTEX has a highlight (a specular exponent above 0); read for
+    /// Vegas Shaders' ground only ([`TerrainCtx::land_gloss`]).
+    glossy: HashSet<String>,
     base: HashMap<Option<String>, Handle<NifMaterial>>,
     layer: HashMap<(String, usize), Handle<NifMaterial>>,
     /// Base texture and folded layer textures → the material of a folded quadrant.
@@ -370,6 +373,10 @@ pub struct TerrainLayers {
     /// Bit `k` (`0..6`) set when layer `k`'s normal map is a two-component format
     /// (`Bc5RgUnorm` or `Rg8Unorm`), packed into `counts.y` at [`TWO_COMP_NORMAL_BITS_SHIFT`].
     pub two_comp_normals: u32,
+    /// Bit `k` set when layer `k`'s ground has a highlight and its normal map a mask for it in
+    /// its alpha, bit [`BASE_HEIGHT`] when the base's; packed into `counts.y` at
+    /// [`GLOSS_BITS_SHIFT`]. 0 unless the run draws Vegas Shaders' materials.
+    pub vegas_gloss: u32,
     #[texture(51)]
     pub diffuse0: Option<Handle<Image>>,
     #[texture(52)]
@@ -493,7 +500,8 @@ impl TerrainLayers {
 }
 
 /// What terrain.wesl reads of a [`TerrainLayers`]: `counts` x the layer count, y a bit for
-/// each layer that has a normal map (bits 0 to 5) and, from bit [`HEIGHT_BITS_SHIFT`], a bit
+/// each layer that has a normal map (bits 0 to 5), Vegas Shaders' highlight bits from
+/// [`GLOSS_BITS_SHIFT`] and, from bit [`HEIGHT_BITS_SHIFT`], a bit
 /// for each layer that has a height map ([`TerrainLayers::height_bits`]), z 1 when it has
 /// the burn map, w the feature bits ([`FEATURE_HEIGHT_BLEND`], [`FEATURE_ANTI_TILING`],
 /// [`FEATURE_PARALLAX`]); `tile` x [`TerrainLayers::tile`], y
@@ -526,6 +534,9 @@ pub const HEIGHT_BITS_SHIFT: u32 = 8;
 
 /// Where the per-layer two-component normal-map bits start in `counts.y` ([`TerrainLayersUniform`]).
 pub const TWO_COMP_NORMAL_BITS_SHIFT: u32 = 16;
+
+/// Where [`TerrainLayers::vegas_gloss`]'s seven bits start in `counts.y`.
+pub const GLOSS_BITS_SHIFT: u32 = 24;
 
 /// The most layers of the terrain parallax march's linear search, on a surface seen edge-on
 /// (one straight down), before the relief search ([`PARALLAX_RELIEF_STEPS`]) [design, #3322
@@ -752,7 +763,8 @@ impl From<&TerrainLayers> for TerrainLayersUniform {
         let features = if l.height_blend { FEATURE_HEIGHT_BLEND } else { 0 } | if key.anti_tiling { FEATURE_ANTI_TILING } else { 0 } | if key.parallax { FEATURE_PARALLAX } else { 0 };
         let repeat = if nvf_assets::terrain_sampling::repeat_valid(l.texture_repeat) { l.texture_repeat } else { 0.0 };
         let two_comp = (l.two_comp_normals & normal_bits) << TWO_COMP_NORMAL_BITS_SHIFT;
-        let bits = normal_bits | l.height_bits() << HEIGHT_BITS_SHIFT | two_comp;
+        let gloss = l.vegas_gloss & (normal_bits | 1 << BASE_HEIGHT);
+        let bits = normal_bits | l.height_bits() << HEIGHT_BITS_SHIFT | two_comp | gloss << GLOSS_BITS_SHIFT;
         let k = l.parallax_depth.factor();
         let grow = k.max(1.0);
         let parallax = Vec4::new(l.parallax_scale() * grow, PARALLAX_LAYERS * grow, PARALLAX_FADE.0, PARALLAX_FADE.1);
@@ -843,6 +855,9 @@ impl MaterialExtension for TerrainLayers {
         if nvf_assets::authored::physical_pbr() && !descriptor.vertex.shader_defs.contains(&bevy::shader::ShaderDefVal::from("PREPASS_PIPELINE")) {
             if let Some(fragment) = descriptor.fragment.as_mut() {
                 fragment.shader_defs.push("NVF_PHYSICAL_PBR".into());
+                if nvf_assets::vegas_materials::enabled() && !key.bind_group_data.surface_bake {
+                    fragment.shader_defs.push(nvf_assets::vegas_materials::DEF.into());
+                }
             }
         }
         // The exterior window's bounce volume (rtgi_volume.rs, #3009 exterior S3), in a view that
@@ -1538,6 +1553,9 @@ impl TerrainCtx<'_, '_, '_> {
         }
         let tex = land_texture(world.lo, world.schema, id);
         let diffuse = tex.as_ref().and_then(|t| t.diffuse.clone());
+        if let Some(d) = diffuse.as_ref().filter(|_| tex.as_ref().is_some_and(|t| t.specular_exponent > 0)) {
+            cache.glossy.insert(d.clone());
+        }
         if let (Some(d), Some(n)) = (&diffuse, tex.and_then(|t| t.normal)) {
             cache.normals.entry(d.clone()).or_insert(n);
         }
@@ -1586,10 +1604,26 @@ impl TerrainCtx<'_, '_, '_> {
         surface_material(image, normal)
     }
 
+    /// Whether the ground drawn with `diffuse` has a highlight and a mask for it: its LTEX's
+    /// exponent is above 0 and its normal map holds an alpha. A map without one is no mask
+    /// here, where Vegas Shaders would read fully shiny (as `vegas_materials::Mask::Missing`).
+    /// False unless the run draws Vegas Shaders' materials.
+    fn land_gloss(&mut self, diffuse: Option<&str>) -> bool {
+        let Some(d) = diffuse.filter(|d| nvf_assets::vegas_materials::enabled() && self.tm.cache.glossy.contains(*d)) else { return false };
+        let Some(path) = self.tm.cache.normals.get(d).cloned() else { return false };
+        let a = &mut *self.assets;
+        a.textures.normal_with_format(&path, &a.data, &mut a.images, a.formats.as_deref()).is_some_and(|(_, format, lacks_alpha)| !lacks_alpha && holds_alpha(format))
+    }
+
     /// A landscape NIF material: `base` with the texture repeat and the anti-tiling switch
-    /// (module notes, "Anti-tiling").
-    fn terrain_nif(&self, base: StandardMaterial) -> NifMaterial {
-        terrain_nif_material(base, self.tm.settings.tile, anti_tiling_wanted(self.tm.graphics.as_deref()))
+    /// (module notes, "Anti-tiling"), and Vegas Shaders' ground while the run draws it.
+    fn terrain_nif(&mut self, base: StandardMaterial, diffuse: Option<&str>) -> NifMaterial {
+        let gloss = self.land_gloss(diffuse);
+        let mut m = terrain_nif_material(base, self.tm.settings.tile, anti_tiling_wanted(self.tm.graphics.as_deref()));
+        if nvf_assets::vegas_materials::enabled() {
+            m.extension.vegas_rule = nvf_assets::vegas_materials::land_rule(gloss);
+        }
+        m
     }
 
     fn base_material(&mut self, tex: Option<String>) -> Handle<NifMaterial> {
@@ -1597,7 +1631,7 @@ impl TerrainCtx<'_, '_, '_> {
             return h.clone();
         }
         let m = self.surface(tex.as_deref());
-        let m = self.terrain_nif(m);
+        let m = self.terrain_nif(m, tex.as_deref());
         let h = self.assets.materials.add(m);
         self.tm.cache.base.insert(tex, h.clone());
         h
@@ -1696,7 +1730,9 @@ impl TerrainCtx<'_, '_, '_> {
         let parallax = parallax_wanted(self.tm.graphics.as_deref());
         let parallax_depth = self.tm.parallax_depth.as_deref().copied().unwrap_or_default();
         let parallax_contrast = self.tm.parallax_contrast.as_deref().copied().unwrap_or_default();
+        let vegas_gloss = layers.iter().enumerate().take(FOLDED_LAYERS).fold(u32::from(self.land_gloss(tex.as_deref())) << BASE_HEIGHT, |bits, (k, l)| bits | u32::from(self.land_gloss(Some(l))) << k);
         let extension = TerrainLayers {
+            vegas_gloss,
             count: layers.len() as u32, tile, height_blend, anti_tiling, texture_repeat, parallax, parallax_depths, base_depth, parallax_depth, parallax_contrast, alpha_heights, two_comp_normals,
             diffuse0, normal0, diffuse1, normal1, diffuse2, normal2, diffuse3, normal3, diffuse4, normal4, diffuse5, normal5, burn,
             height0, height1, height2, height3, height4, height5, height_base, ..default()
@@ -1739,7 +1775,7 @@ impl TerrainCtx<'_, '_, '_> {
             depth_bias: sort_first(2.0 * (rank as f32 + 1.0)),
             ..surface
         };
-        let m = self.terrain_nif(m);
+        let m = self.terrain_nif(m, Some(&tex));
         let h = self.assets.materials.add(m);
         self.tm.cache.layer.insert((tex, rank), h.clone());
         Some(h)
@@ -1759,6 +1795,12 @@ fn layer_height_slots(layers: Vec<Option<(Handle<Image>, f32)>>) -> ([Option<Han
         }
     }
     (slots, depths)
+}
+
+/// Whether a normal map of this format can hold a highlight mask in its alpha.
+fn holds_alpha(format: bevy::render::render_resource::TextureFormat) -> bool {
+    use bevy::render::render_resource::TextureFormat::*;
+    matches!(format, Bc2RgbaUnorm | Bc3RgbaUnorm | Bc7RgbaUnorm | Rgba8Unorm | Bgra8Unorm)
 }
 
 /// The landscape's StandardMaterial for a diffuse texture and normal map ([`TerrainCtx::surface`]).
@@ -5751,6 +5793,19 @@ mod tests {
         assert!(missing.normal_map_texture.is_none());
         assert!(missing.base_color_texture.is_some());
         assert!(ctx.surface(None).normal_map_texture.is_none());
+    }
+
+    /// Vegas Shaders' highlight bits reach the shader beside the others, for layers with a normal
+    /// map only; the formats that can hold a mask.
+    #[test]
+    fn the_highlight_bits_have_their_own_place() {
+        use bevy::render::render_resource::TextureFormat;
+        let image = Handle::<Image>::default();
+        let l = TerrainLayers { count: 2, normal1: Some(image), vegas_gloss: 0b11 | 1 << BASE_HEIGHT, ..default() };
+        let bits = TerrainLayersUniform::from(&l).counts.y;
+        assert_eq!(bits >> GLOSS_BITS_SHIFT, 0b10 | 1 << BASE_HEIGHT);
+        assert_eq!(bits & ((1 << GLOSS_BITS_SHIFT) - 1), TerrainLayersUniform::from(&TerrainLayers { vegas_gloss: 0, ..l }).counts.y);
+        assert!(holds_alpha(TextureFormat::Bc3RgbaUnorm) && !holds_alpha(TextureFormat::Bc1RgbaUnorm) && !holds_alpha(TextureFormat::Bc5RgUnorm));
     }
 
     #[test]

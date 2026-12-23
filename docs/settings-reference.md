@@ -2240,11 +2240,149 @@ The movement controls are the tab's own rows (above); after Sprint's stands its 
   picks a class (gun, wood, rock, chrome, leather, ...) from the texture's path and the
   shape, and the normal map's highlight mask and the texture's colour do the rest. It
   replaces Physical lighting's own leather, cloth and metal classes and its dry desert
-  calibration on those shapes. Skin, eyes, hair, the landscape, grass, trees, water,
-  blended glass and distant buildings are untouched. A `VegasShaders.materials.txt` in the
+  calibration on those shapes. The ground shines where its own textures say so and is dull
+  elsewhere. Eyes, hair, trees, water, blended glass and distant buildings keep
+  NVForever's own look. Grass bends away from you as you walk. Rain wets the ground, objects,
+  people and what you hold, with puddles that outlast it, rings and drops, but nothing under a
+  roof near you, and streaks of rain fall past. A `VegasShaders.materials.txt` in the
   NVForever home is read in place of the built-in table.
+  A texture's `_rmaos` material map (Vegas Shaders' own format) is used where there is one.
   Greyed while Physical lighting is off.
   Read at the start. Off by default and in every preset.
+- Command-line switches: `--graphics-only`
+- More: docs/design/vegas-shaders.md
+
+### `vegas-sandstorm`: Sandstorms (Vegas Shaders, experimental)
+
+- On the page: On: while the weather is a sandstorm, wind-driven dust rolls past and swallows the
+  distance, as in the Vegas Shaders mod (unofficial port). Not in the original.
+- In full: A weather is a sandstorm when its editor ID holds "sandstorm" or "duststorm". Dust
+  clouds roll along the weather's wind, hide the distance and glow toward the sun, and streaks
+  of sand blow past. The storm builds and settles over about four seconds. None indoors.
+  Switches at once. Off by default and in every preset.
+- Command-line switches: `--graphics-only`
+- More: docs/design/vegas-shaders.md
+
+### `vegas-snow`: Falling snow (Vegas Shaders, experimental)
+
+- On the page: On: snow falls around you in snowy weather, as in the Vegas Shaders mod (unofficial
+  port). Not in the original.
+- In full: Flakes fall in layers round the camera while the weather is classified Snow, not under
+  a roof near you and none indoors. With Vegas Shaders materials on, snow also settles on open
+  ground and objects within about 20 game minutes and takes half a day to melt. Switches at once. Off by default and in every preset.
+- Command-line switches: `--graphics-only`
+- More: docs/design/vegas-shaders.md
+
+### `vegas-motion-blur`: Motion blur (Vegas Shaders, experimental)
+
+- On the page: On: fast turns blur the picture in first person, as in the Vegas Shaders mod
+  (unofficial port). Not in the original.
+- In full: The picture is blurred along a fast turn of the view, by the mean of the last three
+  frames' turns; a slow turn and third person are left sharp. Switches at once. Off by default
+  and in every preset.
+- Command-line switches: `--graphics-only`
+- More: docs/design/vegas-shaders.md
+
+### `vegas-fog`: Fog patches (Vegas Shaders, experimental)
+
+- On the page: On: thin fog drifts in patches outdoors, thicker at sunrise and sunset and bright
+  round a low sun, as in the Vegas Shaders mod (unofficial port). Not in the original.
+- In full: Fog drifts through the air in patches on Vegas Shaders' own density, half as thick at noon and
+  thicker while the sun rises and sets; it glows toward a low sun and softens the horizon. It
+  comes on top of the weather's own fog, which the engine draws. While it is on, Desert haze and
+  Aerial perspective do not act and are greyed; their saved values are kept. Outdoors only. Switches at once. Off by
+  default and in every preset.
+- Command-line switches: `--graphics-only`
+- More: docs/design/vegas-shaders.md
+
+### `vegas-dust-motes`: Dust motes (Vegas Shaders, experimental)
+
+- On the page: On: specks of dust drift in the light of lamps near you, as in the Vegas Shaders
+  mod (unofficial port). Not in the original.
+- In full: Sparse specks float within about 3.5 metres, seen only where one of the eight nearest lamps
+  lights them, brighter against the light. Indoors and out. Switches at once. Off by
+  default and in every preset.
+- Command-line switches: `--graphics-only`
+- More: docs/design/vegas-shaders.md
+
+### `vegas-gun-smoke`: Gun smoke (Vegas Shaders, experimental)
+
+- On the page: On: shots leave puffs of smoke at the muzzle and the shell port, and a hot barrel
+  trails smoke, as in the Vegas Shaders mod (unofficial port). Not in the original.
+- In full: A shot of any gun with powder in it leaves a burst at the muzzle and one at the shell port; long
+  firing heats the barrel, which then trails a wisp for a while. The smoke drifts with the wind
+  and takes the light of the sun, the sky and the flash. Energy weapons leave none. Switches at once. Off by
+  default and in every preset.
+- Command-line switches: `--graphics-only`
+- More: docs/design/vegas-shaders.md
+
+### `vegas-local-exposure`: Local exposure (Vegas Shaders, experimental)
+
+- On the page: On: shade is lifted and glare calmed, each part of the picture by its own
+  brightness, as in the Vegas Shaders mod (unofficial port). Not in the original.
+- In full: The picture's neighbourhoods are brought toward the whole view's brightness, dark ones by 0.4 of
+  the difference and bright ones by 0.3, less at sharp edges. Switches at once. Off by
+  default and in every preset.
+- Command-line switches: `--graphics-only`
+- More: docs/design/vegas-shaders.md
+
+### `vegas-lens-smudges`: Lens smudges (Vegas Shaders, experimental)
+
+- On the page: On: smudges on the glass light up near bright light, as in the Vegas Shaders mod
+  (unofficial port). Not in the original.
+- In full: Smudges and specks fixed to the screen light up where something bright is near them; fainter
+  indoors. Switches at once. Off by
+  default and in every preset.
+- Command-line switches: `--graphics-only`
+- More: docs/design/vegas-shaders.md
+
+### `vegas-dream`: Dream look (Vegas Shaders, experimental)
+
+- On the page: On: the picture warps, trails and drifts through colours like a trip, as in the
+  Vegas Shaders mod (unofficial port). Not in the original.
+- In full: A slow warp, colour split, drifting hues, trails, and now and then a glitch or a melt into a
+  fractal. Hold still for a few seconds and the view opens into a tunnel. It flashes and warps:
+  leave it off if that is a risk for you. Switches at once. Off by
+  default and in every preset.
+- Command-line switches: `--graphics-only`
+- More: docs/design/vegas-shaders.md
+
+### `vegas-body-camera`: Body camera look (Vegas Shaders, experimental)
+
+- On the page: On: the picture looks like police body camera video, as in the Vegas Shaders mod
+  (unofficial port). Not in the original.
+- In full: A wide bent lens, soft and oversharpened, colour fringes, grain, washed-out colour, video at 30
+  frames a second, and a picture that sways with each step and jolts with each shot. Only the
+  picture moves, never the aim. No timestamp. Switches at once. Off by
+  default and in every preset.
+- Command-line switches: `--graphics-only`
+- More: docs/design/vegas-shaders.md
+
+### `vegas-sun`: Sun and moon (Vegas Shaders, experimental)
+
+- On the page: On: a lower sun that crosses the south, deeper shade in full sun, nights as
+  bright as the moon, as in the Vegas Shaders mod (unofficial port). Needs Physical lighting.
+  Not in the original.
+- In full: The sun rises and sets when it did but stands 45 degrees high at noon, so walls catch it
+  and shadows are longer all day. The sky's light gives way to it, by up to 40 % under a clear sky,
+  and hardly at all under rain. A full moon lights the night a little more than the original's and a
+  new moon hardly; low in the sky it is red. The sun's colour, the sky and the glow round the moon
+  stay Physical lighting's. Who can see you in the dark does not change. Switches at once. Off by
+  default and in every preset.
+- Command-line switches: `--graphics-only`
+- More: docs/design/vegas-shaders.md
+
+### `vegas-lamps`: Lamps (Vegas Shaders, experimental)
+
+- On the page: On: hooded lamps light what is under them, fires redden as they flicker, rooms
+  dim away from lamps, as in Vegas Shaders (unofficial port). Needs Physical lighting. Not in
+  the original.
+- In full: Every placed light takes after the lamp it hangs at, told by its model's name and what
+  glows near it: street, ceiling, hanging and desk lamps send their light down, wall sconces a
+  little; highlights are as big as the bulb; the invisible lights a room is filled with hardly
+  shine back from a surface; a flame reddens as it dips. Near three or more lamps a room's own flat
+  light is 28 % dimmer. How lamps fade with distance stays Physical lighting's. Switches at once.
+  Off by default and in every preset.
 - Command-line switches: `--graphics-only`
 - More: docs/design/vegas-shaders.md
 

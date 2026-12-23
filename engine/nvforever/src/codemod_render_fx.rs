@@ -468,6 +468,12 @@ pub struct CodemodRenderFxState {
 }
 
 impl CodemodRenderFxState {
+    /// The registered screen shaders of the code mod `id`: key, whether it draws, its values
+    /// (vegas_overlap.rs).
+    pub(crate) fn post_passes<'a>(&'a self, id: &'a str) -> impl Iterator<Item = crate::vegas_overlap::Pass<'a>> {
+        self.post_shaders.iter().filter(move |((owner, _), _)| &*owner.mod_id == id).map(|(_, s)| (s.shader_key.as_str(), s.enabled, &s.params[..]))
+    }
+
     pub(crate) fn pipboy_image(&self, bridge: &Phase3cBridge) -> Option<&Handle<Image>> {
         self.rtt_cameras.get(&bridge.pipboy_camera()?).map(|cam| &cam.image)
     }

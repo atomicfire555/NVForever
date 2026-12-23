@@ -620,6 +620,23 @@ pub(crate) fn find(data: &GameData, enabled: bool, key: &str, memo: &Memo, mut l
     }
 }
 
+/// The Vegas Shaders `_rmaos` map of the resolved diffuse `key` (red roughness, green metal,
+/// blue occlusion, alpha specular level; `crate::vegas_materials`), or `None`: no such file, or
+/// one that does not load or has no three colour channels ([`orm_refusal`]; one warning per
+/// file). Asked only for a shape the Vegas Shaders materials reach.
+pub(crate) fn find_vegas_map(data: &GameData, key: &str, memo: &Memo, load: impl FnOnce(&str, TextureUsage) -> Option<Loaded>) -> Option<Handle<Image>> {
+    let path = crate::vegas_materials::map_paths(key).into_iter().find(|p| data.vfs.exists(p))?;
+    if let Some(why) = header_source(data, memo, &path).and_then(orm_refusal) {
+        memo.warn_once(&path, Warned::Refused, || format!("Vegas Shaders materials: {path} {why}, so surfaces drawn with {key} are drawn without it"));
+        return None;
+    }
+    let map = load(&path, TextureUsage::Linear).map(|(h, _)| h);
+    if map.is_none() {
+        memo.warn_once(&path, Warned::Read, || format!("Vegas Shaders materials: {path} could not be loaded; surfaces drawn with {key} are drawn without it"));
+    }
+    map
+}
+
 /// The height map alone of the set for the resolved diffuse `key`: an authored set's `_p` or a
 /// height-only set's, at its scalars' depth, the set's other members not loaded; for a surface
 /// that takes nothing else of a set (the landscape's texture layers, nvforever terrain.rs
@@ -1338,7 +1355,11 @@ pub fn is_authored(material: &crate::NifMaterial) -> bool {
 /// anything changed.
 pub fn make_legacy(material: &mut crate::NifMaterial) -> bool {
     // Hair and skin keep the engine's own shading (vegas_materials.rs).
-    let had_rule = std::mem::take(&mut material.extension.vegas_rule) > 0.0;
+    let rule = std::mem::take(&mut material.extension.vegas_rule);
+    if crate::vegas_materials::mapped(rule) {
+        material.base.metallic_roughness_texture = None;
+    }
+    let had_rule = rule > 0.0;
     let Some(legacy) = material.extension.legacy.take() else { return had_rule };
     take_off(material, &legacy);
     Stats::add(&stats().made_legacy);
@@ -1400,9 +1421,34 @@ pub fn retexture(
     formats: Option<&bevy::image::CompressedImageFormatSupport>,
 ) -> Retextured {
     use crate::nif_spawn::TextureSource;
+    let done = retexture_set(material, texture, textures, data, images, formats);
     if material.extension.vegas_rule > 0.0 {
-        material.extension.vegas_rule = crate::vegas_materials::retextured(material.extension.vegas_rule, texture);
+        let masked = material.extension.legacy.as_ref().map_or(material.base.specular_texture.is_some(), |l| l.specular.is_some());
+        material.extension.vegas_rule = crate::vegas_materials::retextured(material.extension.vegas_rule, texture, masked);
+        // The new diffuse's own `_rmaos` map, or none; a set's maps stand over it.
+        if done != Retextured::Authored {
+            let mut source = crate::nif_spawn::StoreTextures { textures, data, images, formats };
+            let key = source.resolve(texture);
+            let map = key_eligible(&key).then(|| source.vegas_map(&key)).flatten();
+            if map.is_some() {
+                material.extension.vegas_rule = crate::vegas_materials::with_map(material.extension.vegas_rule);
+            }
+            material.base.metallic_roughness_texture = map;
+        }
     }
+    done
+}
+
+/// [`retexture`]'s authored sets.
+fn retexture_set(
+    material: &mut crate::NifMaterial,
+    texture: &str,
+    textures: &mut crate::TextureCache,
+    data: &GameData,
+    images: &mut Assets<Image>,
+    formats: Option<&bevy::image::CompressedImageFormatSupport>,
+) -> Retextured {
+    use crate::nif_spawn::TextureSource;
     let Some(legacy) = material.extension.legacy.clone() else { return Retextured::Untouched };
     let mut source = crate::nif_spawn::StoreTextures { textures, data, images, formats };
     let key = source.resolve(texture);

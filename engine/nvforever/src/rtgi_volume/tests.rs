@@ -419,6 +419,7 @@ fn which_surfaces_read() {
             hair: false,
             outfit: false,
             vegas: on(13),
+            vegas_map: false,
         };
         let may = !(0..6).any(on);
         for n in 0..8 {

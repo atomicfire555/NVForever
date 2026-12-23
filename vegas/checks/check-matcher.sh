@@ -21,7 +21,10 @@ test "$(wc -l < cases.tsv)" -eq 200000
 g++ -O2 -std=c++17 orc.cpp -o reference
 ./reference > reference.txt
 test "$(wc -l < reference.txt)" -eq 200000
-rustc --edition=2021 --test -O src/lib.rs -o matcher
+# The one name the matcher takes from another crate, as that crate has it.
+grep -h '^pub const PBR_DIR' -r "$here/../../crates/fnv-pbr/src" > fnv_pbr.rs
+rustc --edition=2021 --crate-type rlib --crate-name fnv_pbr fnv_pbr.rs
+rustc --edition=2021 --test -O --extern fnv_pbr=libfnv_pbr.rlib src/lib.rs -o matcher
 ./matcher
 cmp reference.txt rust.txt
 echo 'All 200,000 classifications agree.'

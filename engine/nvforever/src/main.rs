@@ -82,6 +82,16 @@ mod codemod_visual;
 mod codemod_weather;
 mod codemod_world_builder;
 mod codemod_render_fx;
+#[cfg(test)]
+mod vegas_gpu_tests;
+mod vegas_grass;
+mod vegas_lamps;
+mod vegas_look;
+mod vegas_overlap;
+mod vegas_screen;
+mod vegas_smoke;
+mod vegas_sun;
+mod vegas_weather;
 mod view_hold;
 mod nif_attachments;
 mod extra_camera;
@@ -794,7 +804,7 @@ struct Args {
     /// Instead of --graphics: exactly these improvements on, by the settings page's keys
     /// (ambient-occlusion, fine-shadows, bloom, sharpen, anisotropic, light-shafts,
     /// water-reflections, water-effects, terrain-height-blend, terrain-anti-tiling, terrain-parallax, cloud-shadows, terrain-shadows, heat-haze, desert-haze, volumetric-clouds, volumetric-light, aerial-perspective, night-sky-detail, distant-lights, physical-pbr,
-    /// subsurface-scattering, vegas-materials, ssgi, screen-space-reflections, rt-bounce-light, rt-bounce-light-outdoors, rt-lamp-shadows, and mesh-terrain-blend, which no look turns on) and choices (fxaa, smaa or taa instead of --msaa;
+    /// subsurface-scattering, vegas-materials, vegas-sandstorm, vegas-snow, vegas-motion-blur, vegas-fog, vegas-dust-motes, vegas-gun-smoke, vegas-local-exposure, vegas-lens-smudges, vegas-dream, vegas-body-camera, vegas-sun, vegas-lamps, ssgi, screen-space-reflections, rt-bounce-light, rt-bounce-light-outdoors, rt-lamp-shadows, and mesh-terrain-blend, which no look turns on) and choices (fxaa, smaa or taa instead of --msaa;
     /// shadow-filter-hardware or shadow-filter-temporal; full-detail-7x7 or full-detail-9x9;
     /// distant-objects-8 or distant-objects-12; volumetric-clouds-performance or
     /// volumetric-clouds-high instead of volumetric-clouds, which is Normal; authored-reflections-scene,
@@ -2941,6 +2951,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         clusters.gpu_clustering = None;
         info!("lights: clustered on the CPU (GPU clustering made new buffers every frame)");
     })
+    .add_plugins((vegas_grass::VegasGrassPlugin, vegas_weather::VegasWeatherPlugin))
     .add_plugins(grass::GrassPlugin(grass::GrassConfig {
         enabled: !args.no_grass,
         fade_start: args.grass_distance.max(0.0),

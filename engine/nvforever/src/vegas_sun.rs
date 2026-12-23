@@ -1,0 +1,235 @@
+//! Vegas Shaders' sun and moon (UNOFFICIAL port of ShaderManager.cpp `computePhysicalSunDir` and
+//! Sky.cpp `UpdateMoonlight`: PhysicalSunArc, PhysicalSunAmbientBalance, PhysicalSunWeatherCoupling
+//! and PhysicalMoon), the row `vegas-sun`; docs/design/vegas-shaders.md. Under Physical lighting
+//! only, which has its own colour and strength of sunlight, sky and moon glow: those stay as they
+//! are, nothing is applied twice. Vegas Shaders' own defaults throughout.
+use crate::sky::SkyState;
+use bevy::prelude::*;
+use fnv_world::sky::{day_factor, smoothstep, sun_direction, Climate, ColorType, Weather};
+
+/// SunNoonElevation (degrees).
+const NOON: f32 = 45.0;
+/// PhysicalSunAmbientBalance and PhysicalMoonAmbientBalance.
+const DAY_BALANCE: f32 = 0.60;
+const NIGHT_BALANCE: f32 = 0.75;
+const LUMA: Vec3 = Vec3::new(0.2126, 0.7152, 0.0722);
+
+/// Unit vector towards the sun in game space: a circle that rises due east, stands [`NOON`] over
+/// the south at midday and sets due west. It crosses the horizon when the game's own sun does
+/// (sunrise's begin, sunset's end), where Vegas Shaders takes the middle of each: NVForever's dawn
+/// and dusk are timed by that.
+pub fn direction(c: &Climate, hour: f32) -> [f32; 3] {
+    let [east, _, height] = sun_direction(c, hour, 0.0);
+    let (up, south) = NOON.to_radians().sin_cos();
+    [east, -height * south, height * up]
+}
+
+/// The line the sun turns about (game space), for the shadow maps (`sky::aim_sun`).
+pub fn axis() -> Vec3 {
+    let (up, south) = NOON.to_radians().sin_cos();
+    Vec3::new(0.0, up, south)
+}
+
+/// How overcast a weather is and whether it is a dust storm (`SampleSkyWeatherFactors`).
+fn cover(w: &Weather) -> (f32, f32) {
+    let overcast = if w.rainy || w.classification & 12 != 0 {
+        0.85
+    } else if w.classification & 2 != 0 {
+        0.48
+    } else {
+        0.0
+    };
+    let dusty = w.edid.as_deref().is_some_and(|n| n.to_ascii_lowercase().contains("dust") || n.to_ascii_lowercase().contains("sandstorm"));
+    (overcast, f32::from(dusty))
+}
+
+/// The weather now, across its fade: overcast and dust, 0 to 1. Thick fog counts as overcast.
+fn weather(sky: &SkyState) -> (f32, f32) {
+    let (now, fade) = (cover(&sky.weather), sky.look.fade);
+    let (overcast, dust) = match &sky.look.prev {
+        Some(p) => {
+            let old = cover(p);
+            (old.0 + (now.0 - old.0) * fade, old.1 + (now.1 - old.1) * fade)
+        }
+        None => now,
+    };
+    let fog = sky.fog().map_or(0.0, |(_, far, strength)| if far > 1.0 { ((22_000f32.ln() - far.ln()) / (22_000f32.ln() - 6_000f32.ln())).clamp(0.0, 1.0) * strength.clamp(0.0, 1.0) } else { 0.0 });
+    (overcast.max(fog * 0.65), dust)
+}
+
+/// How clear it is: what the cloud leaves of the direct light's effects.
+fn clear(overcast: f32, raining: bool) -> f32 {
+    (1.0 - (overcast * 0.72).max(if raining { 0.85 } else { 0.0 })).clamp(0.15, 1.0)
+}
+
+/// What the air leaves of light from height `y` (the sine of its elevation).
+fn through_air(y: f32, haze: f32) -> Vec3 {
+    use crate::atmo_luts::{ATMO_H0, ATMO_RE};
+    crate::sky::physical_sun_transmittance(ATMO_RE + ATMO_H0, y, crate::sky::physical_mie_coeff(1.0) * 1.11 * haze)
+}
+
+/// The moon now.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Moon {
+    /// The moonlight's strength against the game's (1 by day).
+    pub strength: f32,
+    /// What its colour leans to (luminance 1), and how far.
+    pub hue: Vec3,
+    pub lean: f32,
+    /// How much moonlight there is, 0 to 1, for the balance.
+    seen: f32,
+    /// The disc's own tint.
+    pub disc: Vec3,
+}
+
+/// The moon at height `y` in the sky, `lit` of it lit, with `day` 0 at night to 1 by day.
+fn moon(y: f32, lit: f32, day: f32, overcast: f32, dust: f32, raining: bool) -> Moon {
+    let night = smoothstep(0.0, 1.0, (0.48 - day) / 0.36);
+    let risen = smoothstep(0.0, 1.0, (y + 0.02) / 0.16);
+    let (air, reference) = (through_air(y.clamp(0.02, 1.0), 1.0 + dust * 3.5 + overcast * 0.8), through_air(0.866, 1.0));
+    // Red near the horizon, silver high up.
+    let cool = ((y - 0.12) / 0.35).clamp(0.0, 1.0);
+    let hue = air * Vec3::ONE.lerp(Vec3::new(0.94, 0.99, 1.08), cool);
+    let hue = hue / hue.dot(LUMA).max(1e-4);
+    let height = (air.dot(LUMA) / reference.dot(LUMA).max(1e-4)).clamp(0.18, 1.25).powf(0.38);
+    let seen = lit.clamp(0.0, 1.0).powf(1.85) * risen * clear(overcast, raining);
+    let strength = 0.08 + (((0.85 + 0.55) * height).clamp(0.45, 2.2) - 0.08) * seen;
+    let disc = Vec3::ONE.lerp(hue, 0.75 * risen * night);
+    Moon { strength: 1.0 + (strength - 1.0) * night, hue, lean: 0.65 * night * risen, seen: seen * night, disc: disc / disc.dot(LUMA).max(1e-4) }
+}
+
+/// The moon over `sky` now.
+pub fn moon_now(sky: &SkyState) -> Moon {
+    // A night without a moon keeps the light its weather gives (Vegas Shaders leaves 0.08 of it).
+    if !sky.climate.has_moon() {
+        return Moon { strength: 1.0, hue: Vec3::ONE, lean: 0.0, seen: 0.0, disc: Vec3::ONE };
+    }
+    let (overcast, dust) = weather(sky);
+    let lit = crate::night_sky::lit_share(sky.moon_phase());
+    moon(-sky.sun_light_dir().y, lit, day_factor(&sky.climate, sky.sun_light_hour()), overcast, dust, sky.weather.rainy)
+}
+
+/// `colour` (linear) leaning toward the moon's own, as bright as before.
+pub fn moonlit(colour: Vec3, moon: Moon) -> Vec3 {
+    let luma = colour.dot(LUMA);
+    colour.lerp(moon.hue * luma, moon.lean)
+}
+
+/// What the sky's light is dimmed to by `day` (0 at night, 1 by day) under sunlight of `sunlight`
+/// (display luminance): full sun and moonlight stand out against it.
+fn balance(day: f32, sunlight: f32, overcast: f32, raining: bool, moonlight: f32) -> f32 {
+    let sun = smoothstep(0.0, 1.0, (day - 0.15) / 0.55) * clear(overcast, raining) * (sunlight * 1.4).clamp(0.0, 1.0);
+    let by_day = DAY_BALANCE + (1.0 - DAY_BALANCE) * overcast * 0.75;
+    let by_night = NIGHT_BALANCE + (1.0 - NIGHT_BALANCE) * overcast * 0.65;
+    (1.0 + (by_day - 1.0) * sun) * (1.0 + (by_night - 1.0) * moonlight)
+}
+
+/// The balance over `sky` now (outdoors).
+pub fn balance_now(sky: &SkyState) -> f32 {
+    let (overcast, _) = weather(sky);
+    let sunlight = Vec3::from_array(sky.color(ColorType::Sunlight).map(crate::lights::linear_to_display)).dot(LUMA);
+    balance(day_factor(&sky.climate, sky.sun_light_hour()), sunlight, overcast, sky.weather.rainy, moon_now(sky).seen)
+}
+
+/// Hand the row to the sky.
+pub fn follow(graphics: Res<crate::graphics::Graphics>, sky: Option<ResMut<SkyState>>) {
+    let Some(mut sky) = sky else { return };
+    let on = graphics.vegas_sun && nvf_assets::authored::physical_pbr();
+    if sky.vegas_sun != on {
+        info!("Vegas Shaders: sun and moon {}", if on { "on" } else { "off" });
+        sky.set_vegas_sun(on);
+    }
+}
+
+/// A clear day in the Mojave for the tests here and vegas_gpu_tests.rs: its climate's hours and
+/// moon, and stand-ins for its colours.
+#[cfg(test)]
+pub(crate) fn clear_mojave(hour: f32, days: f32) -> SkyState {
+    let mut sky = crate::sky::authored_session_sky();
+    (sky.climate.sunrise, sky.climate.sunset, sky.climate.moons) = ((6.0, 8.0), (18.0, 20.0), 131);
+    (sky.hour, sky.days_passed) = (hour, days);
+    let mut colors = vec![vec![[0u8; 3]; 6]; fnv_world::sky::COLOR_TYPES];
+    // Sunrise, day, sunset, night, high noon, midnight.
+    for (ty, at) in [
+        (ColorType::SkyUpper, [[60, 70, 140], [70, 110, 190], [60, 70, 140], [8, 12, 28], [70, 110, 190], [8, 12, 28]]),
+        (ColorType::SkyLower, [[150, 120, 120], [130, 160, 200], [160, 110, 90], [12, 16, 32], [130, 160, 200], [12, 16, 32]]),
+        (ColorType::Horizon, [[200, 150, 110], [180, 190, 200], [210, 130, 80], [16, 20, 36], [180, 190, 200], [16, 20, 36]]),
+        (ColorType::Ambient, [[80, 80, 100], [100, 105, 115], [80, 75, 90], [30, 36, 56], [100, 105, 115], [30, 36, 56]]),
+        (ColorType::Sunlight, [[255, 200, 150], [255, 240, 220], [255, 190, 130], [60, 70, 110], [255, 240, 220], [50, 60, 100]]),
+        (ColorType::Sun, [[255, 200, 150], [255, 240, 220], [255, 190, 130], [60, 70, 110], [255, 240, 220], [50, 60, 100]]),
+    ] {
+        colors[ty as usize] = at.to_vec();
+    }
+    sky.weather = Weather { classification: 1, fog: [5_000.0, 120_000.0, 5_000.0, 120_000.0, 1.0, 1.0], colors, ..Default::default() };
+    sky
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sky(hour: f32) -> SkyState {
+        let mut sky = clear_mojave(hour, 0.0);
+        sky.set_vegas_sun(true);
+        sky
+    }
+
+    #[test]
+    fn the_sun_rises_east_stands_south_at_noon_and_sets_west() {
+        let c = sky(12.0).climate;
+        let (rise, set) = (c.sunrise.0, c.sunset.1);
+        let at = |h: f32| Vec3::from_array(direction(&c, h));
+        assert!(at(rise).distance(Vec3::X) < 1e-4 && at(set).distance(Vec3::NEG_X) < 1e-4);
+        let noon = at((rise + set) * 0.5);
+        assert!((noon.z.asin().to_degrees() - NOON).abs() < 1e-3 && noon.y < 0.0 && noon.x.abs() < 1e-4, "{noon}");
+        for i in 0..96 {
+            let h = i as f32 * 0.25;
+            let d = at(h);
+            // A unit vector, square to the axis, and over the horizon exactly when the game's own is.
+            assert!((d.length() - 1.0).abs() < 1e-5 && d.dot(axis()).abs() < 1e-5, "{h}: {d}");
+            let own = sun_direction(&c, h, 9f32.to_radians())[2];
+            assert!(own.abs() < 1e-3 || (own > 0.0) == (d.z > 0.0), "{h}");
+        }
+    }
+
+    #[test]
+    fn the_sky_uses_the_path_only_while_the_row_is_on() {
+        let mut s = sky(13.0);
+        assert!(s.sun_elevation() < NOON + 0.01 && s.sun_elevation() > NOON - 3.0, "{}", s.sun_elevation());
+        assert!(Vec3::from_array(s.sun_dir_game()).distance(Vec3::from_array(direction(&s.climate, 13.0))) < 1e-6);
+        // What people see (detection) stays the game's own.
+        assert_eq!(s.real_sun_dir_game(), sun_direction(&s.climate, s.real_hour(), 9f32.to_radians()));
+        s.set_vegas_sun(false);
+        assert_eq!(s.sun_dir_game(), sun_direction(&s.climate, 13.0, 9f32.to_radians()));
+        assert_eq!(s.light_balance(), 1.0);
+    }
+
+    #[test]
+    fn a_full_moon_lights_the_night_and_a_new_one_hardly() {
+        let high = |lit: f32, over: f32| moon(0.7, lit, 0.0, over, 0.0, false);
+        assert!(high(1.0, 0.0).strength > 1.2 && (high(0.0, 0.0).strength - 0.08).abs() < 1e-6);
+        assert!(high(0.5, 0.0).strength < 0.6 && high(1.0, 0.85).strength < high(1.0, 0.0).strength);
+        // By day nothing of it.
+        let day = moon(0.7, 1.0, 1.0, 0.0, 0.0, false);
+        assert_eq!((day.strength, day.lean, day.seen, day.disc), (1.0, 0.0, 0.0, Vec3::ONE / Vec3::ONE.dot(LUMA)));
+        // Low it is red, high it is silver; the light keeps its brightness.
+        let low = moon(0.08, 1.0, 0.0, 0.0, 0.0, false);
+        let blue = |m: Moon| m.hue.z / m.hue.x;
+        assert!(blue(low) < 0.5 && blue(high(1.0, 0.0)) > 1.5 * blue(low), "{low:?}");
+        let c = Vec3::new(0.02, 0.03, 0.06);
+        assert!((moonlit(c, low).dot(LUMA) - c.dot(LUMA)).abs() < 1e-5);
+    }
+
+    #[test]
+    fn full_sun_dims_the_skys_light_and_cloud_gives_it_back() {
+        assert!((balance(1.0, 0.9, 0.0, false, 0.0) - DAY_BALANCE).abs() < 1e-5);
+        assert!(balance(1.0, 0.9, 0.85, true, 0.0) > 0.95);
+        assert_eq!(balance(0.0, 0.9, 0.0, false, 0.0), 1.0);
+        assert!((balance(0.0, 0.1, 0.0, false, 1.0) - NIGHT_BALANCE).abs() < 1e-5);
+        for h in 0..24 {
+            let b = sky(h as f32).light_balance();
+            assert!((0.55..=1.0).contains(&b), "{h}: {b}");
+        }
+        assert!(sky(13.0).light_balance() < 0.65 && sky(6.5).light_balance() > 0.9);
+    }
+}
