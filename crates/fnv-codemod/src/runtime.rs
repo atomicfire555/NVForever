@@ -3696,6 +3696,9 @@ mod reentry_tests;
 mod m3a_tests;
 
 #[cfg(test)]
+mod node_place_tests;
+
+#[cfg(test)]
 mod script_host_tests;
 
 #[cfg(test)]

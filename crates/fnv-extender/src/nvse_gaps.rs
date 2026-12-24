@@ -1980,11 +1980,13 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             }
             zero
         }
-        // Whether the program may use more than 2 GB (the 4 GB patch). The original
-        // without the patch answers 0 [observed: gaps4]; NVForever is a 64-bit program with
-        // no such limit, so it answers 1 [design, owner 2026-11-08: TTW's start-up check
-        // `GetIsLAA == 0` showed "4GB patch missing" (TTW4GBMissingMessage)].
-        "getislaa" => XVal::Num(1.0),
+        // Whether the program may use more than 2 GB (the 4 GB patch): 0 not patched,
+        // 1 patched but the test allocation failed, 2 both passed [documented: GECK wiki
+        // GetIsLAA]. The original without the patch answers 0 [observed: gaps4]. NVForever
+        // is a 64-bit program with no such limit, so it answers 2 [design]: 0 set off TTW's
+        // start-up check `GetIsLAA == 0` (TTW4GBMissingMessage, owner 2026-11-08), and 1
+        // says the patch is there but not working, which a check for 2 warns about.
+        "getislaa" => XVal::Num(2.0),
         // The open menu's code, 0 in game mode [observed: gaps3, 0]. Includes open
         // Dialogue (1009) and the closing menu during OnMenuClose dispatch [design].
         "getactivemenumode" => XVal::Num(

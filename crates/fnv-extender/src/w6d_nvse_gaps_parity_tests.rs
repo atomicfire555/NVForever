@@ -479,3 +479,22 @@ fn getispoison_rejects_non_alch_and_tracks_dynamic_addneweffect() {
     q(&mut g, "AddNewEffect GpPois GpHeal 5 10 0 0 1");
     assert_eq!(qn(&mut g, "GetIsPoison GpPois"), 0.0);
 }
+
+/// The start-up checks mods warn from: the 4 GB patch asked as "none", "not working" and
+/// "working", and ITR as Trooper Uncut asks for it (2.1.5 or newer).
+#[test]
+fn start_up_checks_for_the_4gb_patch_and_itr_pass() {
+    let bytes = [tes4(), top(b"NPC_", &record(b"NPC_", 0, 0x7, &[sub(b"EDID", z("Player"))]))].concat();
+    let f = build_fixture(&bytes, "StartUpChecks.esm");
+    let mut g = game(&f);
+    assert_eq!(qn(&mut g, "GetIsLAA"), 2.0);
+    for (check, passes) in [
+        ("GetIsLAA == 0", 0.0),
+        ("GetIsLAA < 2", 0.0),
+        ("GetIsLAA != 2", 0.0),
+        ("IsPluginInstalled \"itr-nvse\"", 1.0),
+        ("GetPluginVersion \"itr-nvse\" >= 20105", 1.0),
+    ] {
+        assert_eq!(qn(&mut g, check), passes, "{check}");
+    }
+}

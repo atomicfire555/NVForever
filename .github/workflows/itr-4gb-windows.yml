@@ -1,0 +1,109 @@
+name: Windows build with the ITR and 4 GB fixes (unofficial)
+
+# A Windows build of this branch, to download from the run's Artifacts. It counts as a
+# nightly, so it keeps its saves in Saves\Nightly, away from the stable ones. It is not
+# marked official, so it never sends reports to the NVForever project.
+on:
+  push:
+    branches: [itr-4gb-fix]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: itr-4gb-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_RELEASE_DEBUG: "0"
+  NVF_CHANNEL: nightly
+  NVF_BUILD_ID: "20261224.itr4gb"
+  NVF_BUILD_ORIGIN: ${{ github.repository }}
+  NVF_GIT_COMMIT: ${{ github.sha }}
+
+jobs:
+  tools:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+      - run: cargo build --release --locked -p fnvtool -p nvf-launcher
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bin-tools
+          path: |
+            target/release/fnvtool.exe
+            target/release/nvforever-launcher.exe
+          if-no-files-found: error
+          retention-days: 1
+
+  engine:
+    runs-on: windows-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+      - run: cargo build --release --locked -p nvforever -p nvf-viewer
+        working-directory: engine
+      - name: Start the game program once
+        shell: pwsh
+        run: |
+          & engine/target/release/nvforever.exe --help
+          if ($LASTEXITCODE -ne 0) { throw "nvforever.exe --help failed ($LASTEXITCODE)" }
+      - name: Third-party notices
+        shell: bash
+        run: python tools/release/third_party_licenses.py --target x86_64-pc-windows-msvc --out engine/target/release/THIRD-PARTY-LICENSES.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bin-engine
+          path: |
+            engine/target/release/nvforever.exe
+            engine/target/release/nvf-viewer.exe
+            engine/target/release/THIRD-PARTY-LICENSES.txt
+          if-no-files-found: error
+          retention-days: 1
+
+  package:
+    needs: [tools, engine]
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: bin-tools
+          path: target/release
+      - uses: actions/download-artifact@v8
+        with:
+          name: bin-engine
+          path: engine/target/release
+      - name: Put the folder together
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="dist/NVForever-UNOFFICIAL-ITR-4GB-fix"
+          mkdir -p "$out"
+          cp target/release/{fnvtool,nvforever-launcher}.exe engine/target/release/{nvforever,nvf-viewer}.exe "$out/"
+          cp engine/target/release/THIRD-PARTY-LICENSES.txt README.md LICENSE LEGAL.md "$out/"
+          cp tools/release/{README-release.md,nvforever.cmd,nvf-viewer.cmd} "$out/"
+          cp -r schemas lang "$out/"
+          printf 'Unofficial build of NVForever. Source: %s/%s/tree/%s\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_SHA" > "$out/SOURCE.txt"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: NVForever-UNOFFICIAL-ITR-4GB-fix-Windows
+          path: dist
+          if-no-files-found: error
+          retention-days: 30

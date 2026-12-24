@@ -696,6 +696,20 @@ pub(crate) fn gameplay_call(g: &mut Game, name: &str, subject: Option<FormId>, a
     if name == "togglepipboy" {
         return crate::nvse_jg7::call(g, &RunCtx::default(), name, subject, args);
     }
+    // [design] One read-only number from this family: a node's place along one axis, so a
+    // mod can tell where a ragdoll lies (a dead actor's reference stays where it died). The
+    // setters and the array form stay outside.
+    if name == "getnifblocktranslation" {
+        let axis = matches!(args.get(1), Some(XVal::Str(a)) if ["X", "Y", "Z"].iter().any(|x| a.eq_ignore_ascii_case(x)));
+        if !axis || !matches!(args, [XVal::Str(_), _] | [XVal::Str(_), _, XVal::Num(_)]) {
+            return Some(Err("GetNifBlockTranslation expects a node name, an axis (X, Y or Z) and an optional world flag".into()));
+        }
+        return match fnv_game::nif_blocks::call(g, name, subject, args)? {
+            Ok(XVal::Num(n)) => Some(Ok(XVal::Num(n))),
+            Ok(_) => Some(Err("the reference is not drawn or has no node of that name".into())),
+            Err(error) => Some(Err(error)),
+        };
+    }
     crate::nvse_actor_queries::call(g, name, subject, args)
         .or_else(|| crate::nvse_faction_modifiers::call(g, name, args))
         .or_else(|| crate::nvse_refs::call(g, name, subject, args))

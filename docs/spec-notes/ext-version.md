@@ -265,9 +265,11 @@ low.
     major·10000 + minor·100 + patch [hypothesis: the form 2.3.0 → 20300 suggests].
     Still not reported: the plugins whose registered name no page gives (One111, ppNVSE,
     vheyes-nvse, the smaller ones; §6).
-- **GetIsLAA** (the 4 GB patch): 1 [design, 2026-11-08: NVForever is a 64-bit program with
-  no 2 GB limit; the unpatched original answers 0, observed in the gaps4 set; TTW's check
-  showed "4GB patch missing"].
+- **GetIsLAA** (the 4 GB patch): 2 [design: NVForever is a 64-bit program with no 2 GB
+  limit]. The values are 0 not patched, 1 patched but the test allocation failed, 2 both
+  passed [documented: GECK wiki GetIsLAA]; the unpatched original answers 0, observed in
+  the gaps4 set. 0 showed TTW's "4GB patch missing" (2026-11-08); 1, answered
+  since, still failed a mod's check for a working patch.
 - Left as it is: TTW's `GetNumericIniSetting "bBackgroundLoadLipFiles:BackgroundLoad"`
   check reads the game's INI as NVForever reads it; its message ("bad INI") shows only
   when that setting is off or missing there. A Mod Organizer 2 profile's
