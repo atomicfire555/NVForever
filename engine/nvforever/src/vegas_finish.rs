@@ -189,9 +189,7 @@ fn follow(
     let glares = if P::GlareOn.on() && up { glare(height, day) } else { 0.0 };
 
     // Water runs off as the eye comes up; a load starts nothing.
-    if dt >= 0.5 {
-        st.drip = 0.0;
-    } else if under {
+    if dt >= 0.5 || under {
         st.drip = 0.0;
     } else if st.under {
         st.drip = 1.0;
@@ -371,7 +369,7 @@ fn prepare(mut commands: Commands, cache: Res<PipelineCache>, mut pipelines: Res
     }
 }
 
-#[allow(clippy::type_complexity)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn finish_pass(
     view: ViewQuery<(&ViewTarget, &VegasFinish, &DynamicUniformIndex<VegasFinish>, &FinishView, &ViewPrepassTextures)>,
     (metered, luts, images): (Res<Metered>, Option<Res<crate::vegas_lut::VegasLuts>>, Res<RenderAssets<GpuImage>>),

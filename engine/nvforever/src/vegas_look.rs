@@ -448,7 +448,7 @@ fn prepare(
     pictures.0.retain(|e, _| views.contains(*e));
 }
 
-#[allow(clippy::type_complexity)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(crate) fn look_pass(
     view: ViewQuery<(Entity, &ViewTarget, &DynamicUniformIndex<VegasLook>, &VegasLook, &LookView)>,
     pipelines: Res<LookPipelines>,

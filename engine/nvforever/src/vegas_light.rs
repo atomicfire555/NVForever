@@ -277,7 +277,7 @@ fn prepare(
     }
 }
 
-#[allow(clippy::type_complexity)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn light_pass(
     view: ViewQuery<(&ViewTarget, &VegasLight, &DynamicUniformIndex<VegasLight>, &LightView, &ViewPrepassTextures, Option<&ViewShadowBindings>, Option<&ViewLightsUniformOffset>)>,
     (light_meta, samplers): (Res<LightMeta>, Option<Res<ShadowSamplers>>),

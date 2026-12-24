@@ -107,7 +107,7 @@ fn yard(mut sky: crate::sky::SkyState, on: &[&str], hdr: bool, msaa: Msaa, indoo
     if hdr {
         world.entity_mut(camera).insert(Hdr);
     }
-    let graphics = world.resource::<Graphics>().clone();
+    let graphics = *world.resource::<Graphics>();
     if crate::vegas_screen::wanted(&graphics) {
         world.entity_mut(camera).insert(VegasScreen::default());
     }
@@ -225,6 +225,16 @@ fn vegas_gpu_every_page_of_the_menu_draws() {
         // A clear afternoon.
         let mut app = yard(crate::vegas_sun::clear_mojave(14.5, 0.0), &[], hdr, msaa, false);
         extra(&mut app, on.iter().any(|(p, _)| *p == P::UnderOn));
+        if name == "page-tables" {
+            // A table of the player's own that turns red and blue about.
+            let home = std::env::temp_dir().join(format!("vegas-luts-{}", std::process::id()));
+            std::fs::create_dir_all(home.join("VegasShaders/LUTs")).unwrap();
+            let rows: String = (0..8).map(|i| format!("{} {} {}\n", i / 4, i / 2 % 2, i % 2)).collect();
+            std::fs::write(home.join("VegasShaders/LUTs/swap.cube"), format!("LUT_3D_SIZE 2\n{rows}")).unwrap();
+            let mut settings = app.world_mut().get_resource_or_init::<crate::vegas_settings::VegasSettings>();
+            settings.path = Some(home.join("VegasShaders.toml"));
+            settings.luts = std::array::from_fn(|_| "swap.cube".to_string());
+        }
         // (Nothing shimmers over wet ground.)
         let hot = name.contains("heat");
         if hot {
@@ -242,7 +252,9 @@ fn vegas_gpu_every_page_of_the_menu_draws() {
     let plain = shot("page-plain", &[], true, Msaa::Off);
     let no_heat = shot("page-heat-off", &[], true, Msaa::Off);
     let on = 1.0;
-    let pages: [(&str, &[(P, f32)], usize); 20] = [
+    // A page's name, what turns it on, and how much of the picture must change.
+    type Page<'a> = (&'a str, &'a [(P, f32)], usize);
+    let pages: [Page; 20] = [
         ("page-ambient-light", &[(P::AmbientOn, on)], 200),
         ("page-occlusion", &[(P::OccludeOn, on), (P::OccludeRange, 120.0)], 200),
         ("page-bounce", &[(P::BounceOn, on), (P::BounceMuch, 4.0)], 200),
@@ -255,7 +267,7 @@ fn vegas_gpu_every_page_of_the_menu_draws() {
         ("page-under", &[(P::UnderOn, on)], 20_000),
         ("page-torch", &[(P::TorchOn, on), (P::TorchBeam, 3.0)], 500),
         ("page-exposure", &[(P::MeterOn, on), (P::MeterMiddle, 1.0)], 20_000),
-        ("page-tables", &[(P::LutOn, on)], 0),
+        ("page-tables", &[(P::LutOn, on)], 50_000),
         ("page-near-fog", &[(P::NearFogOn, on)], 2000),
         ("page-focus", &[(P::FocusOn, on)], 500),
         ("page-sharp", &[(P::SharpOn, on)], 20),
