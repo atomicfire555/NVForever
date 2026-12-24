@@ -119,6 +119,7 @@ fn placed_ref_set_tracks_only_placed_particle_owners() {
         name: "Smoke".into(),
         max: 16,
         material: Handle::default(),
+        glows: false,
         look: nvf_assets::material_anim::Look::stored([0.0; 3], 1.0, 1.0),
         emitter: Emitter {
             frame: bevy::math::Affine3A::IDENTITY,
@@ -264,6 +265,7 @@ fn mirror_published_cache_clears_stale_emitter_when_placed_particles_disappear()
         name: "NodeA".into(),
         max: 16,
         material: Handle::default(),
+        glows: false,
         look: nvf_assets::material_anim::Look::stored([0.0; 3], 1.0, 1.0),
         emitter: Emitter {
             frame: bevy::math::Affine3A::IDENTITY,

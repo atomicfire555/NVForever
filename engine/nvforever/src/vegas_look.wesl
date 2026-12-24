@@ -1,12 +1,14 @@
 // Vegas Shaders' camera looks over the graded picture (UNOFFICIAL port; vegas_look.rs,
 // docs/design/vegas-shaders.md): local exposure (LocalExposure.fx.hlsl), lens smudges
-// (Lens.fx.hlsl), the dream (Dream.fx.hlsl) and the body camera (Bodycam.frag). Their numbers
-// are Vegas Shaders' defaults. Entries: `measure` (the picture at a sixteenth, and its log
+// (Lens.fx.hlsl), the dream (Dream.fx.hlsl) and the body camera (Bodycam.frag). `val` gives the
+// menu's values (nvf_assets vegas_values.rs), by the hour where they differ. Entries: `measure` (the picture at a sixteenth, and its log
 // brightness), then `look`, once for the first three and once more (BODY_CAMERA) for the last.
 // `look` also writes what its next frame looks back at. The picture holds linear light; the
 // dream and the body camera work in display values, as they do there.
 
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
+@if(!MEASURE) import bevy_render::globals::Globals;
+@if(!MEASURE) import nvf_assets::vegas_values as vv;
 
 struct Look {
     // Each 0 when off. x: local exposure, y: lens smudges, z: the dream, w: the body camera.
@@ -44,6 +46,11 @@ struct Look {
 @group(0) @binding(2) var<uniform> u: Look;
 @if(!MEASURE) @group(0) @binding(3) var small: texture_2d<f32>;
 @if(!MEASURE) @group(0) @binding(4) var before: texture_2d<f32>;
+@if(!MEASURE) @group(0) @binding(5) var<uniform> globals: Globals;
+
+@if(!MEASURE) fn val(i: u32) -> f32 {
+    return globals.vegas.values[i / 4u][i % 4u];
+}
 
 struct Out {
     @location(0) colour: vec4<f32>,
@@ -103,10 +110,10 @@ fn measure(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     return saturate(blotch * 0.7 + speck * 0.6);
 }
 
-// Each part of the picture brought toward the whole view's brightness: shade lifted by 0.4 of
-// the difference, bright parts calmed by 0.3, less at the edge of something bright or dark.
+// Each part of the picture brought toward the whole view's brightness: shade lifted by a share of
+// the difference, bright parts calmed, less at the edge of something bright or dark.
 @if(!MEASURE && !BODY_CAMERA) fn exposed(c: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
-    let texel = 16.0 / u.size.xy;
+    let texel = 16.0 / u.size.xy * (val(vv::EXPOSE_WIDE) / 4.0);
     var near = 0.0;
     var weights = 0.0;
     for (var j = -5; j <= 5; j += 1) {
@@ -126,7 +133,7 @@ fn measure(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     }
     let stops = whole - near;
     let own = log2(max(luma(c), 1.0e-4)) - near;
-    let shift = stops * select(0.3, 0.4, stops > 0.0) * exp2(-max(abs(own) - 1.0, 0.0));
+    let shift = stops * select(val(vv::EXPOSE_BRIGHT), val(vv::EXPOSE_SHADE), stops > 0.0) * exp2(-max(abs(own) - 1.0, 0.0) * val(vv::EXPOSE_EDGE));
     return c * exp2(clamp(shift, -3.0, 3.0));
 }
 
@@ -290,8 +297,8 @@ fn look(in: FullscreenVertexOutput) -> Out {
     let s = sin(u.mount.z);
     let c = cos(u.mount.z);
     p = vec2(p.x * c - p.y * s, p.x * s + p.y * c) / max(u.mount.w, 1.0) + u.mount.xy * 2.0 * aspect;
-    let k = 0.1125;
-    p *= (1.0 + k * dot(p, p)) / (1.0 + 0.9 * k * (u.size.z * u.size.z + 1.0));
+    let k = val(vv::BODY_BEND) * 0.25;
+    p *= (1.0 + k * dot(p, p)) / (1.0 + val(vv::BODY_FIT) * k * (u.size.z * u.size.z + 1.0));
     return p / aspect * 0.5 + 0.5;
 }
 
@@ -336,27 +343,27 @@ fn look(in: FullscreenVertexOutput) -> Out {
     let at = bent(uv) + shutter;
     let edge = length((uv * 2.0 - 1.0) * vec2(u.size.z, 1.0));
     // Colour fringes toward the edges, and the shutter's smear.
-    let fringe = 3.1 * scale * px.y * edge * edge * 0.5;
-    let away = normalize(at - 0.5 + 1.0e-5);
-    var c = vec3(smeared(at + away * fringe).r, smeared(at).g, smeared(at - away * fringe).b);
+    let fringe = val(vv::BODY_FRINGE) * scale * px.y * edge * edge * 0.5;
+    let away = normalize(at - 0.5 + 1.0e-5) * fringe + vec2(val(vv::BODY_SPLIT) * scale * px.x, 0.0);
+    var c = vec3(smeared(at + away).r, smeared(at).g, smeared(at - away).b);
     // A cheap lens: soft, softer toward the edges.
-    let radius = (1.6 * edge * edge * 2.0 + 0.5 * 2.5) * scale;
+    let radius = (val(vv::BODY_EDGES) * edge * edge * 2.0 + val(vv::BODY_SOFT) * 2.5) * scale;
     let turn = fract(52.9829189 * fract(dot(uv * u.size.xy, vec2(0.06711056, 0.00583715)))) * 1.570796;
     var ring = vec3(0.0);
     for (var i = 0; i < 4; i += 1) {
         let a = f32(i) * 1.570796 + turn;
         ring += now(at + px * radius * 0.5 * vec2(cos(a), sin(a))) + now(at + px * radius * vec2(cos(a + 0.785398), sin(a + 0.785398)));
     }
-    c = c * 0.2 + ring * 0.1;
+    c = mix(c, c * 0.2 + ring * 0.1, saturate(radius * 4.0));
     // Oversharpened by the camera.
     let e = px * 1.25;
     let around = (now(at + vec2(e.x, 0.0)) + now(at - vec2(e.x, 0.0)) + now(at + vec2(0.0, e.y)) + now(at - vec2(0.0, e.y))) * 0.25;
-    c += (c - around) * 0.5;
+    c += (c - around) * val(vv::BODY_SHARP);
     // Colour at half the picture's resolution, as video keeps it.
     let cell = px * max(2.0 * scale, 2.0);
     let soft = now(bent((floor(uv / cell) + 0.5) * cell) + shutter);
     let y = luma(c);
-    let k = mix(chroma(c), chroma(soft), 0.75);
+    let k = mix(chroma(c), chroma(soft), val(vv::BODY_CHROMA));
     c = vec3(y + k.y * 1.5748, y - k.x * 0.187324 - k.y * 0.468124, y + k.x * 1.8556);
     // Bright areas bleed over what is near them, and wash out the shade.
     var glow = vec3(0.0);
@@ -367,20 +374,29 @@ fn look(in: FullscreenVertexOutput) -> Out {
         glow += max(now(at + way * 0.012) - 0.65, vec3(0.0)) * 0.65 + max(now(at + way * 0.035) - 0.65, vec3(0.0)) * 0.35;
         veil += max(shown(textureSampleLevel(small, linear_sampler, at + way * select(0.09, 0.2, (i & 1) == 1), 0.0).rgb) - 0.55, vec3(0.0)) * 0.125;
     }
-    c += glow * (0.125 * 0.8 * 2.0 + 0.5 * u.shot.x);
+    c += glow * (0.25 * val(vv::BODY_GLOW) + 0.5 * u.shot.x);
     c += veil * (0.12 + 0.10 * (1.0 - saturate(luma(c)))) * u.sensor.w;
+    // Very bright lights bleed into streaks up and down the sensor's columns.
+    if val(vv::BODY_SMEAR) > 0.0 {
+        var streak = vec3(0.0);
+        for (var i = 1; i <= 6; i += 1) {
+            let o = vec2(0.0, (f32(i) - 0.5 + turn / 1.570796) * 0.045);
+            streak += (max(now(at + o) - 0.85, vec3(0.0)) + max(now(at - o) - 0.85, vec3(0.0))) * (1.0 - f32(i) / 7.0);
+        }
+        c += streak * (0.35 * val(vv::BODY_SMEAR) * (1.0 + u.sensor.z));
+    }
     // Video blocks in the dark and flat parts, and everywhere while the view turns fast.
     let block = now(bent((floor(uv * u.size.xy / 8.0) + 0.5) * 8.0 * px) + shutter);
     let flat = 1.0 - saturate(length(c - around) * 8.0);
     let dark = 1.0 - saturate(luma(block) * 2.5);
-    c = mix(c, block, saturate(0.2 * flat * dark + u.shot.z * 0.1 * 0.35 * (0.4 + 0.6 * flat)));
-    c += dirt(uv) * (luma(glow) * 0.125 + 0.2 * luma(c) * luma(c)) * 0.4;
+    c = mix(c, block, saturate(val(vv::BODY_BLOCKS) * flat * dark + u.shot.z * 0.1 * 0.35 * (0.4 + 0.6 * flat)));
+    c += dirt(uv) * (luma(glow) * 0.125 + 0.2 * luma(c) * luma(c)) * val(vv::BODY_DIRT);
     // The camera's own colour: overexposed, hard contrast, washed out, a green cast.
     c *= u.tone.x * (1.0 + u.shot.x * 1.5) * (1.0 - u.shot.y * 0.4);
     c = pow(max(to_white(c), vec3(0.0)), vec3(1.0 / (1.0 + u.tone.w)));
     c = max(to_white((c - 0.5) * u.tone.y + 0.5), vec3(0.0));
     c *= mix(vec3<f32>(1.0), vec3<f32>(0.9495, 1.0005, 1.1434), u.sensor.x);
-    c = mix(vec3(luma(c)), c, u.tone.z) * vec3<f32>(0.967, 1.0, 0.9725);
+    c = mix(vec3(luma(c)), c, u.tone.z) * mix(vec3(1.0), vec3<f32>(0.94, 1.0, 0.95), val(vv::BODY_TINT));
     c = mix(c, vec3(0.96, 1.0, 0.97) * pow(max(luma(c), 0.0), 0.85), u.sensor.z * 0.9);
     c = saturate((1.0 - exp(-max(to_white(c), vec3(0.0)) * 1.15)) / (1.0 - exp(-1.15)));
     // Sensor noise, a new pattern each video frame.
@@ -388,19 +404,23 @@ fn look(in: FullscreenVertexOutput) -> Out {
     let f = u.shot.w;
     let speckle = vec3(hash(q * 1.3 + f * 3.7), hash(q * 0.7 + f * 5.1), hash(q * 1.9 + f * 7.3)) - 0.5;
     c += (hash(q + f * 17.31) - 0.5 + speckle * 0.4) * (u.sensor.y * 0.06 * mix(1.0, 0.35, saturate(luma(c) * 1.5)) * (1.0 + u.sensor.z * 1.5));
+    // The sensor's own columns and rows, in deep shade.
+    let columns = (hash(vec2(q.x, 19.3)) - 0.5) * 0.75 + (hash(vec2(floor(q.x * 0.5), 73.1)) - 0.5) * 0.25 + (hash(vec2(q.y, 47.7)) - 0.5) * 0.35;
+    c += columns * pow(1.0 - saturate(luma(c) * 3.2), 2.0) * val(vv::BODY_COLUMNS) * 0.038 * (1.0 + u.sensor.z * 1.4);
     // Dark corners and the frame's edge.
-    c *= 1.0 - 0.75 * smoothstep(0.6, 1.9, edge);
+    c *= 1.0 - val(vv::BODY_DARK) * smoothstep(0.6, 1.9, edge);
     let b = abs(uv * 2.0 - 1.0);
     let hood = pow(pow(b.x, 4.0) + pow(b.y, 4.0), 0.25) * 1.18;
-    let start = 0.7925;
-    c *= 1.0 - smoothstep(start, start + 0.2525, mix(length(b), hood, 0.75));
+    let shape = val(vv::BODY_SHAPE);
+    let start = 1.6 - 0.85 * val(vv::BODY_BORDER);
+    c *= 1.0 - smoothstep(start, start + mix(0.35, 0.22, shape), mix(length(b), hood, shape));
     c *= select(0.0, 1.0, all(at >= vec2(0.0)) && all(at <= vec2(1.0)));
     c = saturate(c);
     // A little of the last frame trails behind what moves.
     if u.size.w > 0.5 {
         let old = last(uv);
         let moves = saturate(u.shot.z * 0.65 + saturate(length(c - old) * 2.5) * 0.45);
-        c = mix(c, old, min(0.35 * moves * mix(1.15, 0.65, saturate(luma(c))) * 0.26, 0.3));
+        c = mix(c, old, min(val(vv::BODY_TRAILS) * moves * mix(1.15, 0.65, saturate(luma(c))) * 0.26, 0.3));
     }
     out.colour = vec4(pow(c, vec3(2.2)), alpha);
     out.kept = vec4(c, 1.0);

@@ -29,6 +29,7 @@ import bevy_pbr::{
 @if(BINDLESS) import bevy_pbr::render::pbr_bindings::{material_indices, material_array};
 @if(!BINDLESS) import bevy_pbr::render::pbr_bindings;
 import nvf_assets::terrain_sampling::{TerrainFootprint, TerrainTaps, terrain_hex3, terrain_sample_diffuse, terrain_sample_normal, terrain_normal_tap, terrain_unit_normal, terrain_world_normal, terrain_world_uv};
+@if(NVF_VEGAS_FRAME) import nvf_assets::vegas_values as vv;
 
 // The fragment's footprint: its texture coordinate from where it is (u = game x / repeat,
 // v = game y / repeat, as the meshes carry it) through the material's coordinate transform,
@@ -309,8 +310,16 @@ fn wet_ground(dry: PbrInput, sky_weight: f32) -> PbrInput {
 // Vegas Shaders' rain wetness [UNOFFICIAL port of its Wetness.hlsl `GetWetness` with Puddles,
 // and HudRain.hlsl; docs/design/vegas-shaders.md]. Rain darkens what is open to the sky and
 // leaves a glossy film; puddles fill the ground's low spots, with a soaked rim round them, and
-// outlast the rain. `globals.vegas` holds the weather's side (nvforever vegas_weather.rs). The
-// numbers are Vegas Shaders' defaults.
+// outlast the rain. `globals.vegas` holds the weather's side (nvforever vegas_weather.rs) and the
+// menu's values (vegas_values.rs), which start as Vegas Shaders' defaults.
+@if(NVF_VEGAS_FRAME) fn vegas_val(i: u32) -> f32 {
+    return globals.vegas.values[i / 4u][i % 4u];
+}
+
+// Three values in a row as a colour, from display values to linear light.
+@if(NVF_VEGAS_FRAME) fn vegas_colour(i: u32) -> vec3<f32> {
+    return pow(vec3(vegas_val(i), vegas_val(i + 1u), vegas_val(i + 2u)), vec3(2.2));
+}
 
 // 1 where a point is open to the sky, 0 well under something. A roof is over a point when the
 // highest surface there is at least a man's height above it: the cells are 48 units wide, so a
@@ -376,6 +385,44 @@ fn wet_ground(dry: PbrInput, sky_weight: f32) -> PbrInput {
     return slope;
 }
 
+// The menu's own say over a surface (Vegas Shaders' `[Shaders.PBR.Main]` and `[Shaders.Terrain]`
+// scales, Terrain.Macro and PBR.Dust), all 1 or off to start with: `globals.vegas.snow.w` is 0
+// while nothing of it is set. `land`: the landscape.
+@if(NVF_VEGAS_FRAME) fn vegas_tuned(given: PbrInput, land: bool) -> PbrInput {
+    var p = given;
+    let world = p.world_position.xyz;
+    let indoors = globals.vegas.snow.z;
+    var c = max(p.material.base_color.rgb, vec3(0.0));
+    c = max(mix(vec3(dot(c, vec3(0.2126, 0.7152, 0.0722))), c, vegas_val(select(vv::COLOUR_SCALE, vv::LAND_COLOUR, land))), vec3(0.0));
+    p.material.perceptual_roughness = clamp(p.material.perceptual_roughness * vegas_val(select(vv::ROUGH_SCALE, vv::LAND_ROUGH, land)), 0.02, 1.0);
+    if !land {
+        p.material.metallic = saturate(p.material.metallic * vegas_val(vv::METAL_SCALE));
+        p.material.reflectance *= sqrt(mix(vegas_val(vv::SHINE_OUT), vegas_val(vv::SHINE_IN), indoors));
+    } else if vegas_val(vv::LAND_MACRO) > 0.5 {
+        let at = world.xz / vegas_val(vv::LAND_MACRO_SIZE);
+        let light = (0.65 * wet_noise(at) + 0.35 * wet_noise(at * 2.7 + 9.1)) * 2.0 - 1.0;
+        let warm = (wet_noise(at * 0.8 + 31.7) * 2.0 - 1.0) * vegas_val(vv::LAND_MACRO_TINT) * 0.5;
+        c *= exp2(vec3(warm, 0.0, -warm) + light * vegas_val(vv::LAND_MACRO_LIGHT));
+    }
+    if vegas_val(vv::DUST_ON) * mix(vegas_val(vv::DUST_OUT), vegas_val(vv::DUST_IN), indoors) > 0.5 {
+        let least = vegas_val(vv::DUST_FROM);
+        let up = smoothstep(least, max(vegas_val(vv::DUST_FULL), least + 0.01), p.N.y);
+        let at = world.xz / vegas_val(vv::DUST_SIZE);
+        let gaps = smoothstep(0.3, 0.7, 0.7 * wet_noise(at) + 0.3 * wet_noise(at * 5.3 + 3.9));
+        let coat = vegas_val(vv::DUST_AMOUNT) * up * mix(1.0, gaps, vegas_val(vv::DUST_PATCHES)) * (1.0 - 0.7 * globals.vegas.wet.x);
+        c = mix(c, vegas_colour(vv::DUST_RED), coat);
+        p.material.perceptual_roughness = mix(p.material.perceptual_roughness, 0.95, coat);
+        p.material.metallic *= 1.0 - coat;
+    }
+    // The sun and the lamps by the surface's colour, the ambient light by its share.
+    let direct = vegas_val(select(vv::LIGHT_SCALE, vv::LAND_LIGHT, land));
+    let ambient = vegas_val(select(vv::AMBIENT_SCALE, vv::LAND_AMBIENT, land));
+    p.material.base_color = vec4(c * direct, p.material.base_color.a);
+    p.diffuse_occlusion *= ambient / max(direct, 0.05);
+    p.specular_occlusion *= ambient;
+    return p;
+}
+
 // `height`: the surface's own relief here (0 low, 1 high, 0.5 its average; below 0 none known).
 // `ground`: it may hold standing water. `skin`: a water film on skin instead of on a material.
 @if(NVF_VEGAS_FRAME) fn vegas_wet(dry: PbrInput, sky_weight: f32, height: f32, ground: bool, skin: bool) -> PbrInput {
@@ -390,7 +437,7 @@ fn wet_ground(dry: PbrInput, sky_weight: f32) -> PbrInput {
     }
     if skin {
         // Skin.hlsl `SkinSetup`: smoother and a stronger highlight, at RainWetness 0.5.
-        let film = saturate(wet.x * 0.5) * open;
+        let film = saturate(wet.x * vegas_val(vv::WET_MOST)) * open;
         p.material.perceptual_roughness *= mix(1.0, 0.55, film);
         p.material.reflectance *= sqrt(1.0 + film);
         return p;
@@ -398,26 +445,27 @@ fn wet_ground(dry: PbrInput, sky_weight: f32) -> PbrInput {
     // Upward faces get all the rain, walls and undersides 0.65 of it; on the ground the bumps
     // count half.
     let up = select(face.y, mix(face.y, p.N.y, 0.5), ground && height >= 0.0);
-    let rain = saturate(wet.x * max(0.65, up) * 0.5) * open;
+    let rain = saturate(wet.x * max(vegas_val(vv::WET_LEAST), up) * vegas_val(vv::WET_MOST)) * open;
     var film = rain;
     var darkening = rain * rain * 0.7;
     var film_roughness = mix(1.0, 0.22, rain);
     var standing = 0.0;
     var deep = 0.0;
-    if ground && wet.y > 0.001 && face.y > 0.77 {
-        let q = world.xz / 250.0;
+    if ground && wet.y > 0.001 && face.y > vegas_val(vv::PUDDLE_SLOPE) - 0.15 {
+        let q = world.xz / vegas_val(vv::PUDDLE_SIZE);
         var field = smoothstep(0.2, 0.8, 0.62 * wet_noise(q) + 0.38 * wet_noise(q * 2.31 + 17.7));
         if height >= 0.0 {
-            field += 1.993 * (0.5 - height);
+            field += vegas_val(vv::PUDDLE_CAVITY) * (0.5 - height);
         }
-        let shore_line = 1.0 - wet.y * 0.262;
+        let shore_line = 1.0 - wet.y * vegas_val(vv::PUDDLE_COVER);
         let wander = wet_noise(q * 3.7 + 5.1);
-        let soft = 0.108 * (0.5 + wander);
+        let soft = vegas_val(vv::PUDDLE_EDGE) * (0.5 + wander);
         let over = field - shore_line;
-        standing = smoothstep(0.0, 1.0, over / soft) * smoothstep(0.92, 0.97, face.y) * open;
+        let level = vegas_val(vv::PUDDLE_SLOPE);
+        standing = smoothstep(0.0, 1.0, over / soft) * smoothstep(level, max(vegas_val(vv::PUDDLE_FLAT), level + 1.0e-3), face.y) * open;
         deep = saturate(over / (soft * 5.0)) * standing;
-        let rim = 0.12 * (0.35 + 1.3 * wander);
-        var ring = saturate((over + rim) / rim) * smoothstep(0.77, 0.92, face.y) * open * saturate(wet.y * 4.0);
+        let rim = max(vegas_val(vv::PUDDLE_RING), 1.0e-3) * (0.35 + 1.3 * wander);
+        var ring = saturate((over + rim) / rim) * smoothstep(level - 0.15, level, face.y) * open * saturate(wet.y * 4.0);
         ring *= ring;
         film = max(rain, ring);
         darkening = mix(max(darkening, ring * 0.85), 1.0 + deep, standing);
@@ -431,12 +479,12 @@ fn wet_ground(dry: PbrInput, sky_weight: f32) -> PbrInput {
     let porous = 1.0 - saturate(sqrt(p.material.metallic));
     let colour = max(p.material.base_color.rgb, vec3(0.0));
     var wet_colour = mix(colour, pow(colour, vec3(1.0 + porous * darkening)), 0.5);
-    wet_colour *= mix(vec3(1.0), exp(-deep * vec3(0.483, 0.598, 0.782)) * 0.88, standing);
+    wet_colour *= mix(vec3(1.0), exp(-deep * vegas_val(vv::PUDDLE_DARK) * vec3(0.483, 0.598, 0.782)) * 0.88, standing);
     p.material.base_color = vec4(wet_colour, p.material.base_color.a);
     // The film over the material: its gloss where there is film, a mirror where water stands.
     var roughness = p.material.perceptual_roughness;
     roughness = mix(roughness, min(roughness, max(film_roughness, 0.05)), film);
-    p.material.perceptual_roughness = mix(roughness, 0.03, standing);
+    p.material.perceptual_roughness = mix(roughness, vegas_val(vv::PUDDLE_ROUGH), standing);
     p.material.metallic *= 1.0 - standing;
     p.material.reflectance = mix(p.material.reflectance, vec3(0.354), standing);
     // Standing water lies flat over the bumps; rings where the rain lands on it.
@@ -444,7 +492,7 @@ fn wet_ground(dry: PbrInput, sky_weight: f32) -> PbrInput {
     if wet.z > 0.0 && ground && face.y > 0.0 && range < 1000.0 {
         let strength = saturate(max(standing * 2.0, smoothstep(0.85, 1.0, film) * 0.5));
         if strength > 0.0 && open > 0.5 {
-            let slope = vegas_ripples(world.xz, wet.z) * (0.35 * strength * (1.0 - smoothstep(700.0, 1000.0, range)));
+            let slope = vegas_ripples(world.xz, wet.z) * (0.175 * vegas_val(vv::PUDDLE_RIPPLE) * strength * (1.0 - smoothstep(700.0, 1000.0, range)));
             n = normalize(n + vec3(slope.x, 0.0, slope.y));
         }
     }
@@ -465,7 +513,7 @@ fn wet_ground(dry: PbrInput, sky_weight: f32) -> PbrInput {
     let world = p.world_position.xyz;
     let patchy = 0.55 * wet_noise(world.xz / 95.0) + 0.3 * wet_noise(world.xz / 27.0 + 7.0) + 0.15 * select(height, 0.5, height < 0.0);
     let cover = smoothstep(0.0, 0.22, globals.vegas.snow.x * 1.25 - patchy) * up * vegas_open_sky(world, face);
-    p.material.base_color = vec4(mix(p.material.base_color.rgb, vec3(0.793, 0.793, 0.612), cover), p.material.base_color.a);
+    p.material.base_color = vec4(mix(p.material.base_color.rgb, vegas_colour(vv::SNOW_RED), cover), p.material.base_color.a);
     p.material.perceptual_roughness = mix(p.material.perceptual_roughness, 0.85, cover);
     p.material.metallic *= 1.0 - cover;
     p.material.reflectance = mix(p.material.reflectance, vec3(0.4), cover);
@@ -483,7 +531,7 @@ fn wet_ground(dry: PbrInput, sky_weight: f32) -> PbrInput {
     let b = wet_hash(cell + 37.9);
     let c = wet_hash(cell + 71.7);
     let d = (at - cell - (0.32 + 0.36 * vec2(a, b))) / (0.12 + 0.18 * c);
-    let life = 1.0 - fract(c * 7.31 + a + globals.time * 1.5 * speed);
+    let life = 1.0 - fract(c * 7.31 + a + globals.time * 1.5 * speed * vegas_val(vv::DROPS_SPEED));
     let strength = saturate(life * saturate(1.0 - dot(d, d)) - threshold);
     return vec3(d * strength, strength);
 }
@@ -491,26 +539,27 @@ fn wet_ground(dry: PbrInput, sky_weight: f32) -> PbrInput {
 @if(NVF_VEGAS_FRAME) fn vegas_drops(dry: PbrInput, uv: vec2<f32>, units: f32, pixel: f32, along_u: vec3<f32>, along_v: vec3<f32>) -> PbrInput {
     var p = dry;
     let face = normalize(p.world_normal);
-    // Cells of about 0.4 units, a whole power of two to the texture's own size.
-    let cells = exp2(round(log2(max(units, 1e-3) / 0.4)));
+    // Cells of about 0.4 units (a twentieth of DropSize), a whole power of two to the texture's
+    // own size.
+    let cells = exp2(round(log2(max(units, 1e-3) / (0.05 * vegas_val(vv::DROPS_SIZE)))));
     let near = 1.0 - smoothstep(0.2, 0.6, pixel * cells);
     let up = saturate(face.y + 0.2);
-    if near * up <= 0.0 {
+    if near * up * vegas_val(vv::DROPS_ON) <= 0.0 {
         return p;
     }
     let wet = globals.vegas.wet.w * vegas_open_sky(p.world_position.xyz, face);
     if wet <= 0.0 {
         return p;
     }
-    let threshold = mix(1.0, 0.23, saturate(wet * 1.5));
+    let threshold = mix(1.0, 0.95 - 1.2 * vegas_val(vv::DROPS_MANY), saturate(wet * 1.5));
     var drops = vegas_drop_layer(uv * cells, 0.2, threshold) + vegas_drop_layer((uv * cells + vec2(0.23, 0.46)) * 1.87, 0.1, threshold);
     drops *= near * up * saturate(wet * 2.0);
-    let slope = clamp(drops.xy, vec2(-1.0), vec2(1.0)) * 2.5;
+    let slope = clamp(drops.xy, vec2(-1.0), vec2(1.0)) * vegas_val(vv::DROPS_BEND);
     let tilt = along_u * slope.x + along_v * slope.y;
     if dot(tilt, tilt) > 0.0 {
         p.N = normalize(p.N + tilt);
     }
-    p.material.perceptual_roughness = mix(p.material.perceptual_roughness, 0.06, saturate(wet * 0.3 * near + drops.z * 0.8));
-    p.material.base_color = vec4(p.material.base_color.rgb * (1.0 - 0.3 * saturate(drops.z * 2.0)), p.material.base_color.a);
+    p.material.perceptual_roughness = mix(p.material.perceptual_roughness, 0.06, saturate(wet * 0.3 * near + drops.z * vegas_val(vv::DROPS_GLOSS)));
+    p.material.base_color = vec4(p.material.base_color.rgb * (1.0 - vegas_val(vv::DROPS_DARK) * saturate(drops.z * 2.0)), p.material.base_color.a);
     return p;
 }

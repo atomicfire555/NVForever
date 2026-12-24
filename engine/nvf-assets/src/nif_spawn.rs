@@ -1852,6 +1852,12 @@ fn shape_material_inner(props: &Props, mesh: &mut Mesh, textures: &mut impl Text
     if sss && props.skin && drawn_mesh {
         crate::skin_curvature::bake(mesh);
     }
+    // Flags, banners and tents that move in the wind (cloth_wind.rs): still shapes alone.
+    let cloth = crate::cloth_wind::enabled()
+        && drawn_mesh
+        && !props.skin
+        && !mesh.contains_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT)
+        && diffuse.is_some_and(|t| crate::cloth_wind::is_cloth(t) && crate::cloth_wind::bake(mesh, t));
     // Physical lighting: an eye's and skin's roughness held to their ranges, hair's to the
     // strand range under subsurface scattering; shapes without the specular flag (or hair)
     // are rough, at least 0.86, so the sky's image-based light does not gloss them [design,
@@ -1942,6 +1948,7 @@ fn shape_material_inner(props: &Props, mesh: &mut Mesh, textures: &mut impl Text
     material.extension.skin_body = is_body_skin_shape(props, diffuse.map(String::as_str));
     material.extension.eye = props.eye;
     material.extension.vegas_rule = vegas_rule;
+    material.extension.cloth = cloth;
     material.extension.hair = props.hair;
     // Foliage translucency waits for the foliage detection (canopy, #4266).
     material.extension.outfit_kind = classify_outfit_shape(props, diffuse.map(String::as_str), alpha_mode, false, material.extension.env_cube.is_some());

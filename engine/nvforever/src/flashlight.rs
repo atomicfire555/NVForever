@@ -472,6 +472,25 @@ fn with_ini(look: &FlashlightLook, pipboy: [u8; 3], config: &BetterFlashlightCon
     beam
 }
 
+/// The flashlight as Vegas Shaders has it, while its menu's Flashlight is on (vegas_menu.rs):
+/// your Pip-Boy's colour or its own, and as bright as this engine's at the start values (its
+/// Dimmer 4 against [`BRIGHTNESS`]).
+fn vegas_beam(pipboy: [u8; 3]) -> Beam {
+    use nvf_assets::vegas_values::P;
+    let rgb = if P::TorchOwn.on() { [P::TorchRed.v(), P::TorchGreen.v(), P::TorchBlue.v()] } else { pipboy.map(|c| f32::from(c) / 255.0) };
+    let top = if P::TorchOwn.on() { rgb.into_iter().fold(0.0, f32::max).max(1.0) } else { 1.0 };
+    let outer_deg = P::TorchWide.v().clamp(1.0, 89.0);
+    Beam {
+        kind: LightKind::Spot,
+        shadows: P::TorchShadows.on(),
+        colour: rgb.map(|c| c / top),
+        range: P::TorchFar.v().max(1.0),
+        brightness: P::TorchMuch.v() * top * BRIGHTNESS / 4.0,
+        outer_deg,
+        inner_deg: outer_deg * INNER_DEG / OUTER_DEG,
+    }
+}
+
 #[derive(SystemParam)]
 struct FlashlightContext<'w> {
     player: Option<Res<'w, Player>>,
@@ -537,6 +556,14 @@ fn sync(mut commands: Commands, mut flashlight: ResMut<Flashlight>, mut runtime:
             let muzzle = ctx.weapon.as_deref().and_then(|w| w.muzzle);
             (with_ini(&look, pipboy, cfg, interior, runtime.on_elapsed), configured_placement(eye, player.heading, player.pitch, aim, muzzle, cfg))
         }
+    };
+    let (beam, place) = if nvf_assets::vegas_values::P::TorchOn.on() {
+        let gun = BetterFlashlightConfig { attach_to_weapon: nvf_assets::vegas_values::P::TorchGun.on(), offset: [0.0; 3], ..default() };
+        let aim = ctx.body.as_deref().and_then(PlayerBody::weapon_aim);
+        let muzzle = ctx.weapon.as_deref().and_then(|w| w.muzzle);
+        (vegas_beam(pipboy), configured_placement(eye, player.heading, player.pitch, aim, muzzle, &gun))
+    } else {
+        (beam, place)
     };
     let color = crate::lights::display_color(beam.colour);
     let intensity = crate::lights::lumens(beam.brightness, crate::sky::light_unit());

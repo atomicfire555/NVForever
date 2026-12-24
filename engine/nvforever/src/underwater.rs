@@ -25,12 +25,25 @@ use std::collections::HashMap;
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CameraSubmerged(pub bool);
 
+/// The water the main camera is under, for Vegas Shaders' own look (vegas_finish.rs): its
+/// surface's height, its colours (display bytes) and its fog's reach. `None` above water.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
+pub struct WaterOver(pub Option<OverWater>);
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct OverWater {
+    pub surface: f32,
+    pub shallow: [u8; 3],
+    pub deep: [u8; 3],
+    pub fog: (f32, f32),
+}
+
 /// Apply the water override to the same camera transform the renderer extracts.
 pub struct UnderwaterFogPlugin;
 
 impl Plugin for UnderwaterFogPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(PostUpdate, underwater_fog.after(bevy::transform::TransformSystems::Propagate));
+        app.init_resource::<WaterOver>().add_systems(PostUpdate, underwater_fog.after(bevy::transform::TransformSystems::Propagate));
     }
 }
 
@@ -158,11 +171,12 @@ pub fn underwater_fog(
     mut types: Local<WaterTypes>,
     mut placed_types: Local<HashMap<u32, Option<u32>>>,
     mut was_under: Local<bool>,
-    (screen, tweaks, presets, creator): (
+    (screen, tweaks, presets, creator, over): (
         Option<Res<crate::imagespace::ScreenModifiers>>,
         Option<Res<nvf_play::tweaks::TweakSettings>>,
         Option<Res<crate::tone_presets::TonePresets>>,
         Option<Res<nvf_play::creator::CreatorMenu>>,
+        Option<ResMut<WaterOver>>,
     ),
 ) {
     let Ok((gt, mut fog)) = cam.single_mut() else { return };
@@ -178,6 +192,9 @@ pub fn underwater_fog(
         if submerged.0 != under.is_some() {
             submerged.0 = under.is_some();
         }
+    }
+    if let Some(mut over) = over {
+        over.0 = under.zip(water.as_ref()).map(|((surface, _), w)| OverWater { surface, shallow: w.shallow, deep: w.deep, fog: depth_fog_range(w.above_fog, w.under_fog, surface - camera.z, enhanced) });
     }
     let Some(w) = water else {
         if std::mem::take(&mut *was_under) {
@@ -221,6 +238,10 @@ pub fn underwater_fog(
     let (near, far) = depth_fog_range(w.above_fog, w.under_fog, depth, enhanced);
     fog.color = Color::LinearRgba(LinearRgba::rgb(r, g, b));
     fog.falloff = FogFalloff::Linear { start: near, end: far.max(near + 1.0) };
+    // Vegas Shaders' own underwater look tints the distance itself (vegas_finish.rs).
+    if nvf_assets::vegas_values::P::UnderOn.on() {
+        fog.falloff = FogFalloff::Linear { start: 1.0e8, end: 2.0e8 };
+    }
 }
 
 /// [`fog_bytes`]' colour unrounded, in linear light.

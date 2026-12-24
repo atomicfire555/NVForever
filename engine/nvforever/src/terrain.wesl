@@ -65,7 +65,7 @@ import bevy_pbr::{
     render::pbr_types::{StandardMaterial, STANDARD_MATERIAL_FLAGS_TWO_COMPONENT_NORMAL_MAP},
 };
 @if(NVF_SURFACE_WEATHER && !NVF_VEGAS_FRAME && !SURFACE_BAKE) import nvf_assets::terrain_pbr::wet_ground;
-@if(NVF_VEGAS_FRAME && !SURFACE_BAKE) import nvf_assets::terrain_pbr::{vegas_wet, vegas_snow};
+@if(NVF_VEGAS_FRAME && !SURFACE_BAKE) import nvf_assets::terrain_pbr::{vegas_wet, vegas_snow, vegas_tuned};
 @if(SURFACE_BAKE) import nvforever::terrain_surface::surface_bake;
 @if(NVF_PHYSICAL_PBR && !SURFACE_BAKE) import nvf_assets::terrain_macro::terrain_macro_apply;
 @if(VISIBILITY_RANGE_DITHER) import bevy_pbr::render::pbr_functions::visibility_range_dither;
@@ -1356,6 +1356,9 @@ fn fragment(
     var out: FragmentOutput;
     @if(NVF_SURFACE_WEATHER && !NVF_VEGAS_FRAME && !SURFACE_BAKE) if globals.surface_weather != 0u {
         pbr_input = wet_ground(pbr_input, pbr_input.specular_occlusion);
+    }
+    @if(NVF_VEGAS_FRAME && !SURFACE_BAKE) if globals.vegas.snow.w > 0.0 {
+        pbr_input = vegas_tuned(pbr_input, true);
     }
     @if(NVF_VEGAS_FRAME && !SURFACE_BAKE) if globals.vegas.snow.x > 0.0 {
         pbr_input = vegas_snow(pbr_input, vegas_relief);

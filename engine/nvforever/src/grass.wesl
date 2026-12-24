@@ -52,6 +52,7 @@ import bevy_pbr::{
     render::view_transformations::position_world_to_clip,
 };
 import bevy_render::globals::Globals;
+@if(NVF_VEGAS_FRAME) import nvf_assets::vegas_values as vv;
 // The instanced entry has its own vertex input (`GrassVertex`): Bevy's `Vertex` declares a
 // position at location 0, which its bucket meshes do not have.
 @if(PREPASS_PIPELINE && !GRASS_INSTANCED) import bevy_pbr::prepass::io::Vertex;
@@ -159,12 +160,12 @@ const WAVE_ACROSS: f32 = 2300.0;
 // after There Stands The Grass; UNOFFICIAL port): a vertex is pushed away from the player,
 // level, by (1 - distance / reach) squared times the push per unit of its height over the
 // foot, so the root stays put and a blade leans as one. `bend` from vegas_grass.rs.
-const BEND_REACH: f32 = 100.0;
+
 @if(NVF_VEGAS_FRAME)
 fn bent(world: vec3<f32>, height: f32, bend: vec4<f32>) -> vec3<f32> {
     let away = world.xz - bend.xz;
     let inverse = inverseSqrt(dot(away, away) + 1.0);
-    let near = max(1.0 - 1.0 / (inverse * BEND_REACH), 0.0);
+    let near = max(1.0 - 1.0 / (inverse * globals.vegas.values[vv::GRASS_REACH / 4u][vv::GRASS_REACH % 4u]), 0.0);
     let push = away * inverse * (near * near * bend.w * max(height, 0.0));
     return world + vec3<f32>(push.x, 0.0, push.y);
 }
@@ -180,7 +181,10 @@ fn deform(base: vec3<f32>, uv_b: vec2<f32>, wind: vec4<f32>, motion: vec4<f32>, 
     let phase = 6.2831853 * (dot(world, along) / WAVE_ALONG + dot(world, across) / WAVE_ACROSS);
     let t = time * motion.x;
     let swing = 0.5 + 0.35 * sin(t - phase) + 0.15 * sin(2.31 * t - 1.7 * phase);
-    world += along * (wind.w * uv_b.x * swing);
+    var sway = wind.w;
+    // Vegas Shaders' sandstorm bends the grass harder (vegas_screen.rs; `GrassWind`).
+    @if(NVF_VEGAS_FRAME) sway *= mix(1.0, globals.vegas.values[vv::STORM_GRASS / 4u][vv::STORM_GRASS % 4u], globals.vegas.air.x);
+    world += along * (sway * uv_b.x * swing);
     let far = select(0.0, clamp((distance(camera, world) - motion.y) / motion.z, 0.0, 1.0), distance_sink);
     let gone = max(far, saturate(burn * 2.0 - 1.0));
     world.y -= gone * (uv_b.y + SINK);
@@ -371,6 +375,8 @@ fn fragment(
         discard;
     }
     pbr_input.material.base_color.a = 1.0;
+    @if(!PREPASS_PIPELINE && NVF_VEGAS_FRAME) let shine = globals.vegas.values[vv::GRASS_LIGHT / 4u][vv::GRASS_LIGHT % 4u] * mix(1.0, globals.vegas.values[vv::GRASS_NIGHT / 4u][vv::GRASS_NIGHT % 4u], globals.vegas.snow.y);
+    @if(!PREPASS_PIPELINE && NVF_VEGAS_FRAME) pbr_input.material.base_color = vec4(pbr_input.material.base_color.rgb * shine, 1.0);
     // Canopy shading: the dense root darker (occlusion and colour), the tips open.
     @if(!PREPASS_PIPELINE && NVF_CANOPY) var canopy_tip = 0.5;
     @if(!PREPASS_PIPELINE && NVF_CANOPY) {

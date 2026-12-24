@@ -64,7 +64,7 @@ pub mod ini;
 pub use ini::{CloudUpgradeConfig, MoonlightConfig, CLOUD_UPGRADE_INI_PATH, MOONLIGHT_INI_PATH};
 
 /// Dome radius in Bevy units (inside the camera's far plane).
-const DOME_RADIUS: f32 = 350_000.0;
+pub(crate) const DOME_RADIUS: f32 = 350_000.0;
 /// Radius of the game's sky meshes [observed: atmosphere.nif and clouds.nif span about
 /// ±500 units horizontally].
 const NIF_SKY_RADIUS: f32 = 500.0;
@@ -335,7 +335,7 @@ pub(crate) const SKY_SORT_BIAS: f32 = -1.0e6;
 /// same texture on layer 3 (NVWastelandHazy) showed [observed 2026-11-16/17 against the
 /// original in Freeside]. At 0.75 every cloud shape is under 0.8 of the dome's distance.
 /// The sky is centred on the camera, so the size changes nothing else.
-const CLOUD_INSET: f32 = 0.75;
+pub(crate) const CLOUD_INSET: f32 = 0.75;
 
 /// Whether a transparent item's sort key (view distance plus depth bias, as Bevy sorts
 /// them) is one of the sky's blended or additive parts ([`SKY_SORT_BIAS`]: the cloud
@@ -2974,6 +2974,11 @@ impl SkyState {
         self.vegas_sun = on;
     }
 
+    /// Have the sky drawn again: a value of the Vegas Shaders menu changed.
+    pub fn redraw(&mut self) {
+        self.changed = true;
+    }
+
     /// What Vegas Shaders' sun, moon and lamps leave of the light all round (1 without them):
     /// `physical_ibl::preset_scale`.
     pub fn light_balance(&self) -> f32 {
@@ -4535,7 +4540,7 @@ pub fn fade_cadence(
     ready: Option<Res<crate::cloud_archetypes::CloudArchetypeReady>>,
     time: Option<Res<Time>>,
 ) {
-    let row = graphics.is_some_and(|g| g.volumetric_clouds);
+    let row = graphics.is_some_and(|g| g.volume());
     let smooth = row && shown.is_some_and(|v| v.0);
     if sky.smooth_fade != smooth {
         sky.smooth_fade = smooth;

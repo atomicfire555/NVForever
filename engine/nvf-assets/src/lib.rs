@@ -51,6 +51,8 @@ pub use texture::{TextureCache, TextureWarmer, ALPHA_HEIGHT_DEPTH};
 
 pub mod nif_surface_blend;
 pub mod vegas_materials;
+pub mod vegas_values;
+pub mod cloth_wind;
 
 #[cfg(test)]
 mod visual_bones_tests;

@@ -68,6 +68,9 @@ pub struct SurfaceWeather(pub u32);
 pub const RAIN_COVER_SIDE: usize = 48;
 pub const RAIN_COVER_WORDS: usize = RAIN_COVER_SIDE * RAIN_COVER_SIDE / 8;
 
+/// The `vec4<f32>`s that hold the port's adjustable values (nvf_assets `vegas_values::FOURS`).
+pub const VEGAS_FOURS: usize = 128;
+
 /// NVForever: what the ported Vegas Shaders effects read each frame (`vegas_grass.rs`,
 /// `vegas_weather.rs`). All zero: nothing bends and nothing is wet.
 #[derive(Resource, Clone, Copy, Reflect, ShaderType)]
@@ -79,19 +82,26 @@ pub struct VegasFrame {
     /// x: how wet the rain has made things; y: the puddles' water level; z: how hard it rains;
     /// w: how wet objects are for the drops on them.
     pub wet: Vec4,
-    /// x: how deep snow lies on open ground, 0 to 1.
+    /// x: how deep snow lies on open ground, 0 to 1; y: how much of a night it is; z: 1 indoors;
+    /// w: 1 while the menu changes how materials look (terrain_pbr.wesl `vegas_tuned`).
     pub snow: Vec4,
+    /// x: how hard a sandstorm blows, 0 to 1.
+    pub air: Vec4,
+    /// What the port's other effects need by the frame (nvforever vegas_*.rs say which).
+    pub more: [Vec4; 4],
     /// The rain cover: x, y the window's lowest cell (world x and z, in cells), z the height the
     /// cells are relative to, w 1 with a map.
     pub cover_at: Vec4,
     /// The highest surface over each cell, at (cell x mod side) + side * (cell z mod side): a
     /// share of 8192 units, from 4096 under `cover_at.z`. 0: nothing there.
     pub cover: [UVec4; RAIN_COVER_WORDS],
+    /// The effects' adjustable values, four to a vector (nvf_assets `vegas_values`).
+    pub values: [Vec4; VEGAS_FOURS],
 }
 
 impl Default for VegasFrame {
     fn default() -> Self {
-        Self { bend: Vec4::ZERO, bend_before: Vec4::ZERO, wet: Vec4::ZERO, snow: Vec4::ZERO, cover_at: Vec4::ZERO, cover: [UVec4::ZERO; RAIN_COVER_WORDS] }
+        Self { bend: Vec4::ZERO, bend_before: Vec4::ZERO, wet: Vec4::ZERO, snow: Vec4::ZERO, air: Vec4::ZERO, more: [Vec4::ZERO; 4], cover_at: Vec4::ZERO, cover: [UVec4::ZERO; RAIN_COVER_WORDS], values: [Vec4::ZERO; VEGAS_FOURS] }
     }
 }
 

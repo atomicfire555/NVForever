@@ -19,6 +19,7 @@ import bevy_pbr::{
 @if(NVF_SUN_VISIBILITY) import nvforever::sun_visibility::nvf_sun_visibility;
 import nvforever::caustics::nvf_caustics_filtered;
 import nvf_assets::first_person_depth::FIRST_PERSON_DEPTH_SHARE;
+import nvf_assets::vegas_values as vv;
 // The lamps above the surface on the bed seen through it (#4829, `lamps_through_water`).
 @if(!NVF_WATER_PHYSICAL) import bevy_pbr::render::{
     mesh_view_bindings::clustered_lights,
@@ -530,6 +531,50 @@ fn layer_slope(g: vec2<f32>, layer: vec4<f32>, mask: vec4<f32>, t: f32) -> vec2<
     return (2.0 / (3.0 * e)) * (ha * a + hb * b + hc * c) * layer.z * layer.w * water.surface.w;
 }
 
+// Vegas Shaders' water in place of the game's look [UNOFFICIAL port of its Water.hlsl; the menu's
+// switch `P::WaterOn`, docs/design/vegas-shaders.md]: its waves, light lost with depth, murk,
+// Schlick reflections and sun. What is reflected and seen through the water stays the engine's.
+fn vegas_val(i: u32) -> f32 {
+    return globals.vegas.values[i / 4u][i % 4u];
+}
+
+// Three layers of the weather's noise at Vegas Shaders' sizes and drifts (`getWaveTexture`): the
+// surface's slope. Each has the same tilt whatever its size, as the same normal map had there.
+fn vegas_layer(g: vec2<f32>, scale: f32, drift: vec2<f32>, mask: vec4<f32>) -> vec2<f32> {
+    let uv = g * scale + drift;
+    let dx = dpdx(uv);
+    let dy = dpdy(uv);
+    let e = max(1.0 / f32(textureDimensions(noise_texture).x), 0.5 * max(length(dx), length(dy)));
+    let ha = dot(textureSampleGrad(noise_texture, noise_sampler, uv + e * vec2(1.0, 0.0), dx, dy), mask);
+    let hb = dot(textureSampleGrad(noise_texture, noise_sampler, uv + e * vec2(-0.5, 0.8660254), dx, dy), mask);
+    let hc = dot(textureSampleGrad(noise_texture, noise_sampler, uv + e * vec2(-0.5, -0.8660254), dx, dy), mask);
+    return (2.0 / (3.0 * e)) * vec2(ha - 0.5 * (hb + hc), 0.8660254 * (hb - hc));
+}
+
+fn vegas_waves(g: vec2<f32>, t: f32) -> vec2<f32> {
+    let width = vegas_val(vv::WATER_WIDE) * max(water.layers[0].z, 1.0e-5);
+    // The game's clock runs 30 times ours.
+    let pace = t * 0.06 * vegas_val(vv::WATER_SPEED);
+    let fine = vegas_layer(g, 0.5 * width, vec2(0.2425, 0.9701) * pace, vec4(1.0, 0.0, 0.0, 0.0));
+    let mid = vegas_layer(g, 2.0 * width, vec2(-0.8321, -0.5547) * pace, vec4(0.0, 1.0, 0.0, 0.0));
+    let micro = vegas_layer(g, 4.0 * width, vec2(0.7071, 0.7071) * pace, vec4(0.0, 0.0, 1.0, 0.0));
+    // The height's slope as the normal map has it, and `combined.z` over the choppiness.
+    return -(0.5 * fine + mid + 0.3 * micro) * (0.03 / 1.8 * vegas_val(vv::WATER_CHOP));
+}
+
+// The sun on it (`getSpecular`): a very smooth surface of reflectance 0.08, ten times over; as
+// wide as the waves in a pixel are.
+fn vegas_sparkle(n: vec3<f32>, l: vec3<f32>, v: vec3<f32>, variance: f32) -> f32 {
+    let h = normalize(l + v);
+    let cos_l = saturate(dot(n, l));
+    let cos_v = max(saturate(dot(n, v)), 0.02);
+    let cos_h = saturate(dot(n, h));
+    let a2 = clamp(1.6e-5 + 0.5 * variance, 1.6e-5, 1.0);
+    let d = cos_h * cos_h * (a2 - 1.0) + 1.0;
+    let fresnel = 0.08 + 0.92 * pow(1.0 - saturate(dot(h, v)), 5.0);
+    return min(a2 / (3.14159265 * d * d) * fresnel / (4.0 * max(cos_l, 0.05) * cos_v) * cos_l * 10.0, 400.0);
+}
+
 fn sky_colour(y: f32) -> vec3<f32> {
     // The same gradient as the sky dome above the horizon (sky.rs).
     return mix(water.sky_horizon.rgb, water.sky_upper.rgb, sqrt(clamp(y / 0.5, 0.0, 1.0)));
@@ -673,10 +718,14 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     var s = layer_slope(g, water.layers[0], vec4(1.0, 0.0, 0.0, 0.0), t);
     s += layer_slope(g, water.layers[1], vec4(0.0, 1.0, 0.0, 0.0), t);
     s += layer_slope(g, water.layers[2], vec4(0.0, 0.0, 1.0, 0.0), t);
+    let vegas = above && vegas_val(vv::WATER_ON) > 0.5;
+    if vegas_val(vv::WATER_ON) > 0.5 {
+        s = select(s, vegas_waves(g, t), above);
+    }
     let shore_depth = pos.y - behind0.y;
     var shore_foam = 0.0;
     // A thin placed pool can be shallow everywhere. Cell water supplies the shoreline.
-    if water.under_fog.w > 0.5 && water.above_fog.w < 0.5 {
+    if water.under_fog.w > 0.5 && water.above_fog.w < 0.5 && !vegas {
         let bed_fade = shoreline_bed_fade(behind0.xyz);
         if above && behind0.w > 0.5 && shore_depth > 0.0 && shore_depth < 40.0 && dist < 2200.0 {
             let near = 1.0 - smoothstep(1200.0, 2200.0, dist);
@@ -727,7 +776,8 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let tilt = (view.view_from_world * vec4(N - up, 0.0)).xy;
     let depth_scale = clamp(min(fog_distance, dist) / REFRACTION_DEPTH, 0.0, 1.0);
     let half_pixel = 0.5 / size;
-    var uv = clamp(uv0 + vec2(tilt.x, -tilt.y) * REFRACTION_STRENGTH * depth_scale, half_pixel, 1.0 - half_pixel);
+    let bend = select(REFRACTION_STRENGTH, 5.0 * REFRACTION_STRENGTH * vegas_val(vv::WATER_BEND), vegas);
+    var uv = clamp(uv0 + vec2(tilt.x, -tilt.y) * bend * depth_scale, half_pixel, 1.0 - half_pixel);
     if above {
         var behind = scene_point(view.main_pass_viewport.xy + uv * size);
         // The offset pixel has its own view ray. Test against the water plane
@@ -796,6 +846,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // Goodsprings Source trough and Boulder Beach, world.md §6]: by the depth alone a
     // 14-unit pool under a 36-unit fog showed its floor where the original is opaque.
     let depth01 = clamp((fog_depth - fog.x) / max(fog.y - fog.x, 1.0), 0.0, 1.0);
+    let untinted = refracted;
     let ray01 = clamp((fog_distance - fog.x) / max(fog.y - fog.x, 1.0), 0.0, 1.0);
     // As the bed descends, scatter more light along the submerged part of the
     // ray. Preserve the shallow end, the authored far distance and PWAT opacity cap.
@@ -813,8 +864,20 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let through = exp(-max(fog_distance, 0.0) / SHALLOW_TINT_LENGTH);
         refracted *= mix(hue * SHALLOW_TINT_FLOOR, vec3(1.0), through);
     }
-    let body_alpha = select(opacity, opacity * clamp(water.above_fog.z, 0.0, 1.0), above && water.above_fog.w > 0.5);
-    let body_colour = mix(water.shallow.rgb, water.deep.rgb, depth01);
+    var body_alpha = select(opacity, opacity * clamp(water.above_fog.z, 0.0, 1.0), above && water.above_fog.w > 0.5);
+    var body_colour = mix(water.shallow.rgb, water.deep.rgb, depth01);
+    if vegas {
+        // `getLightTravel`: tinted and lost with the way through the water, never all let through;
+        // `getTurbidityFog`: the shallow colour's murk over it.
+        let clarity = pow(saturate(1.0 - vegas_val(vv::WATER_DARK)), 3.0);
+        let kept = mix(1.0, 0.7, smoothstep(0.0, 0.04, ray01));
+        refracted = untinted * mix(vec3(kept), mix(body_colour * clarity, vec3(1.0), clarity), ray01);
+        body_alpha = saturate(ray01 * vegas_val(vv::WATER_MURK) * 0.6);
+        if water.above_fog.w > 0.5 {
+            body_alpha *= clamp(water.above_fog.z, 0.0, 1.0);
+        }
+        body_colour = water.shallow.rgb;
+    }
 
     // The water body is lit like a diffuse surface facing up (from either side).
     var pbr = pbr_types::pbr_input_new();
@@ -838,6 +901,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // this plane, else the sky gradient) or the reflection colour, weighted by a Schlick
     // fresnel term blended with a constant by the fresnel amount.
     var fr = 0.0;
+    var sparkle = vec3(0.0);
     var reflected = vec3(0.0);
     // The reflected world or sky alone, without the sun's highlight (reflective types).
     var sky = vec3(0.0);
@@ -926,7 +990,11 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
                 let view_z = dot(vec4<f32>(view.view_from_world[0].z, view.view_from_world[1].z, view.view_from_world[2].z, view.view_from_world[3].z), vec4<f32>(pos, 1.0));
                 sun_visibility = nvf_sun_visibility(pos, sun.direction_to_light, 1.0, view_z);
             }
-            reflected += spec * sun_light * sun_visibility;
+            if vegas {
+                sparkle = sun_light * (sun_visibility * vegas_sparkle(N, sun.direction_to_light, V, variance) * min(vegas_val(vv::WATER_MIRROR), 1.0));
+            } else {
+                reflected += spec * sun_light * sun_visibility;
+            }
         }
     } else {
         // From below, the sky shows only within Snell's window (refractive index 1.33:
@@ -937,12 +1005,26 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     }
 
     // Shore fade (water.rs): from above, the surface fades in over the depth falloff.
+    if vegas {
+        // `getFresnel`: Schlick's falloff, and a little where the reflection outshines the water.
+        let weights = vec3(0.2126, 0.7152, 0.0722);
+        let brighter = saturate(dot(reflected, weights) - dot(refracted, weights));
+        fr = saturate((pow(1.0 - saturate(dot(N, V)), 5.0) * 0.8 + 0.2 * brighter) * vegas_val(vv::WATER_MIRROR));
+    }
     var edge = 1.0;
     if above && water.edge.z > 0.5 {
         edge = clamp((fog_distance - water.edge.x) / max(water.edge.y - water.edge.x, 1e-3), 0.0, 1.0);
     }
     let alpha = (fr + (1.0 - fr) * body_alpha) * edge;
-    let premultiplied = (fr * reflected + (1.0 - fr) * body_alpha * lit) * edge;
+    if vegas && fog_distance < 1.0e6 {
+        // `getShoreFade`: thinner over the shallows, its line moving.
+        let rate = vegas_val(vv::WATER_WASH) * 3.0;
+        let p = g * (max(water.layers[0].z, 1.0e-5) / 0.07);
+        let wash = 0.5 * sin(dot(p, vec2(0.83, 0.56)) + t * rate) + 0.5 * sin(dot(p, vec2(-0.42, 0.91)) - t * rate * 0.73);
+        let span = clamp(vegas_val(vv::WATER_SHORE) * 0.015, 0.005, 0.12) * (0.85 + 0.15 * wash);
+        edge *= smoothstep(0.0, span, depth01);
+    }
+    let premultiplied = (fr * reflected + (1.0 - fr) * body_alpha * lit + sparkle) * edge;
     var colour = vec4(premultiplied / max(alpha, 1e-4), alpha);
     // Distance fog and (non-HDR) tonemapping as for the standard material, then over the
     // refracted scene (already fogged and tonemapped: a copy of the opaque pass).

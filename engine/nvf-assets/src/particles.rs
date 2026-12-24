@@ -617,6 +617,8 @@ pub struct ParticleSystemDef {
     /// The most particles alive at once (the data block's vertex count).
     pub max: usize,
     pub material: Handle<NifMaterial>,
+    /// Drawn by adding (or multiplying): it glows by itself, whatever light it is in.
+    pub glows: bool,
     /// [design, #2685] Stored material values for external KF animation slots.
     pub look: crate::material_anim::Look,
     pub emitter: Emitter,
@@ -1385,6 +1387,7 @@ impl ModelCtx<'_> {
                 name: ps.text("name").unwrap_or_default().to_string(),
                 max: (data.and_then(|d| d.int("bs_max_vertices")).unwrap_or(0).max(0) as usize).min(MAX_PARTICLES),
                 material: Handle::default(),
+                glows: !matches!(material.base.alpha_mode, AlphaMode::Blend),
                 look: {
                     let (emissive, mult) = props.emissive_parts();
                     crate::material_anim::Look::stored(emissive, mult, props.alpha_part())
@@ -1892,6 +1895,7 @@ mod tests {
             name: String::new(),
             max: 8,
             material: Handle::default(),
+            glows: false,
             look: crate::material_anim::Look::stored([0.0; 3], 1.0, 1.0),
             emitter: Emitter::blank(),
             rate: 10.0,

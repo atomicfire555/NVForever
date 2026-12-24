@@ -52,15 +52,26 @@ fn device(on: &[&str]) -> App {
 }
 
 fn app(on: &[&str], hdr: bool, msaa: Msaa, indoors: bool) -> App {
+    yard(crate::sky::authored_session_sky(), on, hdr, msaa, indoors)
+}
+
+fn yard(mut sky: crate::sky::SkyState, on: &[&str], hdr: bool, msaa: Msaa, indoors: bool) -> App {
     let mut app = device(on);
-    let mut sky = crate::sky::authored_session_sky();
     if indoors {
         sky.interior = Some(default());
     }
     app.insert_resource(sky);
     // Wet, with puddles and a little snow, everywhere open.
     app.insert_resource(VegasFrame { wet: Vec4::new(1.0, 0.8, 0.7, 1.0), snow: Vec4::new(0.6, 0.0, 0.0, 0.0), ..default() });
-    app.add_plugins((NifMaterialPlugin, crate::vegas_smoke::VegasSmokePlugin, crate::vegas_screen::VegasScreenPlugin, crate::vegas_look::VegasLookPlugin));
+    app.add_plugins((NifMaterialPlugin, crate::vegas_settings::VegasSettingsPlugin, crate::vegas_smoke::VegasSmokePlugin, crate::vegas_screen::VegasScreenPlugin, crate::vegas_look::VegasLookPlugin));
+    app.add_plugins((
+        crate::vegas_finish::VegasFinishPlugin,
+        crate::vegas_tone::VegasTonePlugin,
+        crate::vegas_light::VegasLightPlugin,
+        crate::vegas_clouds::VegasCloudsPlugin,
+        crate::vegas_drops::VegasDropsPlugin,
+        crate::vegas_lut::VegasLutPlugin,
+    ));
 
     let mut image = Image::new_target_texture(320, 180, TextureFormat::Rgba8UnormSrgb, None);
     image.texture_descriptor.usage |= TextureUsages::COPY_SRC;
@@ -79,7 +90,7 @@ fn app(on: &[&str], hdr: bool, msaa: Msaa, indoors: bool) -> App {
     for (x, z, size) in [(90.0, -420.0, 1.0), (-2500.0, -9000.0, 8.0), (6000.0, -30_000.0, 25.0), (-25_000.0, -90_000.0, 80.0)] {
         world.spawn((Mesh3d(block.clone()), MeshMaterial3d(wall.clone()), Transform::from_xyz(x, 80.0 * size, z).with_scale(Vec3::splat(size))));
     }
-    world.spawn((DirectionalLight { illuminance: 8000.0, shadow_maps_enabled: true, ..default() }, Transform::from_xyz(300.0, 500.0, 200.0).looking_at(Vec3::ZERO, Vec3::Y)));
+    world.spawn((crate::sky::Sun, DirectionalLight { illuminance: 8000.0, shadow_maps_enabled: true, ..default() }, Transform::from_xyz(300.0, 500.0, 200.0).looking_at(Vec3::ZERO, Vec3::Y)));
     world.spawn((PointLight { intensity: 5.0e6, range: 400.0, ..default() }, Transform::from_xyz(-60.0, 90.0, -260.0)));
     let camera = world
         .spawn((
@@ -163,6 +174,7 @@ fn take(name: &str, app: &mut App) -> Vec<u8> {
 #[test]
 #[ignore = "needs a Vulkan device"]
 fn vegas_gpu_every_pass_draws_without_a_render_error() {
+    let _alone = alone();
     nvf_assets::authored::set_physical_pbr(true);
     assert_eq!(nvf_assets::vegas_materials::set_enabled(true, None).0.split(' ').next(), Some("on"));
     const SCREEN: [&str; 6] = ["vegas-sandstorm", "vegas-snow", "vegas-motion-blur", "vegas-fog", "vegas-dust-motes", "vegas-gun-smoke"];
@@ -183,6 +195,85 @@ fn vegas_gpu_every_pass_draws_without_a_render_error() {
         draw(name, &all, hdr, msaa, false);
     }
     assert!(nothing.is_empty(), "drew nothing: {nothing:?}");
+}
+
+/// The tests here, one at a time: the menu's values are the whole process's.
+fn alone() -> std::sync::MutexGuard<'static, ()> {
+    static ONE: Mutex<()> = Mutex::new(());
+    ONE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The effects the menu alone turns on, each by itself and all together.
+#[test]
+#[ignore = "needs a Vulkan device"]
+fn vegas_gpu_every_page_of_the_menu_draws() {
+    use nvf_assets::vegas_values::{ALL, P};
+    let _alone = alone();
+    nvf_assets::authored::set_physical_pbr(true);
+    let start = || ALL.iter().for_each(|p| (0..p.get().start.len()).for_each(|k| p.set(k, p.get().start[k])));
+    let extra = |app: &mut App, under: bool| {
+        if under {
+            app.insert_resource(crate::underwater::CameraSubmerged(true));
+            app.insert_resource(crate::underwater::WaterOver(Some(crate::underwater::OverWater { surface: 400.0, shallow: [70, 90, 80], deep: [20, 40, 45], fog: (0.0, 3000.0) })));
+        }
+        let to = Transform::from_xyz(14.0, 90.0, 0.0).looking_at(Vec3::new(40.0, 60.0, -400.0), Vec3::Y);
+        app.world_mut().spawn((crate::flashlight::PlayerFlashlight, SpotLight { color: Color::srgb(1.0, 0.8, 0.4), intensity: 4.0e7, range: 1000.0, outer_angle: 0.5, inner_angle: 0.25, ..default() }, to));
+    };
+    let shot = |name: &str, on: &[(P, f32)], hdr: bool, msaa: Msaa| {
+        start();
+        on.iter().for_each(|(p, v)| (0..p.get().start.len()).for_each(|k| p.set(k, *v)));
+        // A clear afternoon.
+        let mut app = yard(crate::vegas_sun::clear_mojave(14.5, 0.0), &[], hdr, msaa, false);
+        extra(&mut app, on.iter().any(|(p, _)| *p == P::UnderOn));
+        // (Nothing shimmers over wet ground.)
+        if on[..].first().is_some_and(|(p, _)| *p == P::HeatOn) {
+            app.insert_resource(VegasFrame::default());
+        }
+        for _ in 0..12 {
+            app.update();
+        }
+        let data = take(name, &mut app);
+        start();
+        data
+    };
+    let plain = shot("page-plain", &[], true, Msaa::Off);
+    let on = 1.0;
+    let pages: [(&str, &[(P, f32)], usize); 20] = [
+        ("page-ambient-light", &[(P::AmbientOn, on)], 200),
+        ("page-occlusion", &[(P::OccludeOn, on), (P::OccludeRange, 120.0)], 200),
+        ("page-bounce", &[(P::BounceOn, on), (P::BounceMuch, 4.0)], 200),
+        ("page-shafts", &[(P::ShaftsOn, on), (P::ShaftsThick, 0.1), (P::ShaftsNightThick, 0.1)], 2000),
+        ("page-reflections", &[(P::MirrorOn, on), (P::MirrorRain, 2.0)], 2000),
+        ("page-clouds", &[(P::CloudOn, on), (P::CloudFair, 0.7)], 2000),
+        ("page-drops", &[(P::FallOn, on)], 100),
+        ("page-snowflakes", &[(P::FallOn, on), (P::SnowForce, on)], 100),
+        ("page-heat", &[(P::HeatOn, on), (P::HeatMuch, 8.0)], 2000),
+        ("page-under", &[(P::UnderOn, on)], 20_000),
+        ("page-torch", &[(P::TorchOn, on), (P::TorchBeam, 3.0)], 500),
+        ("page-exposure", &[(P::MeterOn, on), (P::MeterMiddle, 1.0)], 20_000),
+        ("page-tables", &[(P::LutOn, on)], 0),
+        ("page-near-fog", &[(P::NearFogOn, on)], 2000),
+        ("page-focus", &[(P::FocusOn, on)], 500),
+        ("page-sharp", &[(P::SharpOn, on)], 20),
+        ("page-film", &[(P::FilmOn, on)], 2000),
+        ("page-coloring", &[(P::ToneOn, on)], 2000),
+        ("page-tone-mapping", &[(P::MapOn, on)], 2000),
+        ("page-bloom", &[(P::BloomOn, on), (P::BloomBlend, 0.3)], 2000),
+    ];
+    let mut nothing = Vec::new();
+    for (name, on, least) in pages {
+        let one = shot(name, on, true, Msaa::Off);
+        let changed = one.iter().zip(&plain).filter(|(a, b)| a.abs_diff(**b) > 1).count();
+        println!("{name}: {changed}");
+        if changed < least {
+            nothing.push((name, changed));
+        }
+    }
+    let every: Vec<(P, f32)> = nvf_assets::vegas_values::PAGES.iter().filter_map(|p| match p.turns { nvf_assets::vegas_values::Turns::Value(p) => Some((p, on)), _ => None }).collect();
+    for (name, hdr, msaa) in [("every-hdr", true, Msaa::Off), ("every-sdr", false, Msaa::Off), ("every-hdr-msaa", true, Msaa::Sample4), ("every-sdr-msaa", false, Msaa::Sample4)] {
+        shot(name, &every, hdr, msaa);
+    }
+    assert!(nothing.is_empty(), "drew next to nothing: {nothing:?}");
 }
 
 /// A yard at `hour` under a cloudless sky with the engine's own sun, sky light and Physical
@@ -253,6 +344,7 @@ fn mean(data: &[u8], x: std::ops::Range<usize>, y: std::ops::Range<usize>) -> f3
 #[test]
 #[ignore = "needs a Vulkan device"]
 fn vegas_gpu_the_sun_moon_and_lamps_light_a_yard_and_a_room() {
+    let _alone = alone();
     nvf_assets::authored::set_physical_pbr(true);
     let _ = nvf_assets::vegas_materials::set_enabled(true, None);
     const SUN: &[&str] = &["vegas-sun"];

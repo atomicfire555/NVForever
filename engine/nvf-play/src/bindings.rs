@@ -200,6 +200,9 @@ pub enum Control {
     /// Open and close the visual preset editor (`nvforever::preset_editor`), unbound until
     /// the player binds it [design].
     VisualPresetEditor,
+    /// Open and close the Vegas Shaders menu (`nvforever::vegas_menu`), on O as in Vegas
+    /// Shaders; O is free in the original's key layout [fork only].
+    VegasShadersMenu,
     /// Open and close the console (the original's ` key; Stewie's Tweaks iConsoleKey), a
     /// binding like any other [design: owner 2026-11-16: "make the console hotkey and
     /// screenshot hotkey a normal rebindable key"].
@@ -229,7 +232,7 @@ pub enum Control {
 /// opens it meanwhile) [design, #3634: the maintainer's decision]; Vanity Camera on Z, Grab's
 /// key, with no controller button (module notes) [design, #6536: the owner's choice of key];
 /// co-op Chat on Y, free in the original's key layout, rebindable [design, #8124].
-pub const GAME_CONTROLS: [(Control, &str, u32); 74] = [
+pub const GAME_CONTROLS: [(Control, &str, u32); 75] = [
 
     (Control::Forward, "Forward", 0x0011FF13),
     (Control::Back, "Back", 0x001FFF14),
@@ -304,6 +307,7 @@ pub const GAME_CONTROLS: [(Control, &str, u32); 74] = [
     (Control::Chat, "Chat", 0x0015FFFF),
     (Control::ToggleVisualPreset, "Toggle Visual Preset", 0xFFFFFFFF),
     (Control::VisualPresetEditor, "Visual Preset Editor", 0xFFFFFFFF),
+    (Control::VegasShadersMenu, "Vegas Shaders Menu", 0x0018FFFF),
     // Bound by default, as before they were bindings (the keys as the INI codes them).
     (Control::Console, "Console", 0x0029FFFF),
     (Control::Screenshot, "Screenshot", 0x0058FFFF),
@@ -381,7 +385,8 @@ pub const SCREEN_CONTROLS: [Control; 17] = [
 
 /// Where the Tweaks tab's keys start in [`GAME_CONTROLS`]: none is bound unless the
 /// player binds it (`crate::tweaks`), but Push to Talk ([`Control::VoicePushToTalk`],
-/// bound to B by default, left unbound when an INI without its line already uses B) and,
+/// bound to B by default, left unbound when an INI without its line already uses B), the
+/// Vegas Shaders menu's (O, as in Vegas Shaders) and,
 /// at the end, the console's and the screenshot's ([`BOUND_EXTRA_CONTROLS`]), bound by
 /// default.
 pub const TWEAK_CONTROLS: usize = 35;
@@ -1022,6 +1027,7 @@ pub fn label(c: Control) -> &'static str {
         Chat => "Chat",
         ToggleVisualPreset => "Toggle Visual Preset",
         VisualPresetEditor => "Visual Preset Editor",
+        VegasShadersMenu => "Vegas Shaders Menu",
         Console => "Console",
         Screenshot => "Screenshot",
         Accept => "Accept",
@@ -3033,7 +3039,7 @@ mod tests {
         let extra = GAME_CONTROLS.len() - MODE_CONTROLS - BOUND_EXTRA_CONTROLS;
         // Push to Talk, the voice chat's, starts on B and the co-op Chat on Y (keys no other
         // default binding uses).
-        for (c, _, _) in GAME_CONTROLS[TWEAK_CONTROLS..extra].iter().filter(|(c, _, _)| !matches!(c, Control::VoicePushToTalk | Control::Chat)) {
+        for (c, _, _) in GAME_CONTROLS[TWEAK_CONTROLS..extra].iter().filter(|(c, _, _)| !matches!(c, Control::VoicePushToTalk | Control::Chat | Control::VegasShadersMenu)) {
             assert_eq!(b.get(*c), Binding { key: None, mouse: None }, "{c:?}");
         }
         assert_eq!(b.get(Control::VoicePushToTalk), Binding { key: Some(KeyCode::KeyB), mouse: None });

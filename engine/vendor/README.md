@@ -1036,9 +1036,15 @@ docs/design/graphics-enhanced.md §3.17 "Rewrite of 2026-11-24"):
   active, in place of `soft_shadows_enabled` and `radius` (upstream takes the size from the
   radius, which its lighting also reads). A light not in the map is upstream's.
 - **Lamp shapes**, marked `NVForever lamp shapes`, in `src/render/light.rs`:
-  `NvfLampShapes` sets bits 8 to 10 of a point or spot light's flags, which upstream leaves 0;
-  nvforever `vegas_lamps.rs` writes them and its lighting patch reads them. Without the
-  resource nothing changes.
+  `NvfLampShapes` sets bits 8 to 15 of a point or spot light's flags, which upstream leaves 0;
+  nvforever `vegas_lamps.rs` writes them and its lighting patch reads them. Its second field goes
+  into the same bits of every directional light: the share of its light that comes through its
+  shadows (`src/render/shadows.wesl`; 0, none, upstream's). Without the resource nothing
+  changes.
+- **Cloth in the wind**, marked `NVForever cloth in the wind`, in `src/render/mesh_functions.wesl`
+  (`nvf_cloth`), `src/render/mesh.wesl` and `src/prepass/prepass.wesl`: under the def
+  `NVF_CLOTH_WIND`, which only nvf_assets `cloth_wind.rs` shapes set, a corner moves by its `UV_1`
+  and the wind in `VegasFrame::more`, the same way in the picture, the depth and the shadow maps.
 - **ALCS unready casters**, marked `NVForever ALCS unready casters`, in
   `src/render/light.rs`: `queue_shadows` counts, for each point or spot light view drawn
   this frame while the hold is active, the casters it could not queue or that will be

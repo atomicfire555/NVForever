@@ -922,6 +922,7 @@ fn attached_overlay_particle_consumer_reads_mutates_and_isolates_from_placed_sys
         name: "OverlayEmitter".into(),
         max: 32,
         material: Handle::default(),
+        glows: false,
         look: nvf_assets::material_anim::Look::stored([0.0; 3], 1.0, 1.0),
         emitter: Emitter {
             frame: bevy::math::Affine3A::IDENTITY,

@@ -2,25 +2,14 @@
 //! `TickWeather`, Puddles.cpp `UpdateConstants` and HudRaindrops.cpp): how wet things are, how
 //! full the puddles, how hard it rains, and a map of what is under a roof. The shader's side is
 //! nvf_assets terrain_pbr.wesl `vegas_wet` and `vegas_drops`, with the `vegas-materials` row;
-//! docs/design/vegas-shaders.md. Vegas Shaders' own defaults throughout.
+//! docs/design/vegas-shaders.md. The numbers are the menu's (`P`).
 use bevy::math::UVec4;
 use bevy::prelude::*;
 use bevy::render::globals::{VegasFrame, RAIN_COVER_SIDE as SIDE};
+use nvf_assets::vegas_values::P;
 use nvf_play::phys::PhysState;
 use nvf_play::player::Player;
 
-/// WeatherTransitionSpeed 3 (a share per 20 seconds).
-const RATE: f32 = 3.0 / 60.0;
-/// Game hours of rain that fill the puddles, and of sun that dry them.
-const FILL_HOURS: f32 = 0.5;
-const DRY_HOURS: f32 = 3.0;
-/// How fast they dry at night, as a share of the day's.
-const NIGHT_DRYING: f32 = 0.35;
-/// Game hours of snowfall that cover the ground, and that clear it.
-const SNOW_HOURS: f32 = 0.3;
-const THAW_HOURS: f32 = 12.0;
-/// Seconds of rain that wet an object through, and that dry it.
-const DROP_TIME: f32 = 20.0;
 /// A cell of the rain cover (game units), as terrain_pbr.wesl `vegas_open_sky`.
 const CELL: f32 = 48.0;
 /// How far over and under the player a cell's ray looks.
@@ -51,10 +40,12 @@ impl Wet {
     /// One frame outdoors: `rain` 0 to 1, `dt` seconds, `hours` of game time gone by, `sun` 0 (night)
     /// to 1 (a clear day).
     fn step(&mut self, rain: f32, dt: f32, hours: f32, sun: f32) {
-        self.wetness = approach(self.wetness, rain, RATE * dt);
-        self.raining = approach(self.raining, rain, RATE * 4.0 * dt);
-        self.objects = (self.objects + if rain > 0.0 { rain * dt / DROP_TIME } else { -dt / DROP_TIME }).clamp(0.0, 1.0);
-        self.level = (self.level + if rain > 0.0 { rain * hours / FILL_HOURS } else { -hours / DRY_HOURS * (NIGHT_DRYING + (1.0 - NIGHT_DRYING) * sun) }).clamp(0.0, 1.0);
+        // WeatherTransitionSpeed is a share per 20 seconds of three.
+        let (rate, wets, night) = (P::WetSpeed.v() / 60.0, P::DropsTime.v(), P::PuddleNight.v());
+        self.wetness = approach(self.wetness, rain, rate * dt);
+        self.raining = approach(self.raining, rain, rate * 4.0 * dt);
+        self.objects = (self.objects + if rain > 0.0 { rain * dt / wets } else { -dt / wets }).clamp(0.0, 1.0);
+        self.level = (self.level + if rain > 0.0 { rain * hours / P::PuddleFill.v() } else { -hours / P::PuddleDry.v() * (night + (1.0 - night) * sun) }).clamp(0.0, 1.0);
     }
 
     fn dry(&self) -> bool {
@@ -64,7 +55,7 @@ impl Wet {
 
 /// How deep the snow lies after `hours` more, `falling` or not.
 fn lying(snow: f32, falling: bool, hours: f32) -> f32 {
-    (snow + if falling { hours / SNOW_HOURS } else { -hours / THAW_HOURS }).clamp(0.0, 1.0)
+    (snow + if falling { hours / P::SnowGrow.v() } else { -hours / P::SnowThaw.v() }).clamp(0.0, 1.0)
 }
 
 /// Game hours from `last` to `now` on the clock; none for a jump back or a load.
@@ -177,21 +168,22 @@ fn follow(
         st.wet.step(0.0, time.delta_secs(), 0.0, 0.0);
         st.wet.level = level;
         out.wet = Vec4::ZERO;
-        out.snow = Vec4::ZERO;
+        out.snow.x = 0.0;
         return;
     }
     let (height, fade) = crate::sky::sun_height_and_fade(sky);
     let sun = if height > 0.0 { fade } else { 0.0 } * if sky.weather.rainy || sky.weather.classification & 6 != 0 { 0.4 } else { 1.0 };
-    st.wet.step(f32::from(sky.rain_on_water()), time.delta_secs(), hours, sun);
+    let rain = P::RainForce.on() || sky.rain_on_water();
+    st.wet.step(f32::from(rain), time.delta_secs(), hours, sun);
     // A code mod's wetness (`SurfaceWeather`: two 16-bit shares) wets things as the rain does.
     let (asked, asked_rain) = ((code_mods.0 & 0xffff) as f32 / 65535.0, (code_mods.0 >> 16) as f32 / 65535.0);
     // The falling snow keeps out from under roofs too, with or without the wetness.
-    let snowing = graphics.vegas_snow && (sky.weather.classification | sky.look.prev.as_ref().map_or(0, |p| p.classification)) & 8 != 0;
-    let wet = nvf_assets::vegas_materials::enabled() && (!st.wet.dry() || asked > 0.0);
+    let snowing = (graphics.vegas_snow || P::FallOn.on()) && (P::SnowForce.on() || (sky.weather.classification | sky.look.prev.as_ref().map_or(0, |p| p.classification)) & 8 != 0);
+    let wet = (nvf_assets::vegas_materials::enabled() || P::MirrorOn.on() || P::FallOn.on()) && (!st.wet.dry() || asked > 0.0);
     let w = st.wet;
     out.wet = if wet { Vec4::new(w.wetness.max(asked), w.level.max(((asked - 0.25) / 0.75).max(0.0)), w.raining.max(asked_rain), w.objects.max(asked)) } else { Vec4::ZERO };
     st.snow = if graphics.vegas_snow { lying(st.snow, snowing, hours) } else { 0.0 };
-    out.snow = Vec4::new(st.snow, 0.0, 0.0, 0.0);
+    out.snow.x = st.snow;
     if !(wet || snowing || st.snow > 0.0) {
         return;
     }

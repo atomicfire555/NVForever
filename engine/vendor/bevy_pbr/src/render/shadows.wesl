@@ -375,7 +375,8 @@ fn fetch_directional_shadow(
             shadow = mix(shadow, next_shadow, (-view_z - next_near_bound) / (this_far_bound - next_near_bound));
         }
     }
-    return shadow;
+    // NVForever lamp shapes: a share of the light comes through its shadows (0 unless asked).
+    return mix(f32(((*light).flags >> 8u) & 0xffu) / 255.0, 1.0, shadow);
 }
 
 fn cascade_debug_visualization(

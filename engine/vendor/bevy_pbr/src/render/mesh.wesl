@@ -6,6 +6,8 @@ import package::render::{
     forward_io::{Vertex, UncompressedVertex, VertexOutput, decompress_vertex},
     view_transformations::position_world_to_clip,
 };
+// NVForever cloth in the wind.
+@if(NVF_CLOTH_WIND) import package::render::mesh_view_bindings::globals;
 
 @if(MORPH_TARGETS)
 /// The instance_index parameter must match vertex_in.instance_index. This is a work around for a wgpu dx12 bug.
@@ -65,6 +67,9 @@ fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
 
 @if(VERTEX_POSITIONS)
     out.world_position = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(vertex.position, 1.0));
+// NVForever cloth in the wind.
+@if(VERTEX_POSITIONS && NVF_CLOTH_WIND && VERTEX_UVS_B)
+    out.world_position += vec4(mesh_functions::nvf_cloth(out.world_position.xyz, vertex.uv_b.x, globals.vegas.more[0], globals.vegas.more[1], globals.vegas.more[2]), 0.0);
 @if(VERTEX_POSITIONS)
     out.position = position_world_to_clip(out.world_position.xyz);
 

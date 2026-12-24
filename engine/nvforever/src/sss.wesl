@@ -21,6 +21,7 @@ import bevy_pbr::render::{
 @if(ENVIRONMENT_MAP) import bevy_pbr::render::clustered_forward::ClusterableObjectIndexRanges;
 @if(NVF_SKIN_ALBEDO && DEPTH_PREPASS) import bevy_pbr::prepass::utils::prepass_depth;
 import bevy_render::maths::PI;
+@if(NVF_VEGAS_FRAME) import nvf_assets::vegas_values as vv;
 
 // NVF_SKIN_SPLIT: the diffuse light of the last nvf_skin_eval, the share the screen-space
 // scattering blurs (sss/screen.rs). The lighting hook (sss/hook.rs) adds it up per light.
@@ -441,6 +442,69 @@ fn nvf_skin_transmittance_profile(d_mm: f32) -> vec3<f32> {
          + vec3(0.078, 0.000, 0.000) * exp(-s2 / (2.0 * 7.4100));
 }
 
+// Vegas Shaders' skin in place of the above [UNOFFICIAL port of its Skin.hlsl `SkinLight`,
+// `SkinDiffusion`, `SkinSpecular`; the menu's switch `P::SkinOn`, docs/design/vegas-shaders.md]:
+// light wraps past the shadow line by the surface's curvature, red furthest, glows through thin
+// parts, and shines back in two lobes, a tight oily one and a broad one.
+@if(NVF_VEGAS_FRAME) fn vegas_val(i: u32) -> f32 {
+    return view_bindings::globals.vegas.values[i / 4u][i % 4u];
+}
+
+@if(NVF_VEGAS_FRAME) fn vegas_skin_irradiance(ndotl: vec3<f32>, lambda: vec3<f32>) -> vec3<f32> {
+    // A spherical Gaussian over the half sphere (Stephen Hill's fit).
+    let eml = exp(-lambda);
+    let em2l = eml * eml;
+    let rl = 1.0 / lambda;
+    let scale = 1.0 + 2.0 * em2l - rl;
+    let bias = (eml - em2l) * rl - em2l;
+    let x = sqrt(max(1.0 - scale, vec3(1.0e-8)));
+    let x0 = 0.36 * ndotl;
+    let x1 = 0.69444444 * x;
+    let n = x0 + x1;
+    return saturate(scale * select(saturate(ndotl), n * n / x, abs(x0) <= x1) + bias);
+}
+
+@if(NVF_VEGAS_FRAME) fn vegas_skin_lobe(rough: f32, n_h: f32, n_v: f32, n_l: f32) -> f32 {
+    let a = rough * rough;
+    return D_GGX(a, n_h) * V_SmithGGXCorrelated(a, n_v, n_l);
+}
+
+@if(NVF_VEGAS_FRAME) fn vegas_skin(N: vec3<f32>, ng: vec3<f32>, V: vec3<f32>, L: vec3<f32>, albedo_in: vec3<f32>, perceptual_roughness: f32, curvature_mm: f32, shadow: f32, light: vec3<f32>) -> vec3<f32> {
+    let albedo = max(mix(vec3(dot(albedo_in, vec3(0.2126, 0.7152, 0.0722))), albedo_in, vegas_val(vv::SKIN_COLOUR)), vec3(0.0));
+    let soft = nvf_sss_safe_normalize(mix(N, ng, 0.7), ng);
+    let thin_here = saturate(curvature_mm * 2.0);
+    var c = saturate(curvature_mm * 2.0 * vegas_val(vv::SKIN_SPREAD));
+    // The blur across the screen takes its share.
+    @if(NVF_SKIN_SPLIT) c *= 0.55;
+    let ndotl = vec3(dot(soft, L), dot(normalize(mix(N, soft, 0.6)), L), dot(normalize(mix(N, soft, 0.3)), L));
+    var scattered = saturate(ndotl);
+    if c > 0.002 {
+        scattered = vegas_skin_irradiance(ndotl, vec3(2.0 * pow(c, -1.4), 34.0 / (c * c), 82.0 / (c * c)));
+    }
+    let direct = min(scattered, vec3(saturate(dot(N, L))));
+    let wrapped = (scattered - direct) * vec3(1.12, 0.72, 0.62);
+    // The shadow's edge warms; light that wraps past the shadow line is not in its own shadow.
+    let shade = vegas_val(vv::SKIN_SHADE);
+    let facing = dot(ng, L);
+    let own = smoothstep(0.0, 1.0, (0.05 - facing) / 0.15) * saturate(shade);
+    let warm = saturate(vec3(shadow) + shadow * (1.0 - shadow) * 4.0 * shade * vec3(0.58, 0.14, 0.12));
+    var diffuse = albedo * (direct * warm + wrapped * mix(warm, vec3(1.0), own));
+    // Red light through ears and nostrils against the light.
+    let through = nvf_sss_safe_normalize(L + soft * 0.3, L);
+    let back = pow(saturate(dot(V, -through)), 4.0);
+    diffuse += albedo * vec3(1.0, 0.16, 0.14) * (back * smoothstep(0.3, 0.9, thin_here) * saturate(0.3 - facing) * vegas_val(vv::SKIN_THROUGH) * mix(0.35, 1.0, shadow));
+    // The material's roughness against what it is on dry skin: rain and sweat smooth it.
+    let rough = clamp(vegas_val(vv::SKIN_ROUGH) * perceptual_roughness / 0.6, 0.08, 1.0);
+    let h = nvf_sss_safe_normalize(L + V, N);
+    let n_l = max(saturate(dot(N, L)), 1.0e-5);
+    let n_v = max(saturate(dot(N, V)), 1.0e-5);
+    let n_h = saturate(dot(N, h));
+    let lobes = mix(vegas_skin_lobe(clamp(rough * 0.72, 0.04, 1.0), n_h, n_v, n_l), vegas_skin_lobe(clamp(rough * 1.35, 0.04, 1.0), n_h, n_v, n_l), 0.32);
+    let shine = fresnel(vec3(0.028), saturate(dot(L, h))) * (lobes * n_l * PI * vegas_val(vv::SKIN_SHINE) * shadow);
+    nvf_skin_last_diffuse = diffuse * light;
+    return (diffuse + shine) * light;
+}
+
 fn nvf_skin_eval(
     N: vec3<f32>,
     world_normal: vec3<f32>,
@@ -493,6 +557,10 @@ fn nvf_skin_eval(
     let spec_oil = sebum.xyz * (s * PI);
     let skin_scatter = preint * shadow_rgb + back_scatter;
 
+    @if(NVF_VEGAS_FRAME)
+    if physical && vegas_val(vv::SKIN_ON) > 0.5 {
+        return vegas_skin(N, ng, V, L, diffuse_color, perceptual_roughness, curvature_mm, s, light_rad);
+    }
     @if(NVF_PHYSICAL_PBR)
     if physical {
         let r_skin = clamp(perceptual_roughness, 0.045, 1.0);

@@ -12,12 +12,14 @@ This experimental Windows x64 build uses your own legally installed Fallout New 
 
 The normal settings path is Graphics → Lighting and Effects → Vegas Shaders materials (experimental). It starts off and needs Physical lighting. Restart after changing either setting. A personal VegasShaders.materials.txt in the active NVForever home replaces the built-in table. An unreadable or classless file falls back to the built-in rules.
 
-## Optional screen effects
+## The Vegas Shaders menu
 
-Use the separate 0.1.1 mod ZIP in MO2 with NVForever/CodeMods/vegas-shaders-nvf under Data, or copy the vegas-shaders-nvf folder into CodeMods in your chosen NVForever home. Enable it in the launcher. The regular launcher and Compare.cmd use separate profiles. Leave the comparison profile clean.
+Press O in the game. Every effect of the port is there with its values, sliders and a search, as in Vegas Shaders. "As it comes" turns on what Vegas Shaders 1.1.8 has on when you install it. "Use my Vegas Shaders settings" reads your own VegasShaders.toml from the game's folder or your mod list. Everything starts off. Materials and Cloth take effect at the next start; the rest at once. Most of the lighting effects need Physical lighting (Settings, Graphics, Lighting and Effects).
 
-The mod reads weather through the weather.write permission. It calls no weather setter. The built-in Sun shafts and sharpening are set aside by themselves while the mod's God rays or sharpening draw. The default settings reserve all four shader slots. Disabling Water on the lens frees one if the other lens effects are off.
+Your values are kept in VegasShaders.toml in NVForever's folder. The key can be changed on the Controls page.
+
+The separate code mod vegas-shaders-nvf is no longer needed. Turn it off: with both on, its effects are drawn twice.
 
 ## Scope and recovery
 
-The port covers object, armour and weapon materials, the landscape, grass bending, and rain wetness with puddles (all one switch). Sandstorms, snow, motion blur, fog, dust in the air, gun smoke, local exposure, lens smudges, the dream, the body camera, the sun and moon, and the lamps each have a switch of their own next to it. The last two need Physical lighting, as the materials do. They start off and act at once. Snow only lies on the ground while the materials switch is on too. NVForever settings that do the same job turn grey while a Vegas Shaders effect replaces them, and come back afterwards with your values. Existing authored sets retain their own shading. It adds no water port, no new reflection cube and no cloth in the wind. Texture packs with Vegas Shaders _rmaos maps are read while the materials switch is on. Disable the mod and the materials switch independently. Exit and restart after changing materials. Your existing install stays available.
+NVForever settings that do the same job turn grey while a Vegas Shaders effect replaces them, and come back afterwards with your values. Snow lies on the ground, and the Skin page acts, only while the materials switch is on too; Skin also needs NVForever's Subsurface scattering. Existing authored sets retain their own shading. Texture packs with Vegas Shaders _rmaos maps are read while the materials switch is on. What is not ported is listed in docs/design/vegas-shaders.md, section 18. If a value goes wrong, "Reset this page" or "As it comes" puts it back; deleting VegasShaders.toml resets everything. Your existing install stays available.

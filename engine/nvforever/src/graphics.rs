@@ -435,6 +435,17 @@ pub const KEYS: [&str; 55] = [
 ];
 
 impl Graphics {
+    /// Whether the engine's volumetric clouds are to draw: their row, but for Vegas Shaders' own
+    /// clouds (vegas_clouds.rs), which draw in their place.
+    pub fn volume(&self) -> bool {
+        self.volumetric_clouds && !crate::vegas_clouds::wanted()
+    }
+
+    /// Whether the engine's cloud shadows are to draw, the same way.
+    pub fn flat_shade(&self) -> bool {
+        self.cloud_shadows && !crate::vegas_clouds::wanted()
+    }
+
     /// FSR's quality when FSR is the requested upscaler; `None` for off and for DLSS (FSR's
     /// code treats a DLSS request as no FSR).
     pub fn fsr(&self) -> Option<FsrQuality> {
@@ -1109,7 +1120,7 @@ impl Plugin for GraphicsPlugin {
         app.insert_resource(g)
             .insert_resource(MsaaSetting(self.1))
             .insert_resource(DirectionalLightShadowMap { size: SHADOW_MAP })
-            .add_plugins((crate::ssao::SsaoPlugin, crate::ssgi::SsgiPlugin, crate::post::PostPlugin, crate::taa::TaaPlugin, crate::shafts::ShaftsPlugin, (crate::heat_haze::HeatHazePlugin, crate::vegas_smoke::VegasSmokePlugin, crate::vegas_screen::VegasScreenPlugin, crate::vegas_look::VegasLookPlugin, crate::vegas_lamps::VegasLampsPlugin), crate::upscaler::prep::PrepPlugin, crate::fsr::FsrPlugin, crate::dlss::DlssPassPlugin, crate::upscaler::sgsr2::Sgsr2Plugin, crate::upscaler::scale::ScalePlugin))
+            .add_plugins((crate::ssao::SsaoPlugin, crate::ssgi::SsgiPlugin, crate::post::PostPlugin, crate::taa::TaaPlugin, crate::shafts::ShaftsPlugin, (crate::heat_haze::HeatHazePlugin, crate::vegas_smoke::VegasSmokePlugin, crate::vegas_screen::VegasScreenPlugin, crate::vegas_look::VegasLookPlugin, crate::vegas_finish::VegasFinishPlugin, crate::vegas_tone::VegasTonePlugin, crate::vegas_light::VegasLightPlugin, crate::vegas_clouds::VegasCloudsPlugin, crate::vegas_particles::VegasParticlesPlugin, crate::vegas_drops::VegasDropsPlugin, crate::vegas_lut::VegasLutPlugin, crate::vegas_lamps::VegasLampsPlugin), crate::upscaler::prep::PrepPlugin, crate::fsr::FsrPlugin, crate::dlss::DlssPassPlugin, crate::upscaler::sgsr2::Sgsr2Plugin, crate::upscaler::scale::ScalePlugin))
             .add_systems(Startup, |g: Res<Graphics>| info!("graphics: {}", g.describe()))
             .init_resource::<crate::vegas_overlap::VegasOverlap>()
             .add_systems(Update, crate::vegas_overlap::follow.before(apply))

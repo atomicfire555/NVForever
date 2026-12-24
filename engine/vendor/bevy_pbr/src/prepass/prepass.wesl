@@ -17,6 +17,10 @@ import package::{
 @if(DEFERRED_PREPASS)
 import package::render::rgb9e5;
 
+// NVForever cloth in the wind: the prepass view bind group holds the globals at binding 1.
+@if(NVF_CLOTH_WIND) import bevy_render::globals::Globals;
+@if(NVF_CLOTH_WIND) @group(0) @binding(1) var<uniform> nvf_globals: Globals;
+
 @if(MORPH_TARGETS)
 // The instance_index parameter must match vertex_in.instance_index. This is a work around for a wgpu dx12 bug.
 // See https://github.com/gfx-rs/naga/issues/2416
@@ -90,6 +94,9 @@ fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
     var world_from_local = mesh_world_from_local;
 
     out.world_position = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(vertex.position, 1.0));
+    // NVForever cloth in the wind, as mesh.wesl moves it.
+    @if(NVF_CLOTH_WIND && VERTEX_UVS_B)
+    out.world_position += vec4(mesh_functions::nvf_cloth(out.world_position.xyz, vertex.uv_b.x, nvf_globals.vegas.more[0], nvf_globals.vegas.more[1], nvf_globals.vegas.more[2]), 0.0);
     out.position = position_world_to_clip(out.world_position.xyz);
 @if(UNCLIPPED_DEPTH_ORTHO_EMULATION) {
     out.unclipped_depth = out.position.z;

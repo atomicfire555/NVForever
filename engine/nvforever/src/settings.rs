@@ -2251,6 +2251,14 @@ fn register_graphics_rows(app: &mut App, frame_generation: bool) {
         crate::vegas_overlap::rays_status(w).or(shafts_status(w.get_resource::<AirWanted>().is_some_and(|a| a.0), aid, w.get_resource::<AirStrengthSetting>().copied().unwrap_or_default().0))
     });
     nvf_play::settings::set_disabled_status(app, "sharpen", crate::vegas_overlap::sharpen_status);
+    nvf_play::settings::set_disabled_status(app, "bloom", crate::vegas_overlap::bloom_status);
+    nvf_play::settings::set_disabled_status(app, AO_KEY, crate::vegas_overlap::occlusion_status);
+    nvf_play::settings::set_disabled_status(app, "ssgi", crate::vegas_overlap::bounce_status);
+    nvf_play::settings::set_disabled_status(app, "heat-haze", crate::vegas_overlap::heat_status);
+    nvf_play::settings::set_disabled_status(app, VOLUMETRIC_LIGHT_KEY, crate::vegas_overlap::shafts_status);
+    for key in ["volumetric-clouds", "cloud-shadows"] {
+        nvf_play::settings::set_disabled_status(app, key, crate::vegas_overlap::clouds_status);
+    }
     for key in ["desert-haze", "aerial-perspective"] {
         nvf_play::settings::set_disabled_status(app, key, crate::vegas_overlap::haze_status);
     }

@@ -2584,7 +2584,8 @@ pub fn prepare_lights(
                 color: Vec4::from_slice(&light.color.to_f32_array()) * light.illuminance,
                 // direction is negated to be ready for N.L
                 dir_to_light: light.transform.back().into(),
-                flags: flags.bits(),
+                // NVForever lamp shapes: what comes through the shadows.
+                flags: flags.bits() | nvf_lamp_shapes.as_deref().map_or(0, |shapes| u32::from(shapes.1) << 8),
                 soft_shadow_size: light.soft_shadow_size.unwrap_or_default(),
                 shadow_depth_bias: light.shadow_depth_bias,
                 shadow_normal_bias: light.shadow_normal_bias,
@@ -4320,14 +4321,15 @@ pub fn nvf_fade_bits(fade: f32) -> u32 {
     (255 - (fade.clamp(0.0, NVF_SHADOW_WEIGHT_MAX) * 200.0).round() as u32) << 24
 }
 
-/// NVForever lamp shapes (engine/vendor/README.md): per main-world light, bits 8..=10 of its
+/// NVForever lamp shapes (engine/vendor/README.md): per main-world light, bits 8..=15 of its
 /// flags for the game's own lighting patch; upstream uses none of them. Empty or missing, the
-/// flags are upstream's.
+/// flags are upstream's. The second: how much of a directional light comes through its shadows
+/// (0 none, 255 all; shadows.wesl), in the same bits of every such light's flags.
 #[derive(Resource, Clone, Default, Debug)]
-pub struct NvfLampShapes(pub EntityHashMap<u32>);
+pub struct NvfLampShapes(pub EntityHashMap<u32>, pub u8);
 
 /// The flag bits [`NvfLampShapes`] may set.
-pub const NVF_LAMP_SHAPE_BITS: u32 = 0x700;
+pub const NVF_LAMP_SHAPE_BITS: u32 = 0xff00;
 
 impl bevy_render::extract_resource::ExtractResource<RenderApp> for NvfLampShapes {
     type Source = NvfLampShapes;

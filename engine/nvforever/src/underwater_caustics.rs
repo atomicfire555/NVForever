@@ -185,6 +185,9 @@ fn follow_camera(
             if !graphics.water_effects {
                 return Err("water effects off");
             }
+            if nvf_assets::vegas_values::P::UnderOn.on() {
+                return Err("Vegas Shaders draws its own (vegas_finish.rs)");
+            }
             if streamer.interior.is_some() {
                 return Err("interior");
             }

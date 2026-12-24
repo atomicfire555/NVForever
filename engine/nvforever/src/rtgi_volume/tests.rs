@@ -418,6 +418,7 @@ fn which_surfaces_read() {
             eye: false,
             hair: false,
             outfit: false,
+            cloth: false,
             vegas: on(13),
             vegas_map: false,
         };

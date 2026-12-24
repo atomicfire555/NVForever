@@ -222,7 +222,7 @@ pub struct CloudShadows {
 
 /// The settings row (`Graphics::cloud_shadows`) or the debug override decide the switch.
 pub fn follow_graphics(g: Res<crate::graphics::Graphics>, mut shadows: ResMut<CloudShadows>) {
-    let want = shadows.forced || g.cloud_shadows;
+    let want = shadows.forced || g.flat_shade();
     if shadows.enabled != want {
         shadows.enabled = want;
     }
@@ -253,7 +253,7 @@ pub fn parse_source(value: Option<&str>) -> crate::sun_visibility::CloudSource {
 /// Whether [`hand_over_source`] is due: not done yet, and the light volume asked for (the Volumetric
 /// clouds row and Cloud shadows on).
 fn source_due(shadows: Res<CloudShadows>, graphics: Option<Res<crate::graphics::Graphics>>, mut done: Local<bool>) -> bool {
-    let due = !*done && shadows.enabled && graphics.is_some_and(|g| g.volumetric_clouds);
+    let due = !*done && shadows.enabled && graphics.is_some_and(|g| g.volume());
     *done |= due;
     due
 }

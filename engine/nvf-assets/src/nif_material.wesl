@@ -80,7 +80,8 @@ import bevy_pbr::{
 @if(VISIBILITY_RANGE_DITHER) import bevy_pbr::render::pbr_functions::visibility_range_dither;
 @if(PREPASS_COVERAGE) import nvf_assets::coverage::{edge_share, sample_mask};
 @if(NVF_SURFACE_WEATHER && !NVF_VEGAS_FRAME && !PREPASS_PIPELINE) import nvf_assets::terrain_pbr::wet_ground;
-@if(NVF_VEGAS_FRAME && !PREPASS_PIPELINE) import nvf_assets::terrain_pbr::{vegas_wet, vegas_snow};
+@if(NVF_VEGAS_FRAME && !PREPASS_PIPELINE) import nvf_assets::terrain_pbr::{vegas_wet, vegas_snow, vegas_tuned, vegas_val};
+@if(NVF_VEGAS_FRAME && !PREPASS_PIPELINE) import nvf_assets::vegas_values as vv;
 @if(NVF_VEGAS_FRAME && VERTEX_UVS_A && !PREPASS_PIPELINE) import nvf_assets::terrain_pbr::vegas_drops;
 @if(TERRAIN_ANTI_TILING) import nvf_assets::terrain_pbr::{terrain_footprint_from_derivatives, terrain_pbr_standard};
 @if(TERRAIN_ANTI_TILING && NVF_VEGAS_MATERIALS && NVF_PHYSICAL_PBR && !PREPASS_PIPELINE && !BLEND_MULTIPLY) import nvf_assets::terrain_pbr::terrain_base_gloss;
@@ -1411,8 +1412,10 @@ fn nif_fragment(
             map_rough = max(map_rough, 0.02);
             f0 = 0.04 * vegas_map.a;
             reflections = select(reflections, 1.0, metal > 0.65);
-            pbr_input.diffuse_occlusion = pbr_input.diffuse_occlusion * vegas_map.b;
-            pbr_input.specular_occlusion = pbr_input.specular_occlusion * vegas_map.b;
+            var crevice = vegas_map.b;
+            @if(NVF_VEGAS_FRAME) crevice = pow(max(crevice, 1.0e-3), vegas_val(vv::CREVICE_SCALE));
+            pbr_input.diffuse_occlusion = pbr_input.diffuse_occlusion * crevice;
+            pbr_input.specular_occlusion = pbr_input.specular_occlusion * crevice;
         }
         metal *= 1.0 - smoothstep(1200.0, 2000.0, distance(view.world_position, in.world_position.xyz));
         let r = select(mix(plain_rough, metal_rough, metal), map_rough, mask_source == 3u);
@@ -1730,6 +1733,13 @@ fn nif_fragment(
             var sky_weight = pbr_input.specular_occlusion;
             @if(NVF_PBR_REFLECT && ENVIRONMENT_MAP) if nvf_view_has_cube() { sky_weight = reflect_occ; }
             pbr_input = wet_ground(pbr_input, sky_weight);
+        }
+        // The Vegas Shaders menu's scales and dust (terrain_pbr.wesl `vegas_tuned`).
+        @if(NVF_VEGAS_FRAME && !SKINNED && !NVF_SKIN_SSS && !NVF_EYE && !NVF_HAIR && !NVF_BLENDED && !PIPBOY_SCREEN && !PREPASS_PIPELINE && !TERRAIN_LAYER) if globals.vegas.snow.w > 0.0 {
+            pbr_input = vegas_tuned(pbr_input, false);
+        }
+        @if(NVF_VEGAS_FRAME && !SKINNED && !PIPBOY_SCREEN && !PREPASS_PIPELINE && TERRAIN_LAYER) if globals.vegas.snow.w > 0.0 {
+            pbr_input = vegas_tuned(pbr_input, true);
         }
         // Snow lying on the still world (terrain_pbr.wesl `vegas_snow`).
         @if(NVF_VEGAS_FRAME && !SKINNED && !FIRST_PERSON_DEPTH && !NVF_SKIN_SSS && !NVF_OUTFIT && !NVF_EYE && !NVF_HAIR && (!NVF_BLENDED || TERRAIN_LAYER) && !PIPBOY_SCREEN && !PREPASS_PIPELINE) if globals.vegas.snow.x > 0.0 {

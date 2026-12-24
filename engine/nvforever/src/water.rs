@@ -217,6 +217,10 @@ impl Material for WaterMaterial {
         // bed's (and within the lighting's distance tolerance of shallow water), so it does
         // not read them (ssao_lighting.rs).
         nvf_assets::ambient_occlusion_opt_out(descriptor);
+        // Vegas Shaders' water (water.wesl `vegas_waves`) reads the menu's switch each frame.
+        if let Some(fragment) = descriptor.fragment.as_mut() {
+            fragment.shader_defs.push("NVF_VEGAS_FRAME".into());
+        }
         if water_seen_buffer_enabled() {
             if let Some(fragment) = descriptor.fragment.as_mut() {
                 fragment.shader_defs.push(WATER_SEEN_BUFFER_DEF.into());
@@ -1324,7 +1328,7 @@ mod lamp_tests {
         for (package, root) in [("nvf_assets", src.join("../nvf-assets/src")), ("nvforever", src.join("src"))] {
             sources(&root, package, &root, &mut modules);
         }
-        let mut defs: Vec<ShaderDefVal> = ["VERTEX_POSITIONS", "VERTEX_NORMALS", "VERTEX_UVS", "VERTEX_OUTPUT_INSTANCE_INDEX", "AVAILABLE_STORAGE_BUFFER_BINDINGS__GE_3", "VIEW_TRANSMISSION_TEXTURE", "DEPTH_PREPASS"].map(ShaderDefVal::from).to_vec();
+        let mut defs: Vec<ShaderDefVal> = ["VERTEX_POSITIONS", "VERTEX_NORMALS", "VERTEX_UVS", "VERTEX_OUTPUT_INSTANCE_INDEX", "AVAILABLE_STORAGE_BUFFER_BINDINGS__GE_3", "VIEW_TRANSMISSION_TEXTURE", "NVF_VEGAS_FRAME", "DEPTH_PREPASS"].map(ShaderDefVal::from).to_vec();
         defs.extend([("MATERIAL_BIND_GROUP", 3), ("MAX_DIRECTIONAL_LIGHTS", 10), ("MAX_CASCADES_PER_LIGHT", 4), ("MAX_RECT_LIGHTS", 1)].map(|(d, n)| ShaderDefVal::UInt(d.into(), n)));
         // Enhanced SSR is a uniform. Cross the sun, lighting and counter defs
         // with the three depth layouts used by scene_point and hidden_by_scene.

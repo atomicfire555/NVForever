@@ -2,11 +2,14 @@
 // port; vegas_screen.rs, docs/design/vegas-shaders.md): motion blur when the view turns
 // (MotionBlur.fx.hlsl), fog (VolumetricFog.fx.hlsl), dust motes (DustMotes.fx.hlsl), the
 // sandstorm (SandstormReference.frag), gun smoke (GunSmokeHalf.comp), falling snow
-// (Snow.fx.hlsl) and rain (Precipitations.fx.hlsl). Their numbers are Vegas Shaders' defaults. The picture
-// here is linear light, already tone mapped.
+// (Snow.fx.hlsl) and rain (Precipitations.fx.hlsl). `val` gives the menu's values (nvf_assets
+// vegas_values.rs), which start as Vegas Shaders' defaults. The picture here is linear light,
+// already tone mapped.
 
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 import bevy_render::globals::Globals;
+import nvf_assets::first_person_depth::unsqueeze;
+import nvf_assets::vegas_values as vv;
 
 struct Screen {
     // x: the storm, y: the rain, z: the snow, each 0..1; w: the near plane.
@@ -39,17 +42,26 @@ struct Screen {
     motes: vec4<f32>,
     // The eye among the drifting cells (whole cells wrap at 64).
     motes_eye: vec4<f32>,
-    // Gun smoke. x: puffs, y, z: unused; then a ball round them all, and the last muzzle flash
+    // Gun smoke. x: puffs, y: smoke in the room, z: sparks; then a ball round the puffs, and the last muzzle flash
     // (w its strength).
     smoke: vec4<f32>,
     smoke_ball: vec4<f32>,
     flash: vec4<f32>,
+    // The gun (GunSurface.comp, GunVolume.comp): the muzzle and how hot the barrel glows; the way
+    // it points and how far back along it the glow reaches; the shimmer, the shot's ripple and its
+    // reach, in pixels at 1080 lines.
+    gun: vec4<f32>,
+    gun_out: vec4<f32>,
+    gun_air: vec4<f32>,
     // The nearest lamps, from the eye: w their reach; and their light.
     lamps: array<vec4<f32>, 8>,
     lamp_light: array<vec4<f32>, 8>,
     // Puffs: centre and radius; density, age (0 new, 1 gone), 1 for a wisp.
     puffs: array<vec4<f32>, 32>,
     puff_look: array<vec4<f32>, 32>,
+    // Sparks: where and how big; where last frame, and what is left of its life.
+    sparks: array<vec4<f32>, 24>,
+    spark_from: array<vec4<f32>, 24>,
 }
 
 @group(0) @binding(0) var picture: texture_2d<f32>;
@@ -60,6 +72,15 @@ struct Screen {
 @group(0) @binding(4) var<uniform> globals: Globals;
 
 const PI: f32 = 3.14159265;
+
+fn val(i: u32) -> f32 {
+    return globals.vegas.values[i / 4u][i % 4u];
+}
+
+// Three values in a row as a colour, from display values to linear light.
+fn colour_of(i: u32) -> vec3<f32> {
+    return pow(vec3(val(i), val(i + 1u), val(i + 2u)), vec3(2.2));
+}
 
 fn hash13(q: vec3<f32>) -> f32 {
     var p = fract(q * 0.1031);
@@ -131,34 +152,35 @@ fn fog(colour: vec3<f32>, eye: vec3<f32>, dir: vec3<f32>, far: f32) -> vec3<f32>
     if !dome {
         let reach = min(dist, 12000.0);
         let near = min(300.0, reach);
-        // Vegas Shaders' wind: 45 degrees, 0.3.
-        let drift = vec3(0.7071, 0.0, -0.7071) * (0.6 * s.proj.w);
+        let toward = val(vv::FOG_WIND) * (PI / 180.0);
+        let drift = vec3(cos(toward), 0.0, -sin(toward)) * (2.0 * val(vv::FOG_SPEED) * s.proj.w);
         patches = 0.0;
         for (var i = 0; i < 4; i += 1) {
-            patches += billows((eye + dir * mix(near, reach, (f32(i) + 0.5) / 4.0) + drift * 20.0) / 1500.0) * 0.25;
+            patches += billows((eye + dir * mix(near, reach, (f32(i) + 0.5) / 4.0) + drift * 20.0) * (val(vv::FOG_SCALE) / 1500.0)) * 0.25;
         }
         patches = saturate((patches - 0.5) * 1.8 + 0.5);
     }
-    let density = s.fog.x * mix(1.0, patches, select(0.7, 0.0, dome)) + s.fog.y;
+    let density = max(s.fog.x * mix(1.0, patches, select(val(vv::FOG_PATCHES), 0.0, dome)), 0.0) + s.fog.y;
     // The height curve hardly bends over the Mojave (a scale of some 330,000 units).
     let height = exp(-max(eye.y + dir.y * dist * 0.5 + 7000.0, 0.0) * 3.0e-6);
-    let thick = density * height * dist * 1.0e-5;
-    let hides = 1.0 - exp(-3.0 * thick);
-    let adds = 1.0 - exp(-1.6 * thick);
+    let thick = density * height * max(dist - val(vv::FOG_START), 0.0) * 1.0e-5;
+    let hides = 1.0 - exp(-val(vv::FOG_HIDES) * thick);
+    let adds = 1.0 - exp(-val(vv::FOG_GLOWS) * thick);
     // Toward a low sun it glows; rolled off, as the picture is tone mapped already.
     let toward = dot(dir, s.sun.xyz) * 0.5 + 0.5;
     let low = 1.0 - saturate(s.sun.y);
-    let glow = s.sun_light.rgb * s.sun.w * (pow(toward, 3.8 + 8.0 * depth) * low * low * 25.0) * select(1.0, 0.0, dome);
+    let glow = s.sun_light.rgb * s.sun.w * (pow(toward, 3.8 + 8.0 * depth) * low * low * 100.0 * val(vv::FOG_SUN)) * select(1.0, 0.0, dome);
     var tint = s.fog_colour.rgb + glow / (1.0 + max(glow.r, max(glow.g, glow.b)));
     let grey = dot(tint, vec3(0.2126, 0.7152, 0.0722));
-    tint = max(mix(vec3(grey), tint, 1.7 / (1.0 + density)), vec3(0.0));
-    // Amount 0.4; over the sky only under an overcast.
-    let amount = 0.4 * select(1.0, s.fog.z, dome);
+    tint = max(mix(vec3(grey), tint, val(vv::FOG_COLOUR) / (1.0 + density)), vec3(0.0));
+    tint *= mix(vec3(val(vv::FOG_NIGHT_RED), val(vv::FOG_NIGHT_GREEN), val(vv::FOG_NIGHT_BLUE)), vec3(1.0), s.fog.w);
+    // Over the sky only under an overcast.
+    let amount = val(vv::FOG_AMOUNT) * mix(val(vv::FOG_NIGHT_AMOUNT), 1.0, s.fog.w) * select(1.0, s.fog.z, dome);
     var out = mix(colour, colour * (1.0 - hides) + tint * adds, amount);
     if !dome {
-        let away = smoothstep(0.3, 1.0, depth) * 0.5 * s.fog.w;
-        out *= mix(vec3(1.0), saturate(s.ambient.rgb * 2.0), away * 0.5);
-        out = mix(out, s.horizon.rgb, sqrt(smoothstep(0.9, 1.0, depth)) * 0.3 * saturate(exp(-(eye.y + dir.y * dist) / 24000.0)));
+        let away = smoothstep(min(val(vv::FOG_TINT_FROM), 0.999), 1.0, depth) * val(vv::FOG_TINT) * s.fog.w;
+        out *= mix(vec3(1.0), saturate(s.ambient.rgb * 2.0), saturate(away * 0.5));
+        out = mix(out, s.horizon.rgb, saturate(sqrt(smoothstep(min(val(vv::FOG_FAR), 0.999), 1.0, depth)) * val(vv::FOG_FAR_BLEND) * saturate(exp(-(eye.y + dir.y * dist) / 24000.0))));
     }
     return out;
 }
@@ -177,7 +199,8 @@ fn wave(x: vec3<f32>) -> vec3<f32> {
 // Specks of dust seen where a lamp's light falls on them: a walk through 40-unit cells of the
 // drifting air, one speck to a cell at most.
 fn motes(dir: vec3<f32>, far: f32) -> vec3<f32> {
-    let end = min(far, 250.0);
+    let reach = val(vv::MOTES_FAR);
+    let end = min(far, reach);
     let count = u32(s.motes.z);
     var a = end;
     var b = 24.0;
@@ -202,7 +225,7 @@ fn motes(dir: vec3<f32>, far: f32) -> vec3<f32> {
     var best = 0.0;
     var at = vec3(0.0);
     var chosen = vec4(0.0);
-    for (var k = 0; k < 24; k += 1) {
+    for (var k = 0; k < 80; k += 1) {
         let random = hash43(cell - 64.0 * floor(cell / 64.0));
         if random.w < s.motes.x {
             let wobble = wave(s.motes.y * (1.0 + floor(random.yzx * 3.0)) + fract(random.zxy * 7.31));
@@ -210,7 +233,7 @@ fn motes(dir: vec3<f32>, far: f32) -> vec3<f32> {
             let along = dot(p, dir);
             let across = p - dir * along;
             let pixel = max(along, 1.0) * s.motes.w;
-            let size = 0.15 / pixel;
+            let size = val(vv::MOTES_SIZE) / pixel;
             let width = clamp(size, 0.8, 1.25) * pixel;
             let covers = min(size / 0.8, 1.0) * exp(-2.0 * dot(across, across) / (width * width));
             if along > 24.0 && along < end && covers > best {
@@ -230,17 +253,19 @@ fn motes(dir: vec3<f32>, far: f32) -> vec3<f32> {
     if best < 1.0e-3 {
         return vec3(0.0);
     }
+    // The share a speck sends on toward the eye: the light's angle, by how much they glint.
+    let g = val(vv::MOTES_GLINT);
     var light = vec3(0.0);
     for (var i = 0u; i < count; i += 1u) {
         let from_lamp = at - s.lamps[i].xyz;
         let d = length(from_lamp);
         let x = saturate(d / max(s.lamps[i].w, 1.0));
         let c = dot(from_lamp / max(d, 1.0e-3), -dir);
-        light += s.lamp_light[i].rgb * ((1.0 - x * x) * min(0.7975 / pow(max(1.2025 - 0.9 * c, 1.0e-4), 1.5), 8.0));
+        light += s.lamp_light[i].rgb * ((1.0 - x * x) * min((1.0 - g * g) / pow(max(1.0 + g * g - 2.0 * g * c, 1.0e-4), 1.5), 8.0));
     }
     let along = dot(at, dir);
     let twinkle = 0.55 + 1.2 * pow(0.5 + 0.5 * wave(vec3(s.motes.y * (2.0 + floor(fract(chosen.w * 91.3) * 4.0)) + fract(chosen.x * 53.1))).x, 6.0);
-    return min(light, vec3(2.0)) * (0.5 * best * twinkle * smoothstep(24.0, 48.0, along) * (1.0 - smoothstep(175.0, 250.0, along)));
+    return min(light, vec3(2.0)) * (0.5 * val(vv::MOTES_LIGHT) * best * twinkle * smoothstep(24.0, 48.0, along) * (1.0 - smoothstep(0.7 * reach, reach, along)));
 }
 
 // Gun smoke: each puff a ball of billowing noise, read at three places along the view.
@@ -298,23 +323,112 @@ fn smoke(colour: vec3<f32>, eye: vec3<f32>, dir: vec3<f32>, far: f32) -> vec3<f3
     return colour * through + added;
 }
 
+// Smoke that has gathered in a room: thin billows, thicker with the distance.
+fn room(colour: vec3<f32>, eye: vec3<f32>, dir: vec3<f32>, far: f32) -> vec3<f32> {
+    let dist = min(far, 1200.0);
+    let drift = vec3(0.0, -s.proj.w * 3.0, s.proj.w * 2.0);
+    let n = 0.5 * billows((eye + dir * dist * 0.35 + drift) / 90.0) + 0.5 * billows((eye + dir * dist * 0.8 + drift) / 130.0);
+    let a = 1.0 - exp(-s.smoke.y * dist / 1200.0 * 0.55 * smoothstep(0.15, 0.85, n));
+    let light = max(s.ambient.rgb, vec3(0.036, 0.039, 0.045)) * 1.4;
+    return mix(colour, light / (1.0 + 0.7 * max(light.r, max(light.g, light.b))), a);
+}
+
+// Where a place in the world stands on the picture; z its depth from the eye.
+fn on_screen(at: vec3<f32>) -> vec3<f32> {
+    let rel = at - vec3(s.right.w, s.up.w, s.back.w);
+    let z = -dot(rel, s.back.xyz);
+    let ndc = vec2(dot(rel, s.right.xyz) * s.proj.x, dot(rel, s.up.xyz) * s.proj.y) / max(z, 1.0e-3);
+    return vec3(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5, z);
+}
+
+// The air over a hot barrel, and the ripple a shot sends out: how far the picture is pushed.
+fn shimmer(uv: vec2<f32>) -> vec2<f32> {
+    let muzzle = on_screen(s.gun.xyz);
+    if muzzle.z < 1.0 {
+        return vec2(0.0);
+    }
+    let size = vec2<f32>(textureDimensions(picture));
+    let scale = size.y / 1080.0;
+    let pix = (uv - muzzle.xy) * size / scale;
+    let time = s.proj.w;
+    var push = vec2(0.0);
+    if s.gun_air.x > 0.02 {
+        let rear = on_screen(s.gun.xyz - s.gun_out.xyz * 14.0);
+        let barrel = select((rear.xy - muzzle.xy) * size / scale, vec2(0.0), rear.z < 1.0);
+        let rel = pix - barrel * saturate(dot(pix, barrel) / max(dot(barrel, barrel), 1.0));
+        let rise = -rel.y / 95.0;
+        let plume = smoothstep(0.0, 0.14, rise) * (1.0 - smoothstep(0.62, 1.0, rise)) * exp(-rel.x * rel.x / 784.0);
+        let near = max(exp(-dot(rel, rel) / 784.0), plume);
+        push += vec2(sin(rel.x * 0.10 + rise * 14.0 - time * 16.0), 0.42 * sin(rel.x * 0.16 - rise * 19.0 + time * 12.0)) * s.gun_air.x * near;
+    }
+    if s.gun_air.y > 0.02 {
+        let d = length(pix);
+        let reach = s.gun_air.z;
+        let ring = exp(-(d - reach * 0.35) * (d - reach * 0.35) / (reach * reach * 0.32));
+        push += pix / max(d, 1.0) * ((sin(d / reach * 12.0 - time * 44.0) + 0.45 * sin(d / reach * 21.0 + time * 28.0)) * s.gun_air.y * ring);
+    }
+    return push * scale / size;
+}
+
+// The barrel's own light as it heats: cherry, orange, yellow. `at` is a place on the gun, `c` its
+// colour there: wood and leather stay cool.
+fn barrel_glow(at: vec3<f32>, c: vec3<f32>) -> vec3<f32> {
+    let off = at - s.gun.xyz;
+    let along = -dot(off, s.gun_out.xyz);
+    let back = s.gun_out.w;
+    let aside = length(off + s.gun_out.xyz * along);
+    if along < -7.5 || along > back || aside > 5.0 {
+        return vec3(0.0);
+    }
+    let lengthways = select(1.0 - smoothstep(back * 0.2, back, along), 1.0 - smoothstep(0.0, 7.5, -along), along < 0.0);
+    let metal = select(1.0, 0.0, c.r > c.b * 2.1 + 0.002);
+    let zone = mix(0.75, 1.18, 1.0 - smoothstep(0.0, back * 0.55, abs(along - back * 0.14)));
+    let hot = saturate(s.gun.w * lengthways * (1.0 - smoothstep(1.0, 5.0, aside)) * metal * zone);
+    let red = vec3(0.75, 0.018, 0.002) * smoothstep(0.0, 0.25, hot);
+    let glow = mix(mix(red, vec3(2.35, 0.30, 0.014), smoothstep(0.20, 0.65, hot)), vec3(4.80, 1.65, 0.18), smoothstep(0.62, 1.0, hot));
+    return glow * val(vv::GUN_GLOW_LIGHT);
+}
+
+// Burning grains of powder, streaked along their way.
+fn sparks(eye: vec3<f32>, dir: vec3<f32>, far: f32) -> vec3<f32> {
+    var sum = vec3(0.0);
+    for (var i = 0u; i < u32(s.smoke.z); i += 1u) {
+        let a = s.sparks[i];
+        let b = s.spark_from[i];
+        let pa = a.xyz - eye;
+        let pb = b.xyz - eye;
+        let along = dot(pa, dir);
+        if along < 1.5 || along > far {
+            continue;
+        }
+        let start = pa - dir * along;
+        let way = (pb - dir * dot(pb, dir)) - start;
+        let d = length(start + way * saturate(-dot(start, way) / max(dot(way, way), 1.0e-6)));
+        if d < a.w {
+            sum += mix(vec3(2.8, 0.45, 0.05), vec3(7.5, 3.1, 0.55), b.w) * ((1.0 - smoothstep(a.w * 0.25, a.w, d)) * b.w * 0.85);
+        }
+    }
+    // Rolled off, as the picture is tone mapped already.
+    return sum / (1.0 + 0.25 * max(sum.r, max(sum.g, sum.b)));
+}
+
 // The storm: billowing dust marched near the eye, an even haze beyond, and three sheets of
 // streaks blown past.
 fn storm(colour: vec3<f32>, eye: vec3<f32>, dir: vec3<f32>, far: f32, pixel: vec2<f32>) -> vec3<f32> {
-    let sight = 2200.0;
-    let falloff = 2500.0;
+    let sight = val(vv::STORM_SIGHT);
+    let falloff = val(vv::STORM_HEIGHT);
     let density = 3.0 / sight * s.amount.x;
     let time = s.proj.w;
     let wind = s.wind.xyz;
     let speed = s.turn.z;
     let dist = min(far, sight * 6.0);
-    let dust = vec3(0.7175, 0.4279, 0.1987);
+    let dust = colour_of(vv::STORM_RED);
     let glow = phase(dot(dir, s.sun.xyz), 0.55) * 4.0 * PI;
     let ambient = dust * s.ambient.rgb;
-    let sunlit = dust * s.sun_light.rgb * s.sun.w * mix(0.35, glow, 0.75) * 1.5;
+    let sunlit = dust * s.sun_light.rgb * s.sun.w * mix(0.35, glow, 0.75) * val(vv::STORM_SUN);
     // Vegas Shaders tone maps after its storm; here the picture is mapped already, so the glow
     // toward the sun rolls off to white by itself.
-    let glare = ambient + sunlit;
+    let glare = (ambient + sunlit) * val(vv::STORM_LIGHT);
     let light = glare / (1.0 + 0.85 * max(glare.r, max(glare.g, glare.b)));
     let drift = wind * speed * time + vec3(0.0, -speed * 0.05 * time, 0.0);
     let jitter = fract(52.9829189 * fract(dot(pixel, vec2(0.06711056, 0.00583715))) + time * 7.123);
@@ -328,8 +442,8 @@ fn storm(colour: vec3<f32>, eye: vec3<f32>, dir: vec3<f32>, far: f32, pixel: vec
         let t1 = march * b * b;
         let p = eye + dir * (0.5 * (t0 + t1));
         let height = exp(-max(p.y - eye.y + 200.0, 0.0) / falloff);
-        let clouds = billows((p - drift) / 900.0);
-        let absorbed = 1.0 - exp(-density * height * mix(1.0, saturate(clouds * 2.2 - 0.35) * 1.8, 0.7) * (t1 - t0));
+        let clouds = billows((p - drift) / val(vv::STORM_SCALE));
+        let absorbed = 1.0 - exp(-density * height * mix(1.0, saturate(clouds * 2.2 - 0.35) * 1.8, val(vv::STORM_BILLOW)) * (t1 - t0));
         scattered += through * absorbed * light * (0.8 + 0.4 * clouds);
         through *= 1.0 - absorbed;
     }
@@ -345,7 +459,7 @@ fn storm(colour: vec3<f32>, eye: vec3<f32>, dir: vec3<f32>, far: f32, pixel: vec
             let p = eye + dir * t - wind * (speed * time * (2.5 + n));
             let q = vec3(dot(p, wind) / 240.0, dot(p, across) / 8.0, p.y / 6.0);
             let grain = smoothstep(0.74, 0.96, value_noise(q + n * 31.7)) * (1.0 - n * 0.25) * saturate((dist - t) / 60.0);
-            scattered += grain * light * (s.amount.x * 0.25);
+            scattered += grain * light * (s.amount.x * 0.25 * val(vv::STORM_STREAKS));
         }
     }
     return colour * through + scattered;
@@ -400,10 +514,24 @@ fn vegas_screen(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     // nothing falls or blows between them and the eye.
     let held = far < s.amount.w * 1.03 * ray_len;
     var colour = src.rgb;
+    if s.gun_air.x + s.gun_air.y > 0.02 && !held {
+        let push = shimmer(in.uv);
+        if any(abs(push) > vec2(1.0e-5)) {
+            colour = textureSampleLevel(picture, picture_sampler, in.uv + push, 0.0).rgb;
+        }
+    }
     if any(s.turn.xy != vec2(0.0)) {
         colour = turned(in.uv);
     }
     if held {
+        let gun_far = s.amount.w / max(unsqueeze(d), 1.0e-6) * ray_len;
+        if s.gun.w > 0.004 {
+            let glow = barrel_glow(eye + dir * gun_far, src.rgb);
+            colour += glow / (1.0 + 0.4 * max(glow.r, max(glow.g, glow.b)));
+        }
+        if s.smoke.z > 0.0 {
+            colour += sparks(eye, dir, gun_far);
+        }
         return vec4(colour, src.a);
     }
     if s.fog.x + s.fog.y > 0.0 {
@@ -412,22 +540,28 @@ fn vegas_screen(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     if s.motes.x > 0.0 && s.motes.z > 0.0 {
         colour += motes(dir, far);
     }
+    if s.smoke.y > 0.01 {
+        colour = room(colour, eye, dir, far);
+    }
     if s.smoke.x > 0.0 {
         colour = smoke(colour, eye, dir, far);
+    }
+    if s.smoke.z > 0.0 {
+        colour += sparks(eye, dir, far);
     }
     if s.amount.x > 0.0 {
         colour = storm(colour, eye, dir, far, in.position.xy);
     }
     if s.amount.z > 0.0 {
-        colour = mix(colour, s.snow.rgb, saturate(layers(eye, dir, far, 8, 50.0, 0.1, 1.4, s.amount.z * 0.5, true)));
+        colour = mix(colour, s.snow.rgb, saturate(layers(eye, dir, far, 8, 50.0, 0.1, val(vv::SNOW_SPEED), s.amount.z * val(vv::SNOW_FLAKES), true)));
     }
     if s.amount.y > 0.0 {
-        let rain = layers(eye, dir, far, 15, 100.0, 0.0064, 3.0, s.amount.y, false);
+        let rain = layers(eye, dir, far, 15, 100.0, 0.004 * val(vv::RAIN_TALL), val(vv::RAIN_SPEED), s.amount.y, false);
         if rain > 0.0 {
             let tint = mix(vec3(0.5), s.sun_light.rgb * 2.0, pow(saturate(dot(dir, s.sun.xyz)), 2.0));
-            let behind = textureSampleLevel(picture, picture_sampler, in.uv + vec2(rain, -rain), 0.0).rgb;
-            // (Vegas Shaders adds its bloom picture to the drops; 0.4 of what they show stands in.)
-            colour = mix(colour, behind * 1.4 + tint * 0.022, saturate(rain));
+            let behind = textureSampleLevel(picture, picture_sampler, in.uv + vec2(rain, -rain) * val(vv::RAIN_BEND), 0.0).rgb;
+            // (Vegas Shaders adds its bloom picture to the drops; a share of what they show stands in.)
+            colour = mix(colour, behind * (1.0 + 0.8 * val(vv::RAIN_BLOOM)) + tint * (0.02 * val(vv::RAIN_COLOUR)), saturate(rain * val(vv::RAIN_OPACITY)));
         }
     }
     return vec4(colour, src.a);

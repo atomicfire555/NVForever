@@ -133,12 +133,42 @@ fn the_screen_passes_compile() {
         "bevy_core_pipeline/fullscreen_vertex_shader.wesl",
         "struct FullscreenVertexOutput {\n    @builtin(position) position: vec4<f32>,\n    @location(0) uv: vec2<f32>,\n};\n".into(),
     );
+    let shared = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../nvf-assets/src");
+    for file in ["vegas_values.wesl", "first_person_depth.wesl"] {
+        compiler.register(&format!("nvf_assets/{file}"), std::fs::read_to_string(shared.join(file)).unwrap());
+    }
     for (name, shader, defs, entry) in [
         ("screen", "nvforever/vegas_screen.wesl", &["NVF_VEGAS_FRAME"][..], "vegas_screen"),
         ("screen_multisampled", "nvforever/vegas_screen.wesl", &["NVF_VEGAS_FRAME", "MULTISAMPLED"][..], "vegas_screen"),
-        ("measure", "nvforever/vegas_look.wesl", &["MEASURE"][..], "measure"),
-        ("look", "nvforever/vegas_look.wesl", &[][..], "look"),
-        ("body", "nvforever/vegas_look.wesl", &["BODY_CAMERA"][..], "look"),
+        ("air", "nvforever/vegas_finish.wesl", &["NVF_VEGAS_FRAME", "AIR"][..], "finish"),
+        ("sun", "nvforever/vegas_finish.wesl", &["NVF_VEGAS_FRAME", "SUN", "MULTISAMPLED"][..], "finish"),
+        ("lens", "nvforever/vegas_finish.wesl", &["NVF_VEGAS_FRAME", "LENS"][..], "finish"),
+        ("lens_multisampled", "nvforever/vegas_finish.wesl", &["NVF_VEGAS_FRAME", "LENS", "MULTISAMPLED"][..], "finish"),
+        ("grade", "nvforever/vegas_finish.wesl", &["NVF_VEGAS_FRAME", "GRADE"][..], "finish"),
+        ("bloom_first", "nvforever/vegas_tone.wesl", &["NVF_VEGAS_FRAME", "DOWN", "FIRST"][..], "tone_pass"),
+        ("bloom_down", "nvforever/vegas_tone.wesl", &["NVF_VEGAS_FRAME", "DOWN"][..], "tone_pass"),
+        ("bloom_up", "nvforever/vegas_tone.wesl", &["NVF_VEGAS_FRAME", "UP"][..], "tone_pass"),
+        ("dither_only", "nvforever/vegas_finish.wesl", &["NVF_VEGAS_FRAME", "GRADE", "MULTISAMPLED"][..], "finish"),
+        ("meter", "nvforever/vegas_finish.wesl", &["NVF_VEGAS_FRAME", "METER"][..], "finish"),
+        ("gather", "nvforever/vegas_light.wesl", &["NVF_VEGAS_FRAME", "GATHER"][..], "light_pass"),
+        ("blur_across", "nvforever/vegas_light.wesl", &["NVF_VEGAS_FRAME", "BLUR", "ACROSS"][..], "light_pass"),
+        ("blur_down", "nvforever/vegas_light.wesl", &["NVF_VEGAS_FRAME", "BLUR", "MULTISAMPLED"][..], "light_pass"),
+        ("apply", "nvforever/vegas_light.wesl", &["NVF_VEGAS_FRAME", "APPLY"][..], "light_pass"),
+        ("shafts", "nvforever/vegas_light.wesl", &["NVF_VEGAS_FRAME", "SHAFTS", "MULTISAMPLED"][..], "light_pass"),
+        ("shafts_apply", "nvforever/vegas_light.wesl", &["NVF_VEGAS_FRAME", "SHAFTS", "APPLY"][..], "light_pass"),
+        ("cloud_shade", "nvforever/vegas_light.wesl", &["NVF_VEGAS_FRAME", "CLOUDS"][..], "light_pass"),
+        ("mirror", "nvforever/vegas_light.wesl", &["NVF_VEGAS_FRAME", "MIRROR"][..], "light_pass"),
+        ("mirror_apply", "nvforever/vegas_light.wesl", &["NVF_VEGAS_FRAME", "MIRROR", "APPLY", "MULTISAMPLED"][..], "light_pass"),
+        ("drops_vertex", "nvforever/vegas_drops.wesl", &["NVF_VEGAS_FRAME"][..], "vertex"),
+        ("drops_fragment", "nvforever/vegas_drops.wesl", &["NVF_VEGAS_FRAME"][..], "fragment"),
+        ("clouds_march", "nvforever/vegas_clouds.wesl", &["NVF_VEGAS_FRAME", "MARCH"][..], "clouds_pass"),
+        ("clouds_keep", "nvforever/vegas_clouds.wesl", &["NVF_VEGAS_FRAME", "KEEP"][..], "clouds_pass"),
+        ("clouds_shade", "nvforever/vegas_clouds.wesl", &["NVF_VEGAS_FRAME", "SHADE"][..], "clouds_pass"),
+        ("clouds_show", "nvforever/vegas_clouds_show.wesl", &[][..], "fragment"),
+        ("tone", "nvforever/vegas_tone.wesl", &["NVF_VEGAS_FRAME", "TONE"][..], "tone_pass"),
+        ("measure", "nvforever/vegas_look.wesl", &["NVF_VEGAS_FRAME", "MEASURE"][..], "measure"),
+        ("look", "nvforever/vegas_look.wesl", &["NVF_VEGAS_FRAME"][..], "look"),
+        ("body", "nvforever/vegas_look.wesl", &["NVF_VEGAS_FRAME", "BODY_CAMERA"][..], "look"),
     ] {
         let pass = compiler.compile(shader, defs);
         assert!(pass.module.entry_points.iter().any(|e| e.name.contains(entry)), "{name}");
@@ -146,5 +176,16 @@ fn the_screen_passes_compile() {
         if let Some(to) = std::env::var_os("VEGAS_DUMP") {
             std::fs::write(std::path::Path::new(&to).join(format!("{name}.wgsl")), &pass.wgsl).unwrap();
         }
+    }
+}
+
+/// The water with Vegas Shaders' own look in it (nvforever water.wesl `vegas_waves`).
+#[test]
+fn the_water_compiles() {
+    let mut compiler = Compiler::with_physical_pbr_pairing_and_rtgi();
+    for extra in [&[][..], &["DEPTH_PREPASS"][..], &["DEPTH_PREPASS", "MULTISAMPLED"][..]] {
+        let mut defs = vec!["NVF_VEGAS_FRAME", "NVF_WATER_PHYSICAL", "NVF_PHYSICAL_PBR", "DISTANCE_FOG", "VIEW_TRANSMISSION_TEXTURE"];
+        defs.extend(extra);
+        assert!(compiler.compile("nvforever/water.wesl", &defs).module.entry_points.iter().any(|e| e.name.contains("fragment")));
     }
 }

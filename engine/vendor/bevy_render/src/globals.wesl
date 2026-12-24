@@ -4,8 +4,12 @@ struct VegasFrame {
     bend_before: vec4<f32>,
     wet: vec4<f32>,
     snow: vec4<f32>,
+    air: vec4<f32>,
+    more: array<vec4<f32>, 4>,
     cover_at: vec4<f32>,
     cover: array<vec4<u32>, 288>,
+    // The effects' adjustable values (nvf_assets vegas_values.wesl names them).
+    values: array<vec4<f32>, 128>,
 }
 
 struct Globals {

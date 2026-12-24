@@ -2,7 +2,8 @@
 //! docs/design/vegas-shaders.md): local exposure, lens smudges, the dream and the body camera,
 //! each a row of its own, all off by default as in Vegas Shaders. A sixteenth-size picture is
 //! measured first; then one full-screen pass draws the first three and one the body camera,
-//! each keeping its picture for its next frame. Nothing runs while all four are off.
+//! each keeping its picture for its next frame. Nothing runs while all four are off. Their
+//! numbers are the menu's (nvf_assets vegas_values.rs).
 use crate::fly::FlyCam;
 use crate::graphics::Graphics;
 use crate::sky::SkyState;
@@ -20,11 +21,12 @@ use bevy::render::render_resource::{
 use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
 use bevy::render::texture::{CachedTexture, TextureCache};
 use bevy::render::view::ViewTarget;
+use bevy::render::globals::{GlobalsBuffer, GlobalsUniform};
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
+use nvf_assets::vegas_values::P;
 
 const KEPT: TextureFormat = TextureFormat::Rgba16Float;
-/// The body camera's video: frames a second.
-const VIDEO: f32 = 30.0;
+
 
 /// The passes' values on a camera (vegas_look.wesl `Look`, the same fields in order).
 #[derive(Component, ExtractComponent, Clone, Copy, Default, Debug, ShaderType)]
@@ -79,10 +81,11 @@ impl Chance {
     }
 }
 
-/// Dream.cpp `UpdateConstants`, at its defaults (Level 0.5, everything else 1).
+/// Dream.cpp `UpdateConstants`.
 #[derive(Clone, Copy, Debug)]
 struct Dream {
     clock: f64,
+    breath: f32,
     still: f32,
     stare: f32,
     next_melt: f64,
@@ -96,7 +99,7 @@ struct Dream {
 
 impl Default for Dream {
     fn default() -> Self {
-        Self { clock: 0.0, still: 0.0, stare: 0.0, next_melt: -1.0, melt_from: -1.0e9, melt_holds: 0.0, melt_set: 1.0, next_glitch: -1.0, glitch_until: -1.0, chance: Chance(7) }
+        Self { clock: 0.0, breath: 0.0, still: 0.0, stare: 0.0, next_melt: -1.0, melt_from: -1.0e9, melt_holds: 0.0, melt_set: 1.0, next_glitch: -1.0, glitch_until: -1.0, chance: Chance(7) }
     }
 }
 
@@ -104,54 +107,64 @@ const MELT_IN: f64 = 4.0;
 const MELT_OUT: f64 = 3.5;
 
 impl Dream {
-    /// One frame; `still`: the view neither turns nor walks.
-    fn step(&mut self, dt: f32, still: bool, out: &mut VegasLook) {
+    /// One frame; `still`: the view neither turns nor walks; `health`: the player's, 0 to 1.
+    fn step(&mut self, dt: f32, still: bool, health: f32, out: &mut VegasLook) {
         self.clock += f64::from(dt);
-        let (now, t) = (self.clock, self.clock as f32);
-        let level = (0.5 + 0.1 * (0.65 * (t * 0.23).sin() + 0.35 * (t * 0.61 + 1.7).sin())).clamp(0.0, 1.0);
+        self.breath += dt * P::DreamPace.v();
+        let (now, t, b) = (self.clock, self.clock as f32, self.breath);
+        let breath = if P::DreamBreathes.on() { (0.05 + 0.1 * P::DreamLevel.v()) * (0.65 * (b * 0.23).sin() + 0.35 * (b * 0.61 + 1.7).sin()) } else { 0.0 };
+        let hurt = P::DreamHurt.v() * smooth((0.5 - health) / 0.4);
+        let level = (P::DreamLevel.v() + breath + hurt).clamp(0.0, 1.0);
+        let (melts, glitches) = (f64::from(P::DreamMeltEvery.v()) * 60.0, f64::from(P::DreamGlitchEvery.v()));
         let mut chance = self.chance;
         let mut wait = |mean: f64, low: f64, span: f64| mean * (low + span * f64::from(chance.next())) / (1.0 + f64::from(level));
-        if self.next_melt < 0.0 {
-            self.next_melt = now + wait(420.0, 0.5714, 0.8571);
+        // None while its wait is 0; a wait changed in the menu starts anew.
+        if melts <= 0.0 {
+            self.next_melt = -1.0;
+        } else if self.next_melt < 0.0 || self.next_melt > now + melts * 1.5 {
+            self.next_melt = now + wait(melts, 0.5714, 0.8571);
         }
-        if self.next_glitch < 0.0 {
-            self.next_glitch = now + wait(85.0, 0.53, 0.94);
+        if glitches <= 0.0 {
+            self.next_glitch = -1.0;
+        } else if self.next_glitch < 0.0 || self.next_glitch > now + glitches * 1.5 {
+            self.next_glitch = now + wait(glitches, 0.53, 0.94);
         }
-        if now >= self.next_melt {
+        if melts > 0.0 && now >= self.next_melt {
             self.melt_from = now;
-            self.next_melt = now + wait(420.0, 0.5714, 0.8571);
+            self.next_melt = now + wait(melts, 0.5714, 0.8571);
             self.melt_holds = 2.0 + 2.0 * f64::from(chance.next());
             self.melt_set = 1.0 + (chance.next() * 4.0).floor();
         }
-        if now >= self.next_glitch {
+        if glitches > 0.0 && now >= self.next_glitch {
             self.glitch_until = now + 0.4 + 1.4 * f64::from(chance.next());
             let mut wait = |mean: f64, low: f64, span: f64| mean * (low + span * f64::from(chance.next())) / (1.0 + f64::from(level));
-            self.next_glitch = now + wait(85.0, 0.53, 0.94);
+            self.next_glitch = now + wait(glitches, 0.53, 0.94);
         }
         self.chance = chance;
         let since = now - self.melt_from;
         let (mut melt, mut zoom) = (0.0, 1.0);
         if (0.0..=MELT_IN + self.melt_holds + MELT_OUT).contains(&since) {
             let k = if since < MELT_IN { since / MELT_IN } else { 1.0 - ((since - MELT_IN - self.melt_holds) / MELT_OUT).max(0.0) };
-            melt = smooth(smooth(k as f32));
+            melt = smooth(smooth(k as f32)) * P::DreamMelt.v();
             zoom = (0.42 * (since - MELT_IN * 0.5).max(0.0) as f32).exp();
         }
-        self.still = if still { self.still + dt } else { 0.0 };
-        let stare = smooth((self.still - 4.0) / 20.0);
+        self.still = if still && P::DreamTunnel.v() > 0.0 { self.still + dt } else { 0.0 };
+        let stare = smooth((self.still - P::DreamDelay.v()) / 20.0);
         self.stare = if stare >= self.stare { stare } else { stare.max(self.stare - dt * 0.4) };
         let glitch = f32::from(now < self.glitch_until);
         let (square, fade) = (level * level, (level * 4.0).min(1.0));
         let deep = level.powf(1.5);
-        out.dream = Vec4::new((now % 3600.0) as f32, deep * 1.2 * (t * 0.07).sin(), square, 0.0008 * fade + square * 0.004);
-        out.trails = Vec4::new(0.6 * deep, self.stare, glitch * 0.3, glitch * 0.22);
+        out.dream = Vec4::new((now % 3600.0) as f32, deep * 1.2 * (t * 0.07).sin() * P::DreamHue.v(), square * P::DreamWarp.v(), (0.0008 * fade + square * 0.004) * P::DreamSplit.v());
+        out.trails = Vec4::new((0.6 * deep * P::DreamTrails.v()).min(0.95), self.stare * P::DreamTunnel.v(), glitch * 0.3 * P::DreamMosh.v(), glitch * 0.22 * P::DreamBlocks.v());
         out.melt = Vec4::new(melt, self.melt_set, zoom, 0.0);
-        out.finish = Vec4::new(0.55 * fade, fade, 0.8 * level, 0.0);
-        let coarse = (out.size.y / 240.0).max(1.0);
+        out.finish = Vec4::new(0.55 * fade * P::DreamDark.v(), fade * P::DreamDither.v(), 0.8 * level * P::DreamColour.v(), 0.0);
+        let pixels = P::DreamPixels.v();
+        let coarse = if pixels > 0.0 { pixels.max(1.0) } else { (out.size.y / 240.0).max(1.0) };
         out.grid = Vec4::new(out.size.x / coarse, out.size.y / coarse, ((now * 13.0).floor() % 991.0) as f32, ((now * 9.0).floor() % 991.0) as f32);
     }
 }
 
-/// Bodycam.cpp's mount and sensor, at its defaults.
+/// Bodycam.cpp's mount and sensor.
 #[derive(Clone, Copy, Debug, Default)]
 struct Body {
     clock: f32,
@@ -168,15 +181,12 @@ struct Body {
     frame: u32,
 }
 
-/// The settings that differ by day, by night and indoors: tone, then sensor.
-const DAY: [Vec4; 2] = [Vec4::new(0.75, 1.25, 0.7, 0.2), Vec4::new(1.0, 2.0, 0.0, 0.65)];
-const NIGHT: [Vec4; 2] = [Vec4::new(0.7, 1.1, 0.8, 0.4), Vec4::new(0.4, 2.0, 0.6, 0.35)];
-const INDOORS: [Vec4; 2] = [Vec4::new(1.25, 1.25, 0.6, 0.3), Vec4::new(0.3, 2.0, 0.2, 0.45)];
+
 
 impl Body {
     /// One frame. `turned`: how far the picture moved (its own widths and heights); `speed`:
-    /// units a second over the ground.
-    fn step(&mut self, dt: f32, turned: Vec2, speed: f32, shots: u32, night: f32, out: &mut VegasLook) {
+    /// units a second over the ground; `of`: a value by the hour.
+    fn step(&mut self, dt: f32, turned: Vec2, speed: f32, shots: u32, of: impl Fn(P) -> f32, out: &mut VegasLook) {
         self.clock = (self.clock + dt).rem_euclid(3600.0);
         let t = self.clock;
         let pace = (turned / dt).clamp(Vec2::splat(-8.0), Vec2::splat(8.0));
@@ -191,18 +201,18 @@ impl Body {
         self.step += (if walks { (speed / 300.0).min(1.0) } else { 0.0 } - self.step) * ease(dt, 0.25);
         self.stride = (self.stride + if walks { dt * (0.45 + speed / 450.0) } else { 0.0 }).fract();
         let s = self.stride * std::f32::consts::TAU;
-        let bob = Vec3::new(s.sin() * 0.004, (0.5 - 0.5 * (s * 2.0).cos()) * 0.006, s.sin() * 0.012) * self.step;
+        let bob = Vec3::new(s.sin() * 0.004, (0.5 - 0.5 * (s * 2.0).cos()) * 0.006, s.sin() * 0.012) * (self.step * of(P::BodyBounce));
         self.lean += ((-turn.x * 0.02).clamp(-0.03, 0.03) - self.lean) * ease(dt, 0.16);
         let breath = Vec3::new(
             ((t * 0.57 + 1.1).sin() * 0.6 + (t * 1.13).cos() * 0.4) * 0.0014,
             ((t * 1.63).sin() * 0.7 + (t * 0.71).sin() * 0.3) * 0.0022,
             (t * 0.83 + 0.4).sin() * 0.0032,
-        ) * (0.65 * (1.0 - (self.step * 0.7).min(1.0)));
+        ) * (of(P::BodyBreath) * (1.0 - (self.step * 0.7).min(1.0)));
         for _ in 0..shots.min(10) {
-            self.jolt.1 += Vec3::new(0.06, -0.45, -0.15);
+            self.jolt.1 += Vec3::new(0.06, -0.45, -0.15) * of(P::BodyJolt);
             (self.flash, self.dip) = (1.0, 1.0);
         }
-        let goal = Vec3::new((-turn.x * 0.0075).clamp(-0.014, 0.014), (-turn.y * 0.0075).clamp(-0.014, 0.014), (-turn.x * 0.02).clamp(-0.025, 0.025)) * 0.75;
+        let goal = Vec3::new((-turn.x * 0.0075).clamp(-0.014, 0.014), (-turn.y * 0.0075).clamp(-0.014, 0.014), (-turn.x * 0.02).clamp(-0.025, 0.025)) * of(P::BodyLag);
         let spring = |(at, v): &mut (Vec3, Vec3), goal: Vec3, hertz: f32, damp: f32| {
             let w = std::f32::consts::TAU * hertz;
             let mut left = dt;
@@ -218,18 +228,23 @@ impl Body {
         self.flash *= (-dt / 0.06).exp();
         self.dip *= (-dt / 0.4).exp();
         let mount = bob + breath + self.inertia.0.clamp(Vec3::new(-0.016, -0.016, -0.03), Vec3::new(0.016, 0.016, 0.03)) + self.jolt.0;
-        out.mount = Vec3::new(mount.x, mount.y, mount.z + self.lean).extend(1.0 + 0.035 + 0.02 + 0.65 * 0.006 + 0.75 * 0.022);
+        // Zoomed in by as much as the mount may sway, so that no edge comes into the picture.
+        let room = 0.035 * of(P::BodyBounce) + 0.02 * of(P::BodyJolt) + 0.006 * of(P::BodyBreath) + 0.022 * of(P::BodyLag);
+        out.mount = Vec3::new(mount.x, mount.y, mount.z + self.lean * of(P::BodyBounce)).extend(1.0 + room);
         // Each video frame holds until the next is due.
+        let hold = if of(P::BodyFps) >= 1.0 { 1.0 / of(P::BodyFps) } else { 0.0 };
         self.since_frame += dt;
-        let due = self.frame == 0 || self.since_frame >= 1.0 / VIDEO;
+        let due = self.frame == 0 || self.since_frame >= hold;
         if due {
-            self.since_frame = (self.since_frame - 1.0 / VIDEO).clamp(0.0, 1.0 / VIDEO);
+            self.since_frame = (self.since_frame - hold).clamp(0.0, hold);
             self.frame = self.frame % 997 + 1;
         }
         out.video.x = f32::from(!due);
-        let shutter = turn * (0.03 * (0.1 + 0.9 * night));
-        out.turn = Vec4::new(turned.x * 0.5, turned.y * 0.5, shutter.x.clamp(-0.15, 0.15), shutter.y.clamp(-0.15, 0.15));
-        out.shot = Vec4::new(self.flash, self.dip, self.moving * (1.0 + 9.0 * night), self.frame as f32);
+        let shutter = turn * (0.03 * of(P::BodyShutter));
+        let smear = turned * of(P::BodyBlur);
+        out.turn = Vec4::new(smear.x, smear.y, shutter.x.clamp(-0.15, 0.15), shutter.y.clamp(-0.15, 0.15));
+        // (`moving` at ten times Breakup, which vegas_look.wesl takes a tenth of.)
+        out.shot = Vec4::new(self.flash * of(P::BodyFlash), self.dip * of(P::BodyFlash), self.moving * 10.0 * of(P::BodyBreakup), self.frame as f32);
     }
 }
 
@@ -246,6 +261,7 @@ fn follow(
     graphics: Res<Graphics>,
     sky: Option<Res<SkyState>>,
     smoke: Option<Res<crate::vegas_smoke::GunSmoke>>,
+    health: Option<Res<nvf_play::hud::HudView>>,
     mut cams: Query<(&GlobalTransform, &Projection, &Camera, &mut VegasLook), With<FlyCam>>,
     mut st: Local<Follow>,
 ) {
@@ -259,9 +275,9 @@ fn follow(
     let (indoors, night) = sky.as_deref().map_or((false, 0.0), |s| (s.interior.is_some(), 1.0 - (crate::sky::sun_height_and_fade(s).0 * 4.0).clamp(0.0, 1.0)));
     let on = |b: bool| f32::from(b);
     let mut look = VegasLook {
-        on: Vec4::new(on(graphics.vegas_local_exposure), on(graphics.vegas_lens_smudges), on(graphics.vegas_dream), on(graphics.vegas_body_camera)),
+        on: Vec4::new(on(graphics.vegas_local_exposure && if indoors { P::ExposeIn.on() } else { P::ExposeOut.on() }), on(graphics.vegas_lens_smudges), on(graphics.vegas_dream), on(graphics.vegas_body_camera)),
         size: Vec4::new(size.x, size.y, size.x / size.y, 1.0),
-        lens: if indoors { Vec4::new(0.05, 0.6, 0.2, 0.0) } else { Vec4::new(0.4, 0.7, 0.4 * night, 0.0) },
+        lens: Vec4::new(P::LensStrength.at(night, indoors), P::LensReach.at(night, indoors), P::LensSmudge.at(night, indoors), 0.0),
         // Paused or between frames: as it was.
         ..*out
     };
@@ -278,7 +294,8 @@ fn follow(
         let speed = walked.length() / dt;
         if graphics.vegas_dream {
             let still = turned.length() / dt < 0.08 && speed < 20.0;
-            st.dream.step(dt, still, &mut look);
+            let share = health.as_deref().map_or(1.0, |h| h.health);
+            st.dream.step(dt, still, share, &mut look);
         } else {
             st.dream = Dream::default();
         }
@@ -286,17 +303,18 @@ fn follow(
             st.body = Body::default();
         }
         if graphics.vegas_body_camera {
-            let set = |i: usize| if indoors { INDOORS[i] } else { DAY[i].lerp(NIGHT[i], night) };
-            (look.tone, look.sensor) = (set(0), set(1));
+            let of = |p: P| p.at(night, indoors);
+            look.tone = Vec4::new(of(P::BodyExposure), of(P::BodyContrast), of(P::BodyColour), of(P::BodyLift));
+            look.sensor = Vec4::new(of(P::BodyCool), of(P::BodyGrain), of(P::BodyLow), of(P::BodyVeil));
             let level = Vec2::new(walked.x, walked.z).length() / dt;
-            st.body.step(dt, turned, level, smoke.as_deref().map_or(0, |s| s.fired), if indoors { 1.0 } else { night }, &mut look);
+            st.body.step(dt, turned, level, smoke.as_deref().map_or(0, |s| s.fired), of, &mut look);
         }
     }
     *out = look;
 }
 
 #[derive(Resource)]
-struct LookPipelines {
+pub(crate) struct LookPipelines {
     measure_layout: BindGroupLayoutDescriptor,
     layout: BindGroupLayoutDescriptor,
     sampler: Sampler,
@@ -307,16 +325,16 @@ struct LookPipelines {
 
 /// Which of a pass's two kept pictures holds the last frame, and its size once drawn.
 #[derive(Default, Clone, Copy)]
-struct Kept {
+pub(crate) struct Kept {
     second: bool,
     drawn: Option<Extent3d>,
 }
 
 #[derive(Resource, Default)]
-struct Pictures(HashMap<Entity, [Kept; 2]>);
+pub(crate) struct Pictures(HashMap<Entity, [Kept; 2]>);
 
 #[derive(Component)]
-struct LookView {
+pub(crate) struct LookView {
     pipelines: [CachedRenderPipelineId; 2],
     format: TextureFormat,
     small: CachedTexture,
@@ -333,7 +351,7 @@ fn init_pipelines(mut commands: Commands, device: Res<RenderDevice>, assets: Res
     );
     let layout = BindGroupLayoutDescriptor::new(
         "vegas_look_layout",
-        &BindGroupLayoutEntries::sequential(ShaderStages::FRAGMENT, (picture(), sampler(SamplerBindingType::Filtering), uniform_buffer::<VegasLook>(true), picture(), picture())),
+        &BindGroupLayoutEntries::sequential(ShaderStages::FRAGMENT, (picture(), sampler(SamplerBindingType::Filtering), uniform_buffer::<VegasLook>(true), picture(), picture(), uniform_buffer::<GlobalsUniform>(false))),
     );
     let sampler = device.create_sampler(&SamplerDescriptor {
         mag_filter: FilterMode::Linear,
@@ -347,7 +365,7 @@ fn init_pipelines(mut commands: Commands, device: Res<RenderDevice>, assets: Res
         label: Some(label.into()),
         layout: vec![layout.clone()],
         vertex: fullscreen.to_vertex_state(),
-        fragment: Some(FragmentState { shader: shader.clone(), entry_point: Some(entry.into()), ..default() }),
+        fragment: Some(FragmentState { shader: shader.clone(), entry_point: Some(entry.into()), shader_defs: vec!["NVF_VEGAS_FRAME".into()], ..default() }),
         ..default()
     };
     let mut measure = pipeline("vegas_measure_pipeline", &measure_layout, "measure");
@@ -431,11 +449,12 @@ fn prepare(
 }
 
 #[allow(clippy::type_complexity)]
-fn look_pass(
+pub(crate) fn look_pass(
     view: ViewQuery<(Entity, &ViewTarget, &DynamicUniformIndex<VegasLook>, &VegasLook, &LookView)>,
     pipelines: Res<LookPipelines>,
     cache: Res<PipelineCache>,
     uniforms: Res<ComponentUniforms<VegasLook>>,
+    globals: Res<GlobalsBuffer>,
     device: Res<RenderDevice>,
     mut pictures: ResMut<Pictures>,
     mut ctx: RenderContext,
@@ -444,7 +463,7 @@ fn look_pass(
     if !(look.draws(0) || look.draws(1)) || target.main_texture_format() != lv.format {
         return;
     }
-    let (Some(measure), Some(binding)) = (cache.get_render_pipeline(pipelines.measure), uniforms.uniforms().binding()) else { return };
+    let (Some(measure), Some(binding), Some(globals)) = (cache.get_render_pipeline(pipelines.measure), uniforms.uniforms().binding(), globals.buffer.binding()) else { return };
     let drawn = lv.pipelines.map(|id| cache.get_render_pipeline(id));
     let attach = |view| Some(RenderPassColorAttachment { view, depth_slice: None, resolve_target: None, ops: Operations::default() });
     for pass in 0..2 {
@@ -457,7 +476,7 @@ fn look_pass(
             } else {
                 // The first frame has no last one: it looks back at itself.
                 let last = if lv.valid[pass] { &read.default_view } else { post.source };
-                device.create_bind_group(label, &layout, &BindGroupEntries::sequential((post.source, &pipelines.sampler, binding.clone(), &lv.small.default_view, last)))
+                device.create_bind_group(label, &layout, &BindGroupEntries::sequential((post.source, &pipelines.sampler, binding.clone(), &lv.small.default_view, last, globals.clone())))
             };
             let small_to = [attach(&lv.small.default_view)];
             let full_to = [attach(post.destination), attach(&write.default_view)];
@@ -517,15 +536,15 @@ mod tests {
     fn staring_opens_the_tunnel_and_moving_closes_it() {
         let (mut d, mut out) = (Dream::default(), blank());
         for _ in 0..60 * 3 {
-            d.step(FRAME, true, &mut out);
+            d.step(FRAME, true, 1.0, &mut out);
         }
         assert_eq!(out.trails.y, 0.0);
         for _ in 0..60 * 25 {
-            d.step(FRAME, true, &mut out);
+            d.step(FRAME, true, 1.0, &mut out);
         }
         assert_eq!(out.trails.y, 1.0);
         for _ in 0..60 * 3 {
-            d.step(FRAME, false, &mut out);
+            d.step(FRAME, false, 1.0, &mut out);
         }
         assert_eq!(out.trails.y, 0.0);
     }
@@ -535,7 +554,7 @@ mod tests {
         let (mut d, mut out) = (Dream::default(), blank());
         let (mut melted, mut glitched) = (0u32, 0u32);
         for _ in 0..60 * 60 * 30 {
-            d.step(FRAME, false, &mut out);
+            d.step(FRAME, false, 1.0, &mut out);
             assert!(out.dream.is_finite() && out.melt.is_finite() && (0.0..=1.0).contains(&out.melt.x));
             melted += u32::from(out.melt.x > 0.0);
             glitched += u32::from(out.trails.w > 0.0);
@@ -550,7 +569,7 @@ mod tests {
         let (mut b, mut out) = (Body::default(), blank());
         let mut fresh = 0;
         for i in 0..240 {
-            b.step(FRAME, Vec2::ZERO, 300.0, u32::from(i == 10), 0.0, &mut out);
+            b.step(FRAME, Vec2::ZERO, 300.0, u32::from(i == 10), |p: P| p.v(), &mut out);
             assert!(out.mount.is_finite() && out.mount.xyz().abs().max_element() < 0.05, "frame {i}: {}", out.mount);
             fresh += u32::from(out.video.x == 0.0);
             if i == 10 {

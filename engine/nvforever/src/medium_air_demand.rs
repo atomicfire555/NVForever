@@ -152,14 +152,14 @@ fn read_aid(mut aid: ResMut<AirAid>) {
 pub(crate) fn follow_demand(
     #[cfg(any(test, debug_assertions, feature = "dev-aids"))]
     aid: Res<AirAid>,
-    graphics: Option<Res<crate::graphics::Graphics>>,
+    (graphics, vegas): (Option<Res<crate::graphics::Graphics>>, Option<Res<crate::vegas_overlap::VegasOverlap>>),
     device: Option<Res<RenderDevice>>,
     adapter: Option<Res<RenderAdapter>>,
     mut support: Option<ResMut<AirSupport>>,
     mut wanted_now: ResMut<AirWanted>,
     mut row_was: Local<Option<bool>>,
 ) {
-    let graphics_changed = graphics.as_ref().is_some_and(|g| g.is_changed());
+    let graphics_changed = graphics.as_ref().is_some_and(|g| g.is_changed()) || vegas.as_ref().is_some_and(|v| v.is_changed());
     #[cfg(any(test, debug_assertions, feature = "dev-aids"))]
     let (aid_changed, aid) = (aid.is_changed(), aid.0);
     #[cfg(not(any(test, debug_assertions, feature = "dev-aids")))]
@@ -167,7 +167,8 @@ pub(crate) fn follow_demand(
     if !aid_changed && !graphics_changed {
         return;
     }
-    let row = graphics.is_some_and(|g| g.volumetric_light);
+    // While Vegas Shaders' own light in the air draws, the row rests (vegas_overlap.rs).
+    let row = graphics.is_some_and(|g| g.volumetric_light) && !vegas.is_some_and(|v| v.shafts);
     if row_was.is_some_and(|was| was != row) || (row_was.is_none() && row) {
         info!("volumetric medium: light in the air {} (the Volumetric light row)", if row { "wanted" } else { "no longer wanted by the row" });
     }

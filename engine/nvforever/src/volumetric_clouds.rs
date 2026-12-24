@@ -2240,7 +2240,7 @@ impl CloudNoise {
 /// textures follow the row (made on its first activation, kept as bytes after it); the main thread
 /// only hands finished images to the assets.
 fn follow_noise(graphics: Option<Res<crate::graphics::Graphics>>, mut noise: ResMut<CloudNoise>, mut images: ResMut<Assets<Image>>) {
-    let on = graphics.is_some_and(|g| g.volumetric_clouds);
+    let on = graphics.is_some_and(|g| g.volume());
     if on != noise.on {
         noise.on = on;
         noise.activation = noise.activation.wrapping_add(1);
@@ -2320,7 +2320,7 @@ fn follow_noise(graphics: Option<Res<crate::graphics::Graphics>>, mut noise: Res
 /// release) or a job is in flight still (to be collected when it ends); otherwise it does nothing
 /// and takes no asset access.
 fn noise_in_use(graphics: Option<Res<crate::graphics::Graphics>>, noise: Res<CloudNoise>) -> bool {
-    graphics.is_some_and(|g| g.volumetric_clouds) || noise.on || noise.job.is_some()
+    graphics.is_some_and(|g| g.volume()) || noise.on || noise.job.is_some()
 }
 
 /// Whether [`follow_volume`] has anything to do: the row is on, or something of the volume
@@ -2329,7 +2329,7 @@ fn noise_in_use(graphics: Option<Res<crate::graphics::Graphics>>, noise: Res<Clo
 struct VolumeActive(bool);
 
 fn volume_in_use(graphics: Option<Res<crate::graphics::Graphics>>, active: Res<VolumeActive>, wanted: Res<CloudCoverWanted>) -> bool {
-    graphics.is_some_and(|g| g.volumetric_clouds) || active.0 || wanted.0
+    graphics.is_some_and(|g| g.volume()) || active.0 || wanted.0
 }
 
 /// What [`follow_volume`] keeps between frames.
@@ -2357,7 +2357,7 @@ struct Follow {
 
 /// The weather's flat layers while the main volume draws. The scope and extra cameras see them
 /// (#3032 decision 9), as does the water camera while its own reflected volume is warming.
-pub const FLAT_CLOUD_LAYER: usize = 20;
+pub(crate) const FLAT_CLOUD_LAYER: usize = 20;
 
 /// Whether the flat cloud layers are on [`FLAT_CLOUD_LAYER`] ([`hide_flat_layers`] puts them
 /// back on the world's layer when the volume goes).
@@ -2392,7 +2392,8 @@ fn hide_flat_layers(
     let left_out = cover.as_deref().and_then(|c| c.0.as_ref()).map_or(&[][..], |c| c.left_out.as_slice());
     for (e, cl, layers) in &flat {
         let backdrop = !left_out.is_empty() && sky.as_deref().and_then(|s| cl.texture(s)).is_some_and(|t| left_out.iter().any(|l| l == t));
-        let hide = shown.0 && !backdrop;
+        // (Vegas Shaders' own clouds hide every layer, vegas_clouds.rs.)
+        let hide = (shown.0 && !backdrop) || crate::vegas_clouds::wanted();
         let on_aux = layers.is_some_and(|l| *l == aux);
         if hide && !on_aux {
             commands.entity(e).insert(aux.clone());
@@ -2437,7 +2438,7 @@ fn follow_volume(
     #[cfg(any(test, debug_assertions, feature = "dev-aids"))]
     tune: Option<Res<crate::volumetric_clouds_tune::CloudTune>>,
 ) {
-    let (on, level) = graphics.map_or((false, CloudLevel::default()), |g| (g.volumetric_clouds, g.volumetric_clouds_level));
+    let (on, level) = graphics.map_or((false, CloudLevel::default()), |g| (g.volume(), g.volumetric_clouds_level));
     // The adaptive quality governor's level in force, never above the row's (the row is kept).
     let level = governed.as_deref().map_or(level, |g| g.0.cloud_level(level));
     if wanted.0 != on {

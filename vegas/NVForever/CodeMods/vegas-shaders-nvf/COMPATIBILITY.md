@@ -2,49 +2,38 @@
 
 Checked against Vegas Shaders 1.1.8 and NVForever's main branch on 2026-12-22.
 
-## In this mod
+## This mod is no longer needed
 
-Near fog (part of VolumetricFog), GodRays, SunGlare, DepthOfField, Sharpening, WaterLens, LowHF, Cinema, Coloring, ImageAdjust.
+The engine build has everything that was in it (near fog, GodRays, SunGlare, DepthOfField, Sharpening,
+WaterLens, LowHF, Cinema, Coloring, ImageAdjust), with Vegas Shaders' own menu on **O**. Turn this mod
+off there: with both on, these effects are drawn twice.
 
 ## In the engine build (the fork's Windows ZIP)
 
-Settings > Graphics > Lighting and Effects, all off at first:
+Press O. All off at first; "As it comes" turns on what Vegas Shaders has on when it is installed.
 
-- Vegas Shaders materials: PBR, Specular, Terrain, Grass bending, WetWorld, Puddles, WetnessEffects, Precipitations
-- Rows of their own: Sandstorm, Snow and SnowAccumulation, MotionBlur, VolumetricFog, DustMotes, gun smoke, LocalExposure,
-  Lens, Dream, Bodycam
-- Sun and moon, over NVForever's own Physical lighting: PhysicalSunArc, PhysicalSunAmbientBalance, PhysicalMoon
-- Lamps: PhysicalLights
+- Light: the sun and moon, sun shadows, lamps, AmbientLight, AmbientOcclusion, BounceLight, VolumetricLight, Flashlight,
+  Reflections, DustMotes, GodRays, SunGlare
+- Weather: VolumetricFog, NearFog, Sandstorm, Snow, SnowAccumulation, GPUParticles, Precipitations, WetnessEffects, Puddles,
+  VolumetricClouds, HeatHaze
+- World: PBR, Specular, Terrain, Grass, Water, Underwater, Skin, Particles, Cloth (still cloth), GunFX
+- Camera: MotionBlur, DepthOfField, Sharpening, WaterLens, LowHF, LocalExposure, Lens, Dream, Bodycam
+- Picture: Tonemapping, Exposure, LUT, Bloom, ImageAdjust, Cinema, Coloring, SkyDither
 
-## NVForever already has its own version
-
-Different code and a different look, but the same job. Names are the ones on NVForever's settings pages.
+## NVForever's own does the job
 
 | Vegas Shaders | NVForever |
 |---|---|
-| AmbientOcclusion | Ambient occlusion |
-| Sky's physical sky and twilight, PhysicalSun's colour | Physical lighting (experimental) |
-| BounceLight | Screen-space bounce light (experimental) |
-| Bloom, BloomLegacy | Bloom, Light glow |
-| Tonemapping | Tonemapping preset |
+| Sky's physical sky and twilight, PhysicalSun's colour | Physical lighting |
 | TAA, SMAA, FXAA, FSR, DLSS | Anti-aliasing, Upscaler, Frame generation |
-| Reflections | Screen-space reflections (experimental) |
-| Water | Water reflections, Mirrored reflections, Enhanced water effects |
-| VolumetricClouds | Volumetric clouds (experimental) |
-| Skin, SkinScattering | Subsurface scattering (experimental) |
-| ShadowsExteriors, SunShadows, SunFar | Sun shadows, Longer sun shadows, Cloud shadows, Terrain shadows |
-| ShadowsInteriors, PointShadows, PointShadows2 | ALCS (experimental), Ray-traced lamp shadows (experimental) |
-| POM, Terrain | Terrain parallax, Terrain height blending, Terrain anti-tiling |
-| HeatHaze | Heat haze (experimental) |
-| Aerial tint | Aerial perspective (experimental), Desert haze (experimental) |
+| Soft shadow edges, SunFar, PointShadows | Shadow filter, Longer sun shadows, Terrain shadows, ALCS, ray-traced lamp shadows |
+| POM, parallax ground | Terrain parallax, Terrain height blending, Terrain anti-tiling |
 | HDR output | HDR output |
-| LUT (`.cube` files) | A `[lut]` entry in a visual preset, in `Documents\My Games\NVForever\Tonemapping\`. Sizes 2 to 65. Strip-image LUTs must be converted to `.cube` first |
-| Exposure, AvgLuma | Eye adaptation (it brightens only) |
-| VolumetricLight | Volumetric light |
+| Ray-traced and path-traced effects | The ray-tracing rows |
 
 ## Not ported
 
-Cloth wind, lit Particles, GpuParticles, the Flashlight beam, Underwater's own look, SkyDither, and barrel glow, sparks and heat shimmer of the gun effects.
+BloodFluid, HandBlood, Footprints, WorldSurface, PipboyFit, and cloth wind on worn coats.
 
 ## Not needed
 

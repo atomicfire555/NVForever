@@ -134,13 +134,14 @@ fn nvf_light_colour(c: vec3<f32>) -> vec3<f32> {
 }
 
 // NVForever (nvforever vegas_lamps.rs; Vegas Shaders DeferredLamps.comp `lampConeLobe`): bits 8
-// and 9 of a light's flags are its hood, `up` how far the light stands over the surface (the sine).
+// to 12 of a light's flags are how much its hood shapes it, in steps of 0.0375, `up` how far the
+// light stands over the surface (the sine).
 fn nvf_lamp_beam(flags: u32, up: f32) -> f32 {
-    let hood = (flags >> 8u) & 3u;
+    let hood = (flags >> 8u) & 31u;
     if hood == 0u {
         return 1.0;
     }
-    return mix(1.0, mix(0.18, 1.15, smoothstep(-0.25, 0.45, up)), select(0.6, 0.2625, hood == 1u));
+    return mix(1.0, mix(0.18, 1.15, smoothstep(-0.25, 0.45, up)), f32(hood) * 0.0375);
 }
 
 fn getDistanceAttenuation(",
@@ -158,10 +159,9 @@ fn getDistanceAttenuation(",
     (
         "    // Sphere area light visibility (solid-angle attenuation)
     let light_radius = (*light).position_radius.w;",
-        "    // NVForever (nvforever vegas_lamps.rs): an invisible fill light hardly shines back.
-    if ((*light).flags & 1024u) != 0u {
-        specular_light *= 0.15;
-    }
+        "    // NVForever (nvforever vegas_lamps.rs): an invisible fill light hardly shines back,
+    // by bits 13 to 15 in sixths of 0.85.
+    specular_light *= saturate(1.0 - f32(((*light).flags >> 13u) & 7u) * (0.85 / 6.0));
     // Sphere area light visibility (solid-angle attenuation)
     let light_radius = (*light).position_radius.w;",
     ),

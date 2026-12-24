@@ -163,3 +163,22 @@ fn get_metadata(instance_index: u32) -> MeshMetadata {
 @else
     return metadata[mesh[instance_index].metadata_index];
 }
+
+// NVForever cloth in the wind (nvf_assets cloth_wind.rs; UNOFFICIAL port of Vegas Shaders'
+// ClothWind.hlsl): how far a corner of still cloth is moved, `loose` 0 where it hangs. `wind`:
+// its way (x, z), how far it moves things, 1 / the billow's length; `phase`: the billow's, the
+// gusts', the flutter's, the ripples' size; `look`: how much it billows out, and flutters.
+fn nvf_cloth_wave(c: f32) -> f32 {
+    let t = abs(fract(c + 0.5) * 2.0 - 1.0);
+    return t * t * (3.0 - 2.0 * t);
+}
+
+fn nvf_cloth(p: vec3<f32>, loose: f32, wind: vec4<f32>, phase: vec4<f32>, look: vec4<f32>) -> vec3<f32> {
+    let way = vec3(wind.x, 0.0, wind.y);
+    let wave = nvf_cloth_wave(dot(p, way) * wind.w - phase.x) * 2.0 - 1.0;
+    let gust = 0.7 + 0.3 * nvf_cloth_wave(phase.y + dot(p, vec3(0.0021, 0.0013, 0.0027)));
+    let ripple = 0.6 * (nvf_cloth_wave(dot(p, vec3(0.71, 0.37, 0.53)) * phase.w + phase.z) * 2.0 - 1.0)
+        + 0.4 * (nvf_cloth_wave(dot(p, vec3(-0.43, 0.59, 0.81)) * phase.w * 1.7 - phase.z) * 2.0 - 1.0);
+    let side = vec3(-way.z, 0.0, way.x);
+    return loose * wind.z * gust * (way * (0.6 + 0.4 * wave) + (side + vec3(0.0, 0.35, 0.0)) * (look.x * wave + look.y * ripple));
+}

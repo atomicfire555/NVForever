@@ -3,13 +3,20 @@
 //! port on each shot, a wisp from a barrel that has fired a lot, and the thin trail after. The
 //! puffs live here and drift in the air; vegas_screen.wesl `smoke` draws them.
 //!
-//! Left out: the gun's own shape (smoke does not flow round it) and the haze that gathers in a
-//! room. The engine draws its own muzzle flash light and heat haze.
+//! With them the rest of GunFX.h and GunSurface.comp: a barrel that has fired a lot glows and the
+//! air over it shimmers, sparks fly from the muzzle, and smoke gathers in a room. Left out: the
+//! gun's own shape (smoke does not flow round it) and the flash's light on the gun, which the
+//! engine draws itself.
 use bevy::prelude::*;
+use nvf_assets::vegas_values::P;
 use nvf_play::combat::{Combat, ShotFired};
 
 /// The most puffs drawn at once (vegas_screen.wesl `Screen::puffs`).
 pub const MOST: usize = 32;
+/// The most sparks (vegas_screen.wesl `Screen::sparks`).
+pub const SPARKS: usize = 24;
+/// The game's gravity on them, units a second squared.
+const FALL: f32 = 686.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Style {
@@ -69,6 +76,27 @@ impl Puff {
     }
 }
 
+/// A burning grain of powder.
+#[derive(Clone, Copy, Debug)]
+struct Spark {
+    at: Vec3,
+    before: Vec3,
+    velocity: Vec3,
+    radius: f32,
+    age: f32,
+    life: f32,
+}
+
+/// What the shader draws of the gun itself: the muzzle with the barrel's heat (0 to 1), the way it
+/// points with the glow's reach back along it, and the shimmer and the shot's ripple (pixels at
+/// 1080 lines) with the ripple's reach.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Gun {
+    pub muzzle: Vec4,
+    pub out: Vec4,
+    pub shimmer: Vec4,
+}
+
 /// The smoke in the air, the barrel's heat and the last flash.
 #[derive(Resource, Default)]
 pub struct GunSmoke {
@@ -76,9 +104,14 @@ pub struct GunSmoke {
     heat: f32,
     since_shot: f32,
     since_wisp: f32,
+    blast: f32,
     clock: f32,
     seed: u32,
     flash: Option<(Vec3, f32)>,
+    sparks: Vec<Spark>,
+    /// How thick the smoke of a room is, 0 to 1.
+    room: f32,
+    barrel: Option<(Vec3, Vec3)>,
     /// Shots the player fired this frame (vegas_look.rs jolts its body camera by them).
     pub fired: u32,
 }
@@ -96,6 +129,44 @@ impl GunSmoke {
             self.puffs.swap_remove(old.unwrap_or(0));
         }
         self.puffs.push(Puff { at, velocity, radius, density, age: 0.0, life, style });
+    }
+
+    /// Sparks out of `muzzle` along `out`: five, or three in full automatic fire.
+    fn throw_sparks(&mut self, muzzle: Vec3, out: Vec3) {
+        for _ in 0..if self.since_shot < 0.1 { 3 } else { 5 } {
+            let stray = Vec3::new(self.random() - 0.5, self.random() - 0.35, self.random() - 0.5) * 0.55;
+            let velocity = (out + stray) * (190.0 + 180.0 * self.random());
+            let (radius, life) = (0.42 + 0.25 * self.random(), 0.16 + 0.18 * self.random());
+            if self.sparks.len() >= SPARKS {
+                self.sparks.remove(0);
+            }
+            self.sparks.push(Spark { at: muzzle, before: muzzle, velocity, radius, age: 0.0, life });
+        }
+    }
+
+    /// For the shader: each spark's place and size, and where it was with what is left of it.
+    pub fn sparks(&self) -> impl Iterator<Item = (Vec4, Vec4)> + '_ {
+        self.sparks.iter().map(|s| (s.at.extend(s.radius), s.before.extend((1.0 - s.age / s.life).clamp(0.0, 1.0))))
+    }
+
+    /// How thick the smoke of the room is, 0 to 1.
+    pub fn room(&self) -> f32 {
+        if P::GunRoom.on() { (self.room * P::GunThick.v()).min(2.0) } else { 0.0 }
+    }
+
+    /// The gun's own glow and the air over it.
+    pub fn gun(&self) -> Gun {
+        let Some((muzzle, out)) = self.barrel else { return Gun::default() };
+        // GunFX.h `VisualHeat` and `VisualHaze`: nothing before some twenty quick shots.
+        let glow = if P::GunGlow.on() { ((self.heat - 2.6) / 9.5).clamp(0.0, 1.15).powf(1.35) } else { 0.0 };
+        let much = P::GunHazeMuch.v();
+        let shimmer = if P::GunHaze.on() { 3.2 * much * ((self.heat - 0.65) / 7.5).clamp(0.0, 1.0) } else { 0.0 };
+        let blast = if P::GunBlast.on() && self.blast > 0.02 { 10.5 * much * self.blast } else { 0.0 };
+        Gun {
+            muzzle: muzzle.extend(glow),
+            out: out.extend(4.0 + 12.0 * (self.heat / 8.0).clamp(0.0, 1.0)),
+            shimmer: Vec4::new(shimmer, blast, 135.0, 0.0),
+        }
     }
 
     /// A shot out of `muzzle` along `out`.
@@ -128,8 +199,9 @@ impl GunSmoke {
     /// The player's own shot heats the barrel, less a round the faster they come.
     fn heated(&mut self) {
         let pace = (self.since_shot / 0.18).clamp(0.2, 1.0);
-        self.heat = (self.heat + 0.85 * 0.14 * pace / (1.0 + 0.06 * self.heat)).min(15.0);
+        self.heat = (self.heat + P::GunHeat.v() * 0.14 * pace / (1.0 + 0.06 * self.heat)).min(15.0);
         self.since_shot = 0.0;
+        self.blast = 1.0;
         self.fired += 1;
     }
 
@@ -138,14 +210,25 @@ impl GunSmoke {
         self.clock = (self.clock + dt).rem_euclid(1000.0);
         self.since_shot += dt;
         self.since_wisp += dt;
+        self.blast *= (-dt / 0.055).exp();
+        self.barrel = barrel;
+        // A room's smoke thins out over half a minute.
+        self.room *= (-dt / 14.0).exp();
+        for s in &mut self.sparks {
+            s.age += dt;
+            s.before = s.at;
+            s.velocity = s.velocity * (-2.5 * dt).exp() - Vec3::Y * (FALL * 0.65 * dt);
+            s.at += s.velocity * dt;
+        }
+        self.sparks.retain(|s| s.age < s.life);
         let clock = self.clock;
         for p in &mut self.puffs {
             p.step(dt, clock, wind);
         }
         self.puffs.retain(|p| p.age < p.life);
-        self.heat = (self.heat - (0.14 + 0.095 * self.heat + 0.006 * self.heat * self.heat) * dt).max(0.0);
+        self.heat = (self.heat - (0.14 + 0.095 * self.heat + 0.006 * self.heat * self.heat) * P::GunCool.v() * dt).max(0.0);
         self.flash = self.flash.map(|(at, f)| (at, f * (-dt / 0.03).exp())).filter(|(_, f)| *f > 0.02);
-        if let Some((muzzle, out)) = barrel.filter(|_| self.since_wisp >= 0.12) {
+        if let Some((muzzle, out)) = barrel.filter(|_| self.since_wisp >= 0.12 && P::GunTrail.on() && P::GunSmoke.on()) {
             let hot = ((self.heat - 0.45) / 6.5).clamp(0.0, 1.0);
             if hot > 0.0 {
                 self.since_wisp = 0.0;
@@ -160,17 +243,17 @@ impl GunSmoke {
     /// For the shader: each puff's place and radius, and its density, age (a share of its life)
     /// and whether it is a wisp; the flash's place and strength.
     pub fn draw(&self) -> (Vec<(Vec4, Vec4)>, Vec4) {
-        let puffs = self.puffs.iter().map(|p| (p.at.extend(p.radius), Vec4::new(p.shown(), (p.age / p.life).min(1.0), f32::from(p.style == Style::Wisp), 0.0))).collect();
-        (puffs, self.flash.map_or(Vec4::ZERO, |(at, f)| at.extend(f)))
+        let puffs = self.puffs.iter().map(|p| (p.at.extend(p.radius), Vec4::new(p.shown() * P::GunThick.v(), (p.age / p.life).min(1.0), f32::from(p.style == Style::Wisp), 0.0))).collect();
+        (puffs, self.flash.map_or(Vec4::ZERO, |(at, f)| at.extend(f * P::GunFlash.v())))
     }
 }
 
-/// Whether a projectile leaves powder smoke: a muzzle flash, and not a beam, a flame or an
-/// energy bolt (EnergyWeapons is off in Vegas Shaders).
+/// Whether a projectile leaves powder smoke: a muzzle flash, and not a beam, a flame or (with
+/// EnergyWeapons off, as it starts) an energy bolt.
 fn smokes(p: &fnv_combat::data::ProjectileStats) -> bool {
     let beam = p.kind.as_deref().is_some_and(|k| k.contains("Beam") || k.contains("Flame"));
     let named = [p.edid.as_deref(), p.model.as_deref(), p.muzzle_flash_model.as_deref()].into_iter().flatten().map(str::to_ascii_lowercase);
-    p.has("Muzzle Flash") && !beam && !named.into_iter().any(|n| ["laser", "plasma", "energy", "pulse", "tesla", "alien"].iter().any(|w| n.contains(w)))
+    p.has("Muzzle Flash") && (P::GunEnergy.on() || !beam && !named.into_iter().any(|n| ["laser", "plasma", "energy", "pulse", "tesla", "alien"].iter().any(|w| n.contains(w))))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -187,6 +270,7 @@ fn follow(
 ) {
     smoke.fired = 0;
     let on = graphics.vegas_gun_smoke;
+    let indoors = sky.as_deref().is_some_and(|s| s.interior.is_some());
     // A muzzle node's +y is the way the barrel points (shot_fx.rs).
     let aim = |g: &GlobalTransform| (g.translation(), Vec3::from(g.affine().matrix3.y_axis).normalize_or(Vec3::NEG_Z));
     let barrel = body.as_deref().and_then(|b| b.muzzle_entity()).and_then(|e| places.get(e).ok()).map(aim);
@@ -209,6 +293,18 @@ fn follow(
             })
         };
         let Some((muzzle, out)) = from else { continue };
+        if player && P::GunSparks.on() {
+            smoke.throw_sparks(muzzle, out);
+        }
+        if !P::GunSmoke.on() {
+            continue;
+        }
+        if indoors {
+            smoke.room = (smoke.room + 0.03).min(1.0);
+        }
+        if !P::GunPuff.on() {
+            continue;
+        }
         smoke.shot(muzzle, out);
         if let Some(port) = port.filter(|_| player) {
             let side = out.cross(Vec3::Y).normalize_or(Vec3::X);
@@ -223,6 +319,10 @@ fn follow(
     });
     if !on {
         smoke.puffs.clear();
+        smoke.sparks.clear();
+    }
+    if !on || !indoors {
+        smoke.room = 0.0;
     }
     smoke.step(time.delta_secs().min(0.1), wind, barrel.filter(|_| on));
 }

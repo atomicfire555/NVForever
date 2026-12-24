@@ -479,6 +479,13 @@ impl ParticleGeometry {
             let b = (k * 4) as u32;
             self.indices.extend([b, b + 1, b + 2, b, b + 2, b + 3]);
         }
+        // Vegas Shaders' lit particles (vegas_particles.rs).
+        if let Some(light) = (!d.glows).then(crate::vegas_particles::light).flatten() {
+            for (c, p) in self.colors.iter_mut().zip(&self.positions) {
+                let l = light.at(Vec3::from_array(*p));
+                *c = [c[0] * l[0], c[1] * l[1], c[2] * l[2], c[3]];
+            }
+        }
         self.normals.resize(self.positions.len(), back.to_array());
         self.trim();
         trim(&mut self.points);
@@ -1578,6 +1585,7 @@ mod tests {
             name: "test".into(),
             max: 0,
             material: default(),
+            glows: false,
             look: nvf_assets::material_anim::Look::stored([0.0; 3], 1.0, 1.0),
             emitter: Emitter {
                 frame: Affine3A::IDENTITY,

@@ -564,6 +564,7 @@ impl From<&NifSurfaceBlendColour> for NifSurfaceBlendKey {
             // Hair is never blended into the landscape.
             hair: false,
             outfit: false,
+            cloth: false,
             vegas: s.vegas_rule > 0.0 && s.metal_gain == 0.0 && s.emissive_rule.w < 0.5,
             vegas_map: crate::vegas_materials::mapped(s.vegas_rule) && s.metal_gain == 0.0 && s.emissive_rule.w < 0.5,
             // A soft distance, as in the ordinary type's key (NVF_SOFT_FADE, #2868).

@@ -6,6 +6,30 @@ or NVForever authors. Vegas Shaders is GPL-3.0-or-later with additional terms
 (`LICENSE-VegasShaders.md`); this code carries both. It must not be offered to NVForever itself:
 Vegas Shaders builds on reverse-engineered game code, which NVForever's rules keep out.
 
+## 0. The menu
+
+**O** opens it (`Control::VegasShadersMenu`, a key of the Controls page like any other), as in Vegas
+Shaders: every effect on the left with its switch, its values on the right with a slider, a number
+to type and a reset, tabs for by day, at night and indoors where a value differs, and a search.
+"As it comes" puts everything as Vegas Shaders 1.1.8 has it when it is installed (`vegas_menu.rs`
+`SHIPS`); "Use my Vegas Shaders settings" reads the player's own `VegasShaders.toml` or
+`NewVegasReloaded.dll.toml` from the game's Data or a mod.
+
+- **One table** (`engine/nvf-assets/src/vegas_values.rs`): every value's section, key, label, starts,
+  bounds and note, and the pages. `P::X.v()` reads one anywhere in the engine. It makes
+  `vegas_values.wesl` (`VEGAS_WRITE=1 cargo test -p nvf-assets --lib vegas_values`; the test fails
+  while the two differ), so a shader reads `val(vv::X)` from `globals.vegas.values`, already blended
+  between day and night. There is room for 512.
+- **The file** is `VegasShaders.toml` in NVForever's folder, under Vegas Shaders' own sections and
+  keys (`vegas_settings.rs`). Saving changes only the lines that differ; comments and settings the
+  port does not know stay. Numbers whose start differs here (four of them, `file_scale`) are turned
+  as they are read and written.
+- **Switches**: the twelve effects ported first are rows of the Graphics page and are kept with
+  NVForever's settings; the rest are `Enabled` values of the table and are in the menu alone.
+  Materials and Cloth take effect at the next start; everything else at once.
+- What only Physical lighting has light for (Ambient Light, Volumetric Light, Reflections, Tone
+  Mapping, Bloom and the pages of section 1) does nothing without it.
+
 ## 1. Objects and materials (`vegas-materials`)
 
 Settings > Graphics > Lighting and Effects > **Vegas Shaders materials (experimental)**. Off by
@@ -68,8 +92,8 @@ budget (a 32-bit problem), `_coat` maps and the micro-shadow.
 
 - **A normal map without an alpha** counts as a middling highlight mask (0.25). Vegas Shaders reads
   fully shiny there; NVForever found that makes beds and vending machines look wet.
-- **The overall light, ambient and roughness scales** (1.15, 0.5, 1.07) are left out: they were tuned
-  for Vegas Shaders' own tone mapping.
+- **The overall light, ambient and roughness scales** (1.15, 0.5, 1.07) start at 1 here: they were
+  tuned for Vegas Shaders' own tone mapping. The menu has them, and the file keeps its own numbers.
 - **Metal's reflections** are the engine's sky and room light at 0.75 times the class's share, not
   Vegas Shaders' own cube map.
 - `metal=mask` is the guess, as in Vegas Shaders 1.1.8 itself while no mask is bound.
@@ -103,10 +127,21 @@ greyed with the reason; its saved value is kept and acts again afterwards (`vega
 
 | Vegas Shaders | NVForever |
 |---|---|
-| God rays (code mod) | Sun shafts |
-| Sharpening (code mod) | Sharpening |
+| God Rays | Sun shafts |
+| Volumetric Light | Volumetric light, Sun shafts |
+| Ambient Light, Ambient Occlusion | Ambient occlusion |
+| Ambient Light, Bounce Light | Screen-space bounce light |
+| Volumetric Clouds | Volumetric clouds, Cloud shadows, the weather's flat cloud layers |
+| Heat Haze | Heat haze |
+| Sharpening | Sharpening |
+| Bloom | Bloom |
+| Tone Mapping | the tonemapping preset's curve |
+| Flashlight | the flashlight's look (Tweaks) and BetterFlashlightNVSE.ini |
+| Underwater | the under-water fog and the caustics seen from below |
+| Water | the shape and shading of Enhanced water |
+| Skin | Subsurface scattering's shading of skin |
 | Materials (`vegas-materials`) | Physical lighting's own outfit classes and dry desert calibration (no row of their own) |
-| Fog patches (`vegas-fog`) | Desert haze, Aerial perspective |
+| Fog (`vegas-fog`) | Desert haze, Aerial perspective |
 | Rain wetness (`vegas-materials`) | The engine's puddles on level ground (no row of their own) |
 
 A new port that takes over a row adds itself there.
@@ -153,16 +188,20 @@ and measured per 60th of a second, so the frame rate does not change it.
 
 ## 7. Skin
 
-Skin's shading is not replaced. NVForever's Subsurface scattering row does the same job by the same
-published methods (diffusion fitted to measured skin by curvature, two highlight lobes at 0.028
-head on, light through thin parts, a blur on the screen). Rain on skin is ported (section 5). The
-table's `sss` classes are not read.
+Its page's switch, with the materials switch on. In `sss.wesl` `vegas_skin` takes the place of the
+engine's: Vegas Shaders' two highlights (a tight oily one and a broad one), light that spreads by
+curvature, warm shadow edges, light through ears. The engine's Subsurface scattering row must be on:
+it finds the skin and its curvature. Rain on skin is in section 5.
 
 ## 8. Water
 
-Water is not replaced. NVForever's Mirrored water, Water reflections and Water effects rows do what
-Vegas Shaders' water does (reflections, waves, darkening with depth, soft shores, caustics and
-haze under water), and also caustics seen from above, currents and placed pools.
+Its page's switch. `water.wesl` takes Vegas Shaders' waves (`vegas_waves`), its sparkle, how light
+is lost with depth, murk, Schlick reflection and soft shores; the engine's mirrored picture and
+sky reflection are what it reflects.
+
+**Under water** (Underwater's page; `vegas_finish.wesl` `submerged`): the view wavers, light plays on
+the bottom, rays come down, and it darkens and thickens with distance and depth. The net of light is
+worked out by the shader; Vegas Shaders reads a picture.
 
 ## 9. Snow on the ground
 
@@ -181,8 +220,8 @@ default, and act at once.
   3D grid and no shadows cast through it. On a clear noon it shows only far away.
 - **Dust motes**: specks seen where a lamp's light falls, from the eight nearest lamps.
 - **Gun smoke** (`vegas_smoke.rs`): up to 32 puffs, a burst and a trail from the barrel per shot,
-  lit by the sun, the room, its lamps and the flash. Beams, flames and energy weapons make none. Not
-  ported: barrel glow, sparks, heat shimmer, the blast's ripple and the haze that fills a room.
+  lit by the sun, the room, its lamps and the flash. Beams, flames and energy weapons make none. The
+  barrel glows and shimmers when hot, sparks fly, a blast ripples the air, and rooms fill with haze.
 
 ## 11. Camera looks
 
@@ -229,17 +268,74 @@ the lamp within 72:
 - fires, candles, warm flickers: redder as they dip, as bright as before.
 - indoors, the room's flat light down to 0.72 with three or more lit lamps near.
 
-The hood and the fill go to the shader in bits 8 to 10 of the light's flags (`NvfLampShapes`,
+The hood and the fill go to the shader in bits 8 to 15 of the light's flags (`NvfLampShapes`,
 engine/vendor/README.md), read by the Physical lighting patch in `lights/display_shader.rs`.
 
 Different from Vegas Shaders: water, people's skin, bounced light and light in the air do not know
 the hoods.
 
-## 14. Not ported
+**Sun Shadows** (its own page): a share of the sun's or moon's light comes through its shadows
+(Darkness 0.75; 0.65 on a night without a moon). It travels in the same bits of the sun's flags.
 
-- Cloth in the wind: objects here have no vertex stage of their own, and it would have to be added
-  to every pass (picture, depth, shadows, motion). It is off by default in Vegas Shaders.
-- Particles lit by the scene, rain and snow as GPU particles, and the flashlight's beam.
+## 14. Light worked out on the screen
 
-The screen effects after tone mapping are a separate code mod (`vegas-shaders-nvf`) that needs no
-engine change. Its `COMPATIBILITY.md` lists every Vegas Shaders effect and what does its job here.
+`vegas_light.rs` and `vegas_light.wesl`, on the picture's linear light before bloom and tone mapping,
+each at half size, smoothed along the surfaces, then laid on. Physical lighting only.
+
+- **Ambient Occlusion** and **Bounce Light**, or both as **Ambient Light**: horizon-based occlusion
+  (two lines, four steps each way) and eight samples of the lit surfaces near by. Surfaces' slopes
+  come from the depth. Skylighting, the light grid and the ray-traced versions are not ported.
+- **Volumetric Light**: 16 steps along each line of sight, each read against the sun's or moon's
+  shadow maps; adds light and dims by the shaded air. Terrain and clouds beyond the shadow maps cast
+  nothing in it. The ray-traced version, which Vegas Shaders has on with its DXVK build, is denser.
+- **Reflections**: rays from wet ground and walls (by the rain's cover map, section 5), dry ground and
+  floors, 24 growing steps, the sky where nothing is met. No cube of the surroundings and no
+  per-material mirror: Physical lighting's reflections and the engine's own row have those.
+- **The clouds' shade** (section 15).
+
+## 15. Clouds
+
+`vegas_clouds.rs`, `vegas_clouds.wesl` and `vegas_clouds_show.wesl`: Vegas Shaders' own march, noise and
+numbers. A quarter-size picture each frame fills one of four pixels of a half-size one that is kept,
+turned with the view and carried with the wind; a sphere round the eye shows it over the sky and
+under everything else. A picture from above, 256 pixels wide, gives the shade on the ground. The
+sky they fill goes by the weather's class, eased over 20 seconds. Not ported: measuring the
+weather's own cloud textures, the physical sky's light on them, and clouds in the water's mirror.
+
+## 16. The finish
+
+`vegas_finish.rs` and `vegas_finish.wesl`, up to five passes after the engine's grade and before
+section 11's: the air (near fog, heat haze, under water, the flashlight's beam), the sun (rays, glare),
+the lens (depth of field, sharpening, water on the lens, low health), and the grade (exposure, colour
+tables, Coloring, Cinema, Image Adjust, sky dither). They took over from the code mod
+`vegas-shaders-nvf`, which is no longer needed; with both on, the effects double.
+
+- **Tone Mapping** and **Bloom** (`vegas_tone.rs`) run before the engine's tone mapping and hold it
+  back: Vegas Shaders' twelve curves and its bloom of up to eight levels.
+- **Exposure**: the classic one, measured at 100 places and followed at an eye's pace. The eye
+  adaptation mode, white balance and histogram are not ported.
+- **Color Tables** (`vegas_lut.rs`): `.cube` files and strip pictures, by day, by night and indoors,
+  from `VegasShaders\LUTs` in NVForever's folder or Vegas Shaders' own folder in Data.
+- **Flashlight**: the engine's light with Vegas Shaders' colour, reach, width and place, and its beam in
+  the air. The beam knows no shadows.
+
+## 17. Particles, drops and cloth
+
+- **Particles** (`vegas_particles.rs`): smoke, dust, blood and debris take the light of the sky or the
+  room, the nearest 24 lamps and the sun, without shadows. Flames and flashes stay as they are.
+- **Drops and Flakes** (`vegas_drops.rs`): up to 262,144 squares placed by the vertex shader from
+  their number and the time; they land on the cover map's surfaces and splash. The picture's own
+  rain and snow (section 6) rest meanwhile. Unlit by lamps.
+- **Cloth** (`cloth_wind.rs`, `vegas_cloth.rs`): flags, banners, curtains, tarps and tents, by their
+  texture's name. How loose each corner is, by its height, is baked into `UV_1`; bevy_pbr's `nvf_cloth`
+  moves it in every pass alike. Worn coats and capes are not ported.
+
+## 18. Not ported
+
+- Blood: the fluid simulation, blood on hands and weapons. Footprints. World surface detail (moss,
+  rust, damp at the waterline). Sleeves pulled in under the Pip-Boy.
+- Worn cloth and its walking simulation.
+- Everything ray traced or path traced: NVForever has its own rows for those.
+- Anti-aliasing and upscaling (TAA, SMAA, FXAA, FSR, DLSS), HDR output, parallax, and the softness of
+  shadow edges: the engine's rows do these.
+- Repairs to the original engine, which this one does not need.

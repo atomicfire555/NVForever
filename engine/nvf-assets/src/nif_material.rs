@@ -1056,6 +1056,8 @@ pub struct NifSurface {
     /// [`NifSurface::metal_gain`], which wins: only an authored material has one, and those keep
     /// their own values.
     pub vegas_rule: f32,
+    /// Its corners' looseness is in the mesh (`cloth_wind::bake`).
+    pub cloth: bool,
     /// The shape's material without an authored set (#2981, `crate::authored::LegacyLook`),
     /// kept for shapes that may take one, so a change of diffuse can apply the new one's set
     /// or go back; `None` for every other material. CPU only.
@@ -1324,6 +1326,7 @@ impl Default for NifSurface {
             lod_terrain: false,
             metal_gain: 0.0,
             vegas_rule: 0.0,
+            cloth: false,
             legacy: None,
             actor_clip_glow_path: None,
             actor_clip_glow_image: None,
@@ -1375,6 +1378,8 @@ pub struct NifSurfaceKey {
     pub outfit: bool,
     /// Drawn with Vegas Shaders' materials (`NifSurface::vegas_rule` set).
     pub vegas: bool,
+    /// Cloth that moves in the wind ([`NifSurface::cloth`]).
+    pub cloth: bool,
     /// It has a Vegas Shaders `_rmaos` map in the metallic-roughness slot, whose channels mean
     /// other things than Bevy reads there.
     pub vegas_map: bool,
@@ -1426,6 +1431,7 @@ impl NifSurfaceKey {
             eye: surface.eye,
             hair: surface.hair,
             outfit: surface.outfit_kind > 0.5,
+            cloth: surface.cloth,
             vegas: surface.vegas_rule > 0.0 && surface.metal_gain == 0.0 && surface.emissive_rule.w < 0.5,
             vegas_map: crate::vegas_materials::mapped(surface.vegas_rule) && surface.metal_gain == 0.0 && surface.emissive_rule.w < 0.5,
             soft: surface.soft.x > 0.0,
@@ -1459,11 +1465,15 @@ impl MaterialExtension for NifSurface {
     fn specialize(
         _: &MaterialExtensionPipeline,
         descriptor: &mut RenderPipelineDescriptor,
-        _: &MeshVertexBufferLayoutRef,
+        layout: &MeshVertexBufferLayoutRef,
         key: MaterialExtensionKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
         nif_prepass(descriptor, key.mesh_key);
         shadow_both_sides(descriptor, key.mesh_key, key.bind_group_data.shadow_both_sides);
+        // Cloth in the wind (cloth_wind.rs), the same in every pass.
+        if key.bind_group_data.cloth && layout.0.contains(Mesh::ATTRIBUTE_UV_1) {
+            descriptor.vertex.shader_defs.extend([crate::cloth_wind::DEF.into(), "NVF_VEGAS_FRAME".into()]);
+        }
         // HDR output (nvforever hdr.rs): hot light keeps the strength it emits above white.
         if key.bind_group_data.hdr {
             if let Some(fragment) = descriptor.fragment.as_mut() {
@@ -2014,6 +2024,7 @@ impl Plugin for NifMaterialPlugin {
         // and by this crate's nif_material.wesl only with TERRAIN_ANTI_TILING.
         load_internal_asset!(app, crate::terrain_sampling::SAMPLING_SHADER, "terrain_sampling.wesl", |s, _| Shader::from_wesl(s, "embedded://nvf_assets/terrain_sampling.wesl"));
         load_internal_asset!(app, crate::terrain_sampling::PBR_SHADER, "terrain_pbr.wesl", |s, _| Shader::from_wesl(s, "embedded://nvf_assets/terrain_pbr.wesl"));
+        load_internal_asset!(app, crate::vegas_values::HANDLE, "vegas_values.wesl", |s, _| Shader::from_wesl(s, "embedded://nvf_assets/vegas_values.wesl"));
         load_internal_asset!(app, crate::terrain_macro::MACRO_SHADER, "terrain_macro.wesl", |s, _| Shader::from_wesl(s, "embedded://nvf_assets/terrain_macro.wesl"));
         // Every 3D camera gets the view transmission texture, as each one had before Bevy
         // 0.20 made `ScreenSpaceTransmission` opt-in: the refraction here and the water

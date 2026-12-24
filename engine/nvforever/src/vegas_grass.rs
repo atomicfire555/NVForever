@@ -5,13 +5,9 @@
 //! Vegas Shaders ships them; the reach (100 units) is in grass.wesl.
 use bevy::prelude::*;
 use bevy::render::globals::VegasFrame;
+use nvf_assets::vegas_values::P;
 use nvf_play::player::Player;
 
-const STANDING: f32 = 120.0;
-const RUNNING: f32 = 150.0;
-const RUN_SPEED: f32 = 300.0;
-const SPRING_BACK: f32 = 0.5;
-const POSITION_LAG: f32 = 0.08;
 /// Faster than this (units per second) is a teleport or a load.
 const TELEPORT: f32 = 2000.0;
 
@@ -33,16 +29,17 @@ impl Bend {
         if let Some(p) = feet {
             let speed = self.last.map_or(0.0, |l| (p - l).truncate().length() / dt);
             let jumped = speed > TELEPORT;
-            target = STANDING + (RUNNING - STANDING) * (if jumped { 0.0 } else { speed / RUN_SPEED }).min(1.0);
+            let standing = P::GrassStanding.v();
+            target = standing + (P::GrassRunning.v() - standing) * (if jumped { 0.0 } else { speed / P::GrassSpeed.v() }).min(1.0);
             if !self.held || jumped {
                 self.centre = p;
                 self.held = true;
             }
-            self.centre += (p - self.centre) * (dt / POSITION_LAG).min(1.0);
+            self.centre += (p - self.centre) * (dt / P::GrassLag.v().max(1e-3)).min(1.0);
         }
         self.last = feet;
         if self.held {
-            self.push += (target - self.push) * (dt / SPRING_BACK).min(1.0);
+            self.push += (target - self.push) * (dt / P::GrassBack.v()).min(1.0);
             if feet.is_none() && self.push < 0.05 {
                 *self = Self::default();
             }
@@ -56,7 +53,7 @@ impl Bend {
 }
 
 fn follow(time: Res<Time>, player: Option<Res<Player>>, sky: Option<Res<crate::sky::SkyState>>, mut bend: Local<Bend>, mut out: ResMut<VegasFrame>) {
-    let feet = player.as_deref().filter(|_| sky.as_deref().is_some_and(|s| s.interior.is_none())).map(|p| Vec3::from(p.feet));
+    let feet = player.as_deref().filter(|_| P::GrassBends.on() && sky.as_deref().is_some_and(|s| s.interior.is_none())).map(|p| Vec3::from(p.feet));
     out.bend_before = out.bend;
     bend.step(feet, time.delta_secs());
     out.bend = bend.uniform();
@@ -83,12 +80,12 @@ mod tests {
         for _ in 0..600 {
             b.step(Some(Vec3::ZERO), 1.0 / 60.0);
         }
-        assert!((b.push - STANDING).abs() < 0.1);
-        assert!((b.uniform().w - STANDING / 180.0).abs() < 1e-3);
+        assert!((b.push - 120.0).abs() < 0.1);
+        assert!((b.uniform().w - 120.0 / 180.0).abs() < 1e-3);
         for i in 0..600 {
             b.step(Some(Vec3::X * i as f32 * 10.0), 1.0 / 60.0);
         }
-        assert!((b.push - RUNNING).abs() < 0.1);
+        assert!((b.push - 150.0).abs() < 0.1);
         for _ in 0..600 {
             b.step(None, 1.0 / 60.0);
         }

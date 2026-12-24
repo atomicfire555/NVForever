@@ -23,17 +23,9 @@ use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
 use bevy::render::view::{ExtractedView, ViewTarget};
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 use fnv_world::sky::{ColorType, Weather};
+use nvf_assets::vegas_values::P;
 
-/// The storm's speed with no wind and at the weather's full wind (units a second), and how
-/// fast it builds and settles (a share a second).
-const STORM_CALM: f32 = 700.0;
-const STORM_FULL: f32 = 2000.0;
-const STORM_FADE: f32 = 0.25;
-/// Motion blur: turns under this many degrees (squared) a 60th of a second are left alone, the
-/// most a turn counts, and the blur's scale.
-const BLUR_CUT: f32 = 15.0;
-const BLUR_MOST: f32 = 24.0;
-const BLUR_SCALE: f32 = 4.0;
+
 /// WTHR DATA classification: Cloudy, Rainy, Snow.
 const CLOUDY: u8 = 2;
 const RAINY: u8 = 4;
@@ -67,15 +59,20 @@ pub struct VegasScreen {
     pub smoke: Vec4,
     pub smoke_ball: Vec4,
     pub flash: Vec4,
+    pub gun: Vec4,
+    pub gun_out: Vec4,
+    pub gun_air: Vec4,
     pub lamps: [Vec4; LAMPS],
     pub lamp_light: [Vec4; LAMPS],
     pub puffs: [Vec4; crate::vegas_smoke::MOST],
     pub puff_look: [Vec4; crate::vegas_smoke::MOST],
+    pub sparks: [Vec4; crate::vegas_smoke::SPARKS],
+    pub spark_from: [Vec4; crate::vegas_smoke::SPARKS],
 }
 
 impl VegasScreen {
     fn draws(&self) -> bool {
-        self.amount.xyz().max_element() > 0.0 || self.turn.xy() != Vec2::ZERO || self.fog.x + self.fog.y > 0.0 || self.motes.z > 0.0 || self.smoke.x > 0.0
+        self.amount.xyz().max_element() > 0.0 || self.turn.xy() != Vec2::ZERO || self.fog.x + self.fog.y > 0.0 || self.motes.z > 0.0 || self.smoke.xyz().max_element() > 0.01 || self.gun.w > 0.004 || self.gun_air.xy().max_element() > 0.02
     }
 }
 
@@ -101,13 +98,14 @@ fn share(sky: &SkyState, test: impl Fn(&Weather) -> bool) -> f32 {
     })
 }
 
-/// The turn (degrees a 60th of a second; yaw, pitch) the blur takes from a frame's.
-fn turn_step(turn: Vec2, dt: f32) -> Vec2 {
+/// The turn (degrees a 60th of a second; yaw, pitch) the blur takes from a frame's: one under
+/// `cut` (squared) is left alone.
+fn turn_step(turn: Vec2, dt: f32, cut: f32) -> Vec2 {
     if dt <= 0.0 {
         return Vec2::ZERO;
     }
     let t = turn / (dt * 60.0);
-    if t.length_squared() < BLUR_CUT { Vec2::ZERO } else { t }
+    if t.length_squared() < cut { Vec2::ZERO } else { t }
 }
 
 /// A 0..255 display colour as linear light.
@@ -115,20 +113,22 @@ fn linear(bytes: [f32; 3]) -> Vec3 {
     Vec3::from(bytes.map(|b| (b / 255.0).clamp(0.0, 1.0).powf(2.2)))
 }
 
-/// Vegas Shaders' fog density by the hour (BaseDensity 0.2, half of it gone at noon), and what
-/// is even in it: its thickening while the sun rises or sets (SunriseSunsetBoost 0.3) and its
-/// share of the weather's fog (near, far; WeatherImpact 0.5). `day` 0 night to 1 day.
+/// Vegas Shaders' fog density by the hour (BaseDensity, a share of it gone at noon), and what
+/// is even in it: its thickening while the sun rises or sets (SunriseSunsetBoost) and its
+/// share of the weather's fog (near, far; WeatherImpact). `day` 0 night to 1 day.
 fn fog_density(hour: f32, day: f32, weather: Option<(f32, f32)>) -> (f32, f32) {
     let noon = 1.0 - ((hour - 12.0).abs() / 6.0).min(1.0);
     let end = crate::sky::SKY_DEPTH_FROM;
     let hazy = weather.map_or(0.0, |(near, far)| (((1.0 - far / end).clamp(0.0, 1.0) + (1.0 - near / end).clamp(0.0, 1.0)) / 2.0).powi(2) / 2.0);
-    (0.2 * (1.0 - 0.5 * noon), 0.3 * (day.clamp(0.0, 1.0) * std::f32::consts::PI).sin().max(0.0) + 0.5 * hazy)
+    let day = day.clamp(0.0, 1.0);
+    let night = 1.0 + (P::FogNightThick.v() - 1.0) * (1.0 - day);
+    (P::FogBase.v() * (1.0 - P::FogNoon.v() * noon) * night, (P::FogDawn.v() * (day * std::f32::consts::PI).sin().max(0.0) + P::FogWeather.v() * hazy) * night)
 }
 
-/// The lamps nearest the eye, as the shader takes them: from the eye with their reach, and
-/// their colour at its brightest channel 1.
-fn nearest(mut lamps: Vec<(Vec3, f32, Vec3)>) -> ([Vec4; LAMPS], [Vec4; LAMPS], usize) {
-    lamps.retain(|(at, reach, light)| *reach > 0.0 && light.max_element() > 0.0 && at.length() - reach < 250.0 && at.length() < LAMP_REACH);
+/// The lamps nearest the eye whose light comes within `far` of it, as the shader takes them:
+/// from the eye with their reach, and their colour at its brightest channel 1.
+fn nearest(mut lamps: Vec<(Vec3, f32, Vec3)>, far: f32) -> ([Vec4; LAMPS], [Vec4; LAMPS], usize) {
+    lamps.retain(|(at, reach, light)| *reach > 0.0 && light.max_element() > 0.0 && at.length() - reach < far && at.length() < LAMP_REACH);
     lamps.sort_by(|a, b| a.0.length_squared().total_cmp(&b.0.length_squared()));
     lamps.truncate(LAMPS);
     let mut out = ([Vec4::ZERO; LAMPS], [Vec4::ZERO; LAMPS], lamps.len());
@@ -175,7 +175,7 @@ pub(crate) fn follow(
     time: Res<Time<Virtual>>,
     graphics: Res<Graphics>,
     control: Option<Res<nvf_play::control::PlayerControl>>,
-    frame: Option<Res<VegasFrame>>,
+    mut frame: Option<ResMut<VegasFrame>>,
     smoke: Option<Res<crate::vegas_smoke::GunSmoke>>,
     points: Query<(&GlobalTransform, &PointLight, Option<&InheritedVisibility>)>,
     mut cams: Query<(&GlobalTransform, &Projection, &Camera, &mut VegasScreen), With<FlyCam>>,
@@ -188,10 +188,17 @@ pub(crate) fn follow(
     let dt = time.delta_secs();
     let rotation = gt.compute_transform().rotation;
     let outdoors = sky.interior.is_none();
-    let to = if outdoors && graphics.vegas_sandstorm { share(&sky, storms) } else { 0.0 };
-    st.storm = if outdoors { st.storm + (to - st.storm).clamp(-STORM_FADE * dt, STORM_FADE * dt) } else { 0.0 };
-    let snow = if outdoors && graphics.vegas_snow { share(&sky, |w| w.classification & SNOW != 0) } else { 0.0 };
+    let forced = |p: P, by: f32| if p.on() { 1.0 } else { by };
+    let to = if outdoors && graphics.vegas_sandstorm { forced(P::StormForce, share(&sky, storms)) } else { 0.0 };
+    let fade = P::StormFade.v() * dt;
+    st.storm = if outdoors { st.storm + (to - st.storm).clamp(-fade, fade) } else { 0.0 };
+    if let Some(f) = frame.as_deref_mut() {
+        f.air.x = st.storm;
+    }
+    let snow = if outdoors && graphics.vegas_snow { forced(P::SnowForce, share(&sky, |w| w.classification & SNOW != 0)) } else { 0.0 };
     let rain = frame.as_deref().map_or(0.0, |f| f.wet.z);
+    // Drops and flakes in the world itself take the place of these (vegas_drops.rs).
+    let (rain, snow) = if P::FallOn.on() { (0.0, 0.0) } else { (rain, snow) };
 
     // The mean of this turn and the two before, as texels of the picture.
     let (yaw, pitch, _) = rotation.to_euler(EulerRot::YXZ);
@@ -201,12 +208,14 @@ pub(crate) fn follow(
         let t = last - angles;
         Vec2::new((t.x + 180.0).rem_euclid(360.0) - 180.0, t.y)
     });
-    turn = if graphics.vegas_motion_blur && first_person { turn_step(turn, dt) } else { Vec2::ZERO };
+    let [blurs, scale, cut, most] =
+        if first_person { [P::BlurFirst, P::BlurFirstScale, P::BlurFirstCut, P::BlurFirstMost] } else { [P::BlurThird, P::BlurThirdScale, P::BlurThirdCut, P::BlurThirdMost] };
+    turn = if graphics.vegas_motion_blur && blurs.on() { turn_step(turn, dt, cut.v()) } else { Vec2::ZERO };
     let mean = (turn + st.turns[0] + st.turns[1]) / 3.0;
     st.turns = [turn, st.turns[0]];
     st.angles = Some(angles);
     let size = camera.physical_viewport_size().map_or(Vec2::new(1920.0, 1080.0), |s| s.as_vec2()).max(Vec2::ONE);
-    let blur = mean.clamp(Vec2::splat(-BLUR_MOST), Vec2::splat(BLUR_MOST)) * BLUR_SCALE / size;
+    let blur = mean.clamp(Vec2::splat(-most.v()), Vec2::splat(most.v())) * scale.v() / size;
 
     let py = 1.0 / (p.fov * 0.5).tan().max(1e-4);
     let eye = gt.translation();
@@ -227,11 +236,13 @@ pub(crate) fn follow(
     // Dust in the lamps' light: the air moves about 5 units a second, a little upward.
     let (mut lamps, mut lamp_light, mut lit) = ([Vec4::ZERO; LAMPS], [Vec4::ZERO; LAMPS], 0);
     let (drawn, flash) = smoke.as_deref().map(|s| s.draw()).unwrap_or_default();
-    if graphics.vegas_dust_motes {
-        st.drift = (st.drift + Vec3::new(4.2, 1.5, 2.4) * dt).rem_euclid(Vec3::splat(MOTES_WRAP));
-        st.clock = (st.clock + dt / 40.0).fract();
+    let motes = graphics.vegas_dust_motes && if outdoors { P::MotesOut.on() } else { P::MotesIn.on() };
+    if motes {
+        let pace = P::MotesDrift.v() * dt;
+        st.drift = (st.drift + Vec3::new(4.2, 1.5, 2.4) * pace).rem_euclid(Vec3::splat(MOTES_WRAP));
+        st.clock = (st.clock + pace / 40.0).fract();
     }
-    if graphics.vegas_dust_motes || !drawn.is_empty() {
+    if motes || !drawn.is_empty() {
         // A lamp behind the eye lights the air before it too. (`ViewVisibility` is cleared at
         // some point of this schedule and not yet set again.)
         let near = points.iter().filter(|(_, l, seen)| l.intensity > 0.0 && seen.is_none_or(|v| v.get()));
@@ -239,12 +250,20 @@ pub(crate) fn follow(
             let c = l.color.to_linear();
             (g.translation() - eye, l.range, Vec3::new(c.red, c.green, c.blue))
         });
-        (lamps, lamp_light, lit) = nearest(near.collect());
+        (lamps, lamp_light, lit) = nearest(near.collect(), P::MotesFar.v());
     }
-    let lit = if graphics.vegas_dust_motes { lit } else { 0 };
+    let lit = if motes { lit } else { 0 };
     let (mut puffs, mut puff_look) = ([Vec4::ZERO; crate::vegas_smoke::MOST], [Vec4::ZERO; crate::vegas_smoke::MOST]);
     for (i, (at, look)) in drawn.iter().enumerate().take(crate::vegas_smoke::MOST) {
         (puffs[i], puff_look[i]) = (*at, look.truncate().extend(lamplight(at.truncate() - eye, &lamps, &lamp_light)));
+    }
+    let (mut sparks, mut spark_from, mut many) = ([Vec4::ZERO; crate::vegas_smoke::SPARKS], [Vec4::ZERO; crate::vegas_smoke::SPARKS], 0);
+    let (mut gun, mut room) = (crate::vegas_smoke::Gun::default(), 0.0);
+    if let Some(s) = smoke.as_deref().filter(|_| graphics.vegas_gun_smoke) {
+        for (i, (at, from)) in s.sparks().enumerate().take(sparks.len()) {
+            (sparks[i], spark_from[i], many) = (at, from, i + 1);
+        }
+        (gun, room) = (s.gun(), s.room());
     }
     *out = VegasScreen {
         amount: Vec4::new(st.storm, rain, snow, p.near),
@@ -252,7 +271,7 @@ pub(crate) fn follow(
         right: (rotation * Vec3::X).extend(eye.x),
         up: (rotation * Vec3::Y).extend(eye.y),
         back: (rotation * Vec3::Z).extend(eye.z),
-        turn: Vec4::new(blur.x, blur.y, STORM_CALM + (STORM_FULL - STORM_CALM) * wind.w.clamp(0.0, 1.0), 0.0),
+        turn: Vec4::new(blur.x, blur.y, P::StormCalm.v() + (P::StormSpeed.v() - P::StormCalm.v()) * wind.w.clamp(0.0, 1.0), 0.0),
         wind: level.extend(0.0),
         sun: sky.sun_dir().normalize_or(Vec3::Y).extend(if outdoors { day } else { 0.0 }),
         sun_light: sunlight.extend(0.0),
@@ -261,15 +280,20 @@ pub(crate) fn follow(
         fog: Vec4::new(density, thicker, overcast, day),
         fog_colour: ((fog + horizon) * 0.5).extend(0.0),
         horizon: horizon.extend(0.0),
-        motes: Vec4::new(if graphics.vegas_dust_motes { 0.5 } else { 0.0 }, st.clock, lit as f32, 2.0 / (py * size.y)),
+        motes: Vec4::new(if motes { P::MotesMany.v() } else { 0.0 }, st.clock, lit as f32, 2.0 / (py * size.y)),
         motes_eye: (eye - st.drift).rem_euclid(Vec3::splat(MOTES_WRAP)).extend(0.0),
-        smoke: Vec4::new(drawn.len().min(crate::vegas_smoke::MOST) as f32, 0.0, 0.0, 0.0),
+        smoke: Vec4::new(drawn.len().min(crate::vegas_smoke::MOST) as f32, room, many as f32, 0.0),
         smoke_ball: ball(&drawn),
         flash,
+        gun: gun.muzzle,
+        gun_out: gun.out,
+        gun_air: gun.shimmer,
         lamps,
         lamp_light,
         puffs,
         puff_look,
+        sparks,
+        spark_from,
     };
 }
 
@@ -424,11 +448,11 @@ mod tests {
 
     #[test]
     fn only_a_fast_turn_blurs_and_the_frame_rate_does_not_matter() {
-        assert_eq!(turn_step(Vec2::new(3.0, 0.0), 1.0 / 60.0), Vec2::ZERO);
-        let slow = turn_step(Vec2::new(10.0, 0.0), 1.0 / 30.0);
-        let fast = turn_step(Vec2::new(2.5, 0.0), 1.0 / 120.0);
+        assert_eq!(turn_step(Vec2::new(3.0, 0.0), 1.0 / 60.0, 15.0), Vec2::ZERO);
+        let slow = turn_step(Vec2::new(10.0, 0.0), 1.0 / 30.0, 15.0);
+        let fast = turn_step(Vec2::new(2.5, 0.0), 1.0 / 120.0, 15.0);
         assert!((slow - fast).length() < 1e-3 && (slow.x - 5.0).abs() < 1e-3);
-        assert_eq!(turn_step(Vec2::X, 0.0), Vec2::ZERO);
+        assert_eq!(turn_step(Vec2::X, 0.0, 15.0), Vec2::ZERO);
     }
 
     #[test]
@@ -453,15 +477,15 @@ mod tests {
     #[test]
     fn the_dust_takes_the_nearest_lamps() {
         let lamps = (0..20).map(|i| (Vec3::X * (20 - i) as f32 * 10.0, 300.0, Vec3::new(0.5, 0.25, 0.0))).chain([(Vec3::X * 900.0, 100.0, Vec3::ONE), (Vec3::X, 0.0, Vec3::ONE)]);
-        let (at, light, n) = nearest(lamps.collect());
+        let (at, light, n) = nearest(lamps.collect(), 250.0);
         assert_eq!((n, at[0].x, at[7].x), (8, 10.0, 80.0));
         assert_eq!(light[0], Vec4::new(1.0, 0.5, 0.0, 0.0));
-        assert_eq!(nearest(vec![(Vec3::X * 900.0, 100.0, Vec3::ONE)]).2, 0, "its light ends far off");
+        assert_eq!(nearest(vec![(Vec3::X * 900.0, 100.0, Vec3::ONE)], 250.0).2, 0, "its light ends far off");
     }
 
     #[test]
     fn a_lamp_lights_the_smoke_in_its_reach() {
-        let (at, light, _) = nearest(vec![(Vec3::X * 100.0, 200.0, Vec3::ONE)]);
+        let (at, light, _) = nearest(vec![(Vec3::X * 100.0, 200.0, Vec3::ONE)], 250.0);
         let near = lamplight(Vec3::X * 100.0, &at, &light);
         assert!((near - 0.35).abs() < 1e-3 && lamplight(Vec3::ZERO, &at, &light) < near);
         assert_eq!(lamplight(Vec3::X * -200.0, &at, &light), 0.0);

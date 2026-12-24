@@ -1,0 +1,495 @@
+//! Vegas Shaders' volumetric clouds (UNOFFICIAL port; vegas_clouds.wesl, docs/design/vegas-
+//! shaders.md) in place of the engine's own clouds, with their switch in the Vegas Shaders menu
+//! alone: a layer of cloud marched into a small picture that is kept from frame to frame, laid
+//! on the sky by a sphere round the eye ([`CloudShow`]), and a picture from above of the shade it
+//! throws, which vegas_light.rs lays on the ground. How much of the sky they fill follows the
+//! weather's class (pleasant, cloudy, rainy, snow), eased as the weather turns; the wind carries
+//! them, by the game's clock too when you wait or sleep. The engine's flat layers, volumetric
+//! clouds and cloud shadows rest meanwhile (`Graphics::volume`, `flat_shade`).
+//!
+//! The four noise pictures are Vegas Shaders' own (its tools/cloud_noise.cpp; assets/vegas).
+use crate::fly::FlyCam;
+use crate::sky::{CloudLayer, SkyState};
+use bevy::asset::RenderAssetUsages;
+use bevy::camera::visibility::NoFrustumCulling;
+use bevy::core_pipeline::{Core3d, Core3dSystems, FullscreenShader};
+use bevy::diagnostic::FrameCount;
+use bevy::light::{NotShadowCaster, NotShadowReceiver};
+use bevy::pbr::{MaterialPipeline, MaterialPipelineKey, MaterialPlugin};
+use bevy::math::DVec3;
+use bevy::mesh::MeshVertexBufferLayoutRef;
+use bevy::prelude::*;
+use bevy::render::extract_component::{ComponentUniforms, DynamicUniformIndex, ExtractComponent, ExtractComponentPlugin, UniformComponentPlugin};
+use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
+use bevy::render::globals::{GlobalsBuffer, GlobalsUniform};
+use bevy::render::render_asset::RenderAssets;
+use bevy::render::render_resource::binding_types::{sampler, texture_2d, texture_3d, uniform_buffer};
+use bevy::render::render_resource::{
+    AddressMode, AsBindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, CachedRenderPipelineId, ColorTargetState, ColorWrites, Extent3d,
+    FilterMode, FragmentState, MipmapFilterMode, Operations, PipelineCache, RenderPassColorAttachment, RenderPassDescriptor, RenderPipelineDescriptor, Sampler,
+    SamplerBindingType, SamplerDescriptor, ShaderStages, ShaderType, SpecializedMeshPipelineError, TextureDataOrder, TextureDimension, TextureFormat,
+    TextureSampleType, TextureUsages, TextureView,
+};
+use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
+use bevy::render::texture::GpuImage;
+use bevy::render::{RenderApp, RenderStartup};
+use bevy::shader::ShaderRef;
+use fnv_world::sky::{day_factor, ColorType, Weather};
+use nvf_assets::vegas_values::P;
+
+const LIGHT: TextureFormat = TextureFormat::Rgba16Float;
+const METRES: f32 = 1.0 / 70.0;
+/// The shade's picture, pixels a side (vegas_light.wesl reads the same number off the texture).
+const SHADE_SIDE: u32 = 256;
+/// Seconds over which the clouds follow a change of weather.
+const EASE: f32 = 20.0;
+
+/// The passes' values on a camera (vegas_clouds.wesl `Clouds`, the same fields in order).
+#[derive(Component, ExtractComponent, Clone, Copy, Default, Debug, ShaderType)]
+#[extract_app(bevy::render::RenderApp)]
+pub struct VegasClouds {
+    pub proj: Vec4,
+    pub right: Vec4,
+    pub up: Vec4,
+    pub back: Vec4,
+    pub was_right: Vec4,
+    pub was_up: Vec4,
+    pub was_back: Vec4,
+    pub eye: Vec4,
+    pub sun: Vec4,
+    pub sun_light: Vec4,
+    pub top: Vec4,
+    pub low: Vec4,
+    pub wind: Vec4,
+    pub tint: Vec4,
+    pub turn: Vec4,
+    pub tower: Vec4,
+}
+
+/// The pictures: the noise's four, this frame's march, the kept one, the next, and the shade.
+#[derive(Resource, ExtractResource, Clone)]
+#[extract_app(bevy::render::RenderApp)]
+pub struct VegasCloudPictures {
+    noise: [Handle<Image>; 4],
+    fresh: Handle<Image>,
+    kept: Handle<Image>,
+    next: Handle<Image>,
+    pub shade: Handle<Image>,
+    size: UVec2,
+}
+
+#[derive(Clone, Copy, Debug, Default, ShaderType)]
+pub struct Show {
+    sun: Vec4,
+    look: Vec4,
+}
+
+/// The clouds on the sky (vegas_clouds_show.wesl).
+#[derive(Asset, TypePath, AsBindGroup, Clone)]
+pub struct CloudShow {
+    #[texture(0)]
+    #[sampler(1)]
+    clouds: Handle<Image>,
+    #[uniform(2)]
+    show: Show,
+}
+
+impl Material for CloudShow {
+    fn fragment_shader() -> ShaderRef {
+        "embedded://nvforever/vegas_clouds_show.wesl".into()
+    }
+
+    fn alpha_mode(&self) -> AlphaMode {
+        AlphaMode::Premultiplied
+    }
+
+    /// After the sky's own parts and before everything else that is see-through.
+    fn depth_bias(&self) -> f32 {
+        crate::sky::SKY_SORT_BIAS + 20.0
+    }
+
+    fn enable_prepass() -> bool {
+        false
+    }
+
+    fn enable_shadows() -> bool {
+        false
+    }
+
+    fn specialize(_: &MaterialPipeline, descriptor: &mut RenderPipelineDescriptor, _: &MeshVertexBufferLayoutRef, _: MaterialPipelineKey<Self>) -> Result<(), SpecializedMeshPipelineError> {
+        descriptor.primitive.cull_mode = None;
+        Ok(())
+    }
+}
+
+#[derive(Component)]
+struct CloudSphere;
+
+/// Whether the clouds are on.
+pub fn wanted() -> bool {
+    P::CloudOn.on()
+}
+
+/// How a weather looks: how much of the sky is cloud, how rainy, and flat (below 0) or heaped.
+fn look_of(w: &Weather) -> Vec3 {
+    match w.classification {
+        c if c & 8 != 0 => Vec3::new(P::CloudSnowy.v(), 1.0, -0.4),
+        c if c & 4 != 0 => Vec3::new(P::CloudRainy.v(), 1.0, -0.4),
+        c if c & 2 != 0 => Vec3::new(P::CloudCloudy.v(), 0.0, 0.0),
+        _ => Vec3::new(P::CloudFair.v(), 0.0, 0.2),
+    }
+}
+
+/// Real seconds the clock jumped by between two hours of the day (waiting, sleeping): none for
+/// its own steps. A game day is 48 minutes (the time scale of 30).
+fn jumped(from: f32, to: f32) -> f32 {
+    let hours = (to - from).rem_euclid(24.0);
+    if (0.25..23.75).contains(&hours) { hours * 3600.0 / 30.0 } else { 0.0 }
+}
+
+fn noise(images: &mut Assets<Image>) -> [Handle<Image>; 4] {
+    let mut make = |bytes: &[u8], size: [u32; 3], mips: u32, dimension, format| {
+        let mut img = Image::new_uninit(Extent3d { width: size[0], height: size[1], depth_or_array_layers: size[2] }, dimension, format, RenderAssetUsages::RENDER_WORLD);
+        img.texture_descriptor.mip_level_count = mips;
+        img.texture_descriptor.usage = TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST;
+        img.data_order = TextureDataOrder::MipMajor;
+        img.data = Some(bytes.to_vec());
+        images.add(img)
+    };
+    use TextureDimension::{D2, D3};
+    use TextureFormat::{R8Unorm, Rgba8Unorm};
+    [
+        make(include_bytes!("../assets/vegas/cloud_weather.bin"), [512, 512, 1], 10, D2, Rgba8Unorm),
+        make(include_bytes!("../assets/vegas/cloud_shape.bin"), [128; 3], 8, D3, R8Unorm),
+        make(include_bytes!("../assets/vegas/cloud_detail.bin"), [32; 3], 6, D3, R8Unorm),
+        make(include_bytes!("../assets/vegas/cloud_noise.bin"), [64; 3], 7, D3, Rgba8Unorm),
+    ]
+}
+
+fn pictures(images: &mut Assets<Image>, size: UVec2, noise: [Handle<Image>; 4]) -> VegasCloudPictures {
+    let mut make = |size: UVec2| {
+        let mut img = Image::new_uninit(Extent3d { width: size.x, height: size.y, depth_or_array_layers: 1 }, TextureDimension::D2, LIGHT, RenderAssetUsages::RENDER_WORLD);
+        img.texture_descriptor.usage = TextureUsages::TEXTURE_BINDING | TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC | TextureUsages::COPY_DST;
+        images.add(img)
+    };
+    VegasCloudPictures { noise, fresh: make(size / 2), kept: make(size), next: make(size), shade: make(UVec2::splat(SHADE_SIDE)), size }
+}
+
+/// The kept picture's size for a view of `view` pixels: half each way, at most 1920 across.
+fn kept_size(view: UVec2) -> UVec2 {
+    let half = view.as_vec2() * 0.5;
+    let shrink = (1920.0 / half.x.max(1.0)).min(1.0);
+    // Even, so that each march pixel stands for four.
+    (half * shrink / 2.0).as_uvec2().max(UVec2::ONE) * 2
+}
+
+#[derive(Default)]
+struct Follow {
+    look: Option<Vec3>,
+    /// Metres the wind has carried them, z how far their shapes have changed.
+    wind: DVec3,
+    hour: f32,
+    was: Option<(Mat3, Vec2)>,
+    frame: u32,
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn follow(
+    mut commands: Commands,
+    (time, frames): (Res<Time<Virtual>>, Res<FrameCount>),
+    sky: Option<Res<SkyState>>,
+    under: Option<Res<crate::underwater::CameraSubmerged>>,
+    curve: (Option<Res<crate::tone_presets::TonePresets>>, Option<Res<nvf_play::creator::CreatorMenu>>),
+    suns: Query<&GlobalTransform, (With<crate::sky::Sun>, With<DirectionalLight>)>,
+    mut cams: Query<(Entity, &GlobalTransform, &Projection, &Camera, Option<&mut VegasClouds>), With<FlyCam>>,
+    spheres: Query<(Entity, &MeshMaterial3d<CloudShow>, &Transform), With<CloudSphere>>,
+    made: Option<Res<VegasCloudPictures>>,
+    (mut images, mut meshes, mut materials): (ResMut<Assets<Image>>, ResMut<Assets<Mesh>>, ResMut<Assets<CloudShow>>),
+    mut st: Local<Follow>,
+) {
+    let cam = cams.iter_mut().next();
+    let outdoors = sky.as_deref().is_some_and(|s| s.interior.is_none()) && !under.is_some_and(|u| u.0);
+    let (Some(sky), Some((e, gt, Projection::Perspective(p), view, clouds)), true) = (sky.as_deref(), cam, wanted() && outdoors) else {
+        if !spheres.is_empty() || made.is_some() {
+            for (e, ..) in &spheres {
+                commands.entity(e).despawn();
+            }
+            for (e, .., clouds) in &cams {
+                if clouds.is_some() {
+                    commands.entity(e).remove::<VegasClouds>();
+                }
+            }
+            // The noise is kept while the switch is on: indoors and back is no reload.
+            if !wanted() {
+                commands.remove_resource::<VegasCloudPictures>();
+                st.look = None;
+            }
+            st.was = None;
+        }
+        return;
+    };
+    let size = kept_size(view.physical_viewport_size().unwrap_or(UVec2::new(1920, 1080)));
+    let made = match made.as_deref() {
+        Some(m) if m.size == size => m.clone(),
+        other => {
+            let noise = other.map_or_else(|| noise(&mut images), |m| m.noise.clone());
+            let m = pictures(&mut images, size, noise);
+            commands.insert_resource(m.clone());
+            st.was = None;
+            m
+        }
+    };
+
+    // The weather's look, eased.
+    let dt = time.delta_secs();
+    let now = look_of(&sky.weather);
+    let target = sky.look.prev.as_ref().map_or(now, |p| look_of(p).lerp(now, sky.look.fade.clamp(0.0, 1.0)));
+    let jump = if st.look.is_some() { jumped(st.hour, sky.hour) } else { 0.0 };
+    st.hour = sky.hour;
+    let look = match st.look {
+        Some(l) if jump == 0.0 => l + (target - l) * (1.0 - (-dt / EASE).exp()),
+        _ => target,
+    };
+    st.look = Some(look);
+
+    let wind = crate::tree::wind_vector(sky);
+    let pace = (P::CloudWind.v() * (15.0 + 45.0 * wind.w)) as f64;
+    let secs = (dt + jump) as f64;
+    // (The noise is read the other way, so that the clouds go with the wind.)
+    let step = DVec3::new(-wind.x as f64 * pace, -wind.z as f64 * pace, P::CloudEvolve.v() as f64) * secs;
+    st.wind = (st.wind + step) % 900_000.0;
+
+    let rotation = Mat3::from_quat(gt.compute_transform().rotation);
+    let py = 1.0 / (p.fov * 0.5).tan().max(1e-4);
+    let scales = Vec2::new(py / p.aspect_ratio.max(1e-3), py);
+    let eye = gt.translation() * METRES;
+    let light: Vec3 = suns.iter().next().map_or(sky.sun_dir(), |t| t.back().into());
+    let linear = |t: ColorType| Vec3::from(sky.color_bytes(t).map(|b| (b / 255.0).clamp(0.0, 1.0).powf(2.2)));
+    let day = day_factor(&sky.climate, sky.hour);
+    let settled = 1.0 - ((look.x - 0.6) / 0.3).clamp(0.0, 1.0);
+    let towering = P::CloudTower.v() * settled * settled * (3.0 - 2.0 * settled);
+    // The weather's own colour of cloud, its brightness left out.
+    let layers: Vec3 = (0..4).filter(|i| sky.weather.cloud_textures[*i].is_some()).map(|i| Vec3::from(sky.cloud_color_for(&sky.weather, i))).sum();
+    let bright = layers.dot(Vec3::new(0.2126, 0.7152, 0.0722));
+    let tint = if bright > 1e-4 { (layers / bright).min(Vec3::splat(2.0)) } else { Vec3::ONE };
+    let had = st.was.replace((rotation, scales));
+    let (was, was_scales) = had.unwrap_or((rotation, scales));
+    st.frame = (st.frame + 1) % 4;
+    let turn = [Vec2::ZERO, Vec2::ONE, Vec2::X, Vec2::Y][st.frame as usize];
+    let next = VegasClouds {
+        proj: Vec4::new(scales.x, scales.y, (frames.0 % 1024) as f32, day),
+        right: rotation.x_axis.extend(0.0),
+        up: rotation.y_axis.extend(0.0),
+        back: rotation.z_axis.extend(0.0),
+        was_right: was.x_axis.extend(was_scales.x),
+        was_up: was.y_axis.extend(was_scales.y),
+        was_back: was.z_axis.extend(0.0),
+        eye: Vec4::new(eye.x, eye.z, eye.y, f32::from(had.is_some() && jump == 0.0)),
+        sun: Vec4::new(light.x, light.z, light.y, look.y),
+        sun_light: linear(ColorType::Sunlight).extend(look.x),
+        top: linear(ColorType::SkyUpper).extend(look.z),
+        low: linear(ColorType::Horizon).extend(0.0),
+        wind: st.wind.as_vec3().extend(0.0),
+        tint: tint.extend(P::CloudTint.v()),
+        turn: Vec4::new(turn.x, turn.y, step.x as f32, step.y as f32),
+        tower: Vec4::new(1.0 / (1.0 + (P::CloudTowerHigh.v() - 1.0) * towering), towering, 0.0, 0.0),
+    };
+    match clouds {
+        Some(mut c) => *c = next,
+        None => {
+            commands.entity(e).insert(next);
+        }
+    }
+
+    // The sphere they are shown on goes with the eye.
+    let in_studio = curve.1.as_deref().is_some_and(nvf_play::creator::CreatorMenu::in_studio);
+    let curve = if nvf_assets::authored::physical_pbr() { -1.0 } else { crate::lights::active_tone_curve(curve.0.as_deref(), in_studio).code() };
+    let show = Show { sun: light.extend(curve), look: Vec4::new(P::CloudBright.v(), 0.0, 0.0, 0.0) };
+    let at = Transform::from_translation(gt.translation()).with_scale(Vec3::splat(crate::sky::DOME_RADIUS * crate::sky::CLOUD_INSET));
+    if let Some((sphere, material, place)) = spheres.iter().next() {
+        if *place != at {
+            commands.entity(sphere).insert(at);
+        }
+        let changed = materials.get(&material.0).is_some_and(|m| {
+            m.clouds != made.kept || m.show.sun.distance(show.sun) > 1e-3 || m.show.look != show.look
+        });
+        if changed {
+            if let Some(mut m) = materials.get_mut(&material.0) {
+                (m.clouds, m.show) = (made.kept.clone(), show);
+            }
+        }
+        return;
+    }
+    info!("Vegas Shaders' clouds: a {}x{} picture, {:.0}% of the sky", size.x, size.y, look.x * 100.0);
+    commands.spawn((
+        Name::new("Vegas Shaders' clouds"),
+        CloudSphere,
+        Mesh3d(meshes.add(Sphere::new(1.0).mesh().uv(48, 24))),
+        MeshMaterial3d(materials.add(CloudShow { clouds: made.kept.clone(), show })),
+        at,
+        NoFrustumCulling,
+        NotShadowCaster,
+        NotShadowReceiver,
+    ));
+}
+
+/// The engine's flat cloud layers, off the picture while these clouds are on (as
+/// volumetric_clouds.rs `hide_flat_layers` does for its own, which agrees).
+#[allow(clippy::type_complexity)]
+fn hide_flat_layers(mut commands: Commands, mut hidden: Local<bool>, flat: Query<(Entity, Has<bevy::camera::visibility::RenderLayers>), With<CloudLayer>>) {
+    use bevy::camera::visibility::RenderLayers;
+    if !wanted() && !*hidden {
+        return;
+    }
+    for (e, off) in &flat {
+        if wanted() && !off {
+            commands.entity(e).insert(RenderLayers::layer(crate::volumetric_clouds::FLAT_CLOUD_LAYER));
+        } else if !wanted() && off {
+            commands.entity(e).remove::<RenderLayers>();
+        }
+    }
+    *hidden = wanted();
+}
+
+#[derive(Resource)]
+struct CloudPipelines {
+    layout: BindGroupLayoutDescriptor,
+    wrap: Sampler,
+    clamped: Sampler,
+    /// MARCH, KEEP, SHADE.
+    ids: [CachedRenderPipelineId; 3],
+}
+
+fn init_pipelines(mut commands: Commands, device: Res<RenderDevice>, cache: Res<PipelineCache>, assets: Res<AssetServer>, fullscreen: Res<FullscreenShader>) {
+    let flat = || texture_2d(TextureSampleType::Float { filterable: true });
+    let deep = || texture_3d(TextureSampleType::Float { filterable: true });
+    let filtering = || sampler(SamplerBindingType::Filtering);
+    let layout = BindGroupLayoutDescriptor::new(
+        "vegas_clouds_layout",
+        &BindGroupLayoutEntries::sequential(
+            ShaderStages::FRAGMENT,
+            (uniform_buffer::<VegasClouds>(true), uniform_buffer::<GlobalsUniform>(false), flat(), deep(), deep(), deep(), filtering(), flat(), flat(), filtering()),
+        ),
+    );
+    let smooth = SamplerDescriptor { mag_filter: FilterMode::Linear, min_filter: FilterMode::Linear, ..default() };
+    let repeat = AddressMode::Repeat;
+    let wrap = device.create_sampler(&SamplerDescriptor { mipmap_filter: MipmapFilterMode::Linear, address_mode_u: repeat, address_mode_v: repeat, address_mode_w: repeat, ..smooth.clone() });
+    let clamped = device.create_sampler(&smooth);
+    let ids = ["MARCH", "KEEP", "SHADE"].map(|pass| {
+        cache.queue_render_pipeline(RenderPipelineDescriptor {
+            label: Some("vegas_clouds_pipeline".into()),
+            layout: vec![layout.clone()],
+            vertex: fullscreen.to_vertex_state(),
+            fragment: Some(FragmentState {
+                shader: assets.load("embedded://nvforever/vegas_clouds.wesl"),
+                entry_point: Some("clouds_pass".into()),
+                shader_defs: vec!["NVF_VEGAS_FRAME".into(), pass.into()],
+                targets: vec![Some(ColorTargetState { format: LIGHT, blend: None, write_mask: ColorWrites::ALL })],
+                ..default()
+            }),
+            ..default()
+        })
+    });
+    commands.insert_resource(CloudPipelines { layout, wrap, clamped, ids });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn clouds_pass(
+    view: ViewQuery<&DynamicUniformIndex<VegasClouds>>,
+    pictures: Option<Res<VegasCloudPictures>>,
+    images: Res<RenderAssets<GpuImage>>,
+    pipelines: Res<CloudPipelines>,
+    cache: Res<PipelineCache>,
+    uniforms: Res<ComponentUniforms<VegasClouds>>,
+    globals: Res<GlobalsBuffer>,
+    device: Res<RenderDevice>,
+    mut ctx: RenderContext,
+) {
+    let index = view.into_inner().index();
+    let Some(p) = pictures else { return };
+    let ready = pipelines.ids.map(|id| cache.get_render_pipeline(id));
+    let [Some(march), Some(keep), Some(shade)] = ready else { return };
+    let [weather, shape, detail, noise] = p.noise.each_ref().map(|h| images.get(h));
+    let (Some(weather), Some(shape), Some(detail), Some(noise)) = (weather, shape, detail, noise) else { return };
+    let (Some(fresh), Some(kept), Some(next), Some(shaded)) = (images.get(&p.fresh), images.get(&p.kept), images.get(&p.next), images.get(&p.shade)) else { return };
+    let (Some(binding), Some(globals)) = (uniforms.uniforms().binding(), globals.buffer.binding()) else { return };
+    let layout = cache.get_bind_group_layout(&pipelines.layout);
+    let mut draw = |pipeline, fresh: &TextureView, to: &TextureView| {
+        let group = device.create_bind_group(
+            "vegas_clouds_bind_group",
+            &layout,
+            &BindGroupEntries::sequential((
+                binding.clone(),
+                globals.clone(),
+                &weather.texture_view,
+                &shape.texture_view,
+                &detail.texture_view,
+                &noise.texture_view,
+                &pipelines.wrap,
+                fresh,
+                &kept.texture_view,
+                &pipelines.clamped,
+            )),
+        );
+        let mut pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
+            label: Some("vegas_clouds_pass"),
+            color_attachments: &[Some(RenderPassColorAttachment { view: to, depth_slice: None, resolve_target: None, ops: Operations::default() })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, &group, &[index]);
+        pass.draw(0..3, 0..1);
+    };
+    // (The march and the shade read no fresh picture: the kept one stands in.)
+    draw(march, &kept.texture_view, &fresh.texture_view);
+    draw(keep, &fresh.texture_view, &next.texture_view);
+    draw(shade, &kept.texture_view, &shaded.texture_view);
+    let size = Extent3d { width: p.size.x, height: p.size.y, depth_or_array_layers: 1 };
+    ctx.command_encoder().copy_texture_to_texture(next.texture.as_image_copy(), kept.texture.as_image_copy(), size);
+}
+
+pub struct VegasCloudsPlugin;
+
+impl Plugin for VegasCloudsPlugin {
+    fn build(&self, app: &mut App) {
+        bevy::asset::embedded_asset!(app, "vegas_clouds.wesl");
+        bevy::asset::embedded_asset!(app, "vegas_clouds_show.wesl");
+        app.add_plugins((
+            MaterialPlugin::<CloudShow>::default(),
+            ExtractResourcePlugin::<VegasCloudPictures>::default(),
+            ExtractComponentPlugin::<VegasClouds>::default(),
+            UniformComponentPlugin::<VegasClouds>::default(),
+        ))
+        .add_systems(PostUpdate, (follow, hide_flat_layers).after(bevy::transform::TransformSystems::Propagate).before(bevy::asset::AssetEventSystems));
+        let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
+        render_app
+            .add_systems(RenderStartup, init_pipelines)
+            .add_systems(Core3d, clouds_pass.after(Core3dSystems::Prepass).before(Core3dSystems::MainPass));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_noise_fills_its_pictures() {
+        let bytes = |side: u32, layers: u32, mips: u32, each: u32| (0..mips).map(|m| (side >> m).max(1).pow(2) * (layers >> m).max(1) * each).sum::<u32>() as usize;
+        assert_eq!(include_bytes!("../assets/vegas/cloud_weather.bin").len(), bytes(512, 1, 10, 4));
+        assert_eq!(include_bytes!("../assets/vegas/cloud_shape.bin").len(), bytes(128, 128, 8, 1));
+        assert_eq!(include_bytes!("../assets/vegas/cloud_detail.bin").len(), bytes(32, 32, 6, 1));
+        assert_eq!(include_bytes!("../assets/vegas/cloud_noise.bin").len(), bytes(64, 64, 7, 4));
+    }
+
+    #[test]
+    fn the_weather_and_the_clock_move_the_clouds() {
+        let of = |classification| look_of(&Weather { classification, ..default() });
+        assert!(of(1).x < of(2).x && of(2).x < of(4).x && of(4).y == 1.0 && of(8).z < 0.0);
+        assert_eq!((jumped(9.0, 9.01), jumped(23.0, 1.0)), (0.0, 240.0), "its own steps; two hours past midnight");
+        assert_eq!((kept_size(UVec2::new(1920, 1080)), kept_size(UVec2::new(3840, 2160)), kept_size(UVec2::new(5120, 1440)).x), (UVec2::new(960, 540), UVec2::new(1920, 1080), 1920));
+        assert!(!wanted());
+    }
+}

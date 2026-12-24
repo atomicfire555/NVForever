@@ -76,6 +76,8 @@ fn production_mesh_and_prepass_positions_are_invariant() {
         &["SKINNED"][..],
         &["MORPH_TARGETS"][..],
         &["VERTEX_POSITIONS_COMPRESSED", "VERTEX_NORMALS_COMPRESSED"][..],
+        // Cloth in the wind (nvf_assets cloth_wind.rs).
+        &["VERTEX_UVS_B", "NVF_CLOTH_WIND", "NVF_VEGAS_FRAME"][..],
     ] {
         for shader in ["bevy_pbr/render/mesh.wesl", "bevy_pbr/prepass/prepass.wesl"] {
             let mut variants = vec![extra.to_vec()];

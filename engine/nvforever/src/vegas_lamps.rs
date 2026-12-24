@@ -11,22 +11,17 @@ use bevy::ecs::entity::EntityHashMap;
 use bevy::pbr::NvfLampShapes;
 use bevy::prelude::*;
 use fnv_world::sky::smoothstep;
+use nvf_assets::vegas_values::P;
 
 /// FixtureDistance: how close to a light a glowing part is its lamp's; a lamp by name counts half
 /// as far again.
 const REACH: f32 = 48.0;
 /// The largest glowing part that is a lamp's (a jukebox or a window is larger).
 const MOST_PART: f32 = 48.0;
-/// PhysicalLightsFireBlackbody.
-const BLACKBODY: f32 = 0.65;
-/// PhysicalLightsAmbientBalance.
-const BALANCE: f32 = 0.72;
 /// A lamp's light reaches the eye's part of the room within this of it.
 const ROOM: f32 = 512.0;
 
-/// The bits of `NvfLampShapes` (bits 8 to 10 of the light's flags; lights/display_shader.rs):
-/// Vegas Shaders' cone 0.35 and 0.8 times PhysicalLightsConeShaping 0.75, and the highlights of
-/// an invisible light at 0.15.
+/// What shapes a lamp's light, as [`Lamp::bits`] has it.
 const SCONCE: u32 = 1 << 8;
 const HOODED: u32 = 2 << 8;
 const DIM: u32 = 1 << 10;
@@ -136,7 +131,7 @@ fn classify(own: Option<Kind>, flags: u32, colour: [f32; 3], range: f32, near: i
 /// A flame's `colour` (display values) at `ratio` of its peak: redder as it dips, as bright as before.
 fn blackbody(colour: Vec3, ratio: f32) -> Vec3 {
     const LUMA: Vec3 = Vec3::new(0.2126, 0.7152, 0.0722);
-    let d = (1.0 - ratio.clamp(0.25, 1.0)) * BLACKBODY;
+    let d = (1.0 - ratio.clamp(0.25, 1.0)) * P::LampFire.v();
     let was = Vec3::from_array(colour.to_array().map(display_to_linear));
     let now = was * Vec3::new(1.0 + 0.25 * d, 1.0 - 0.12 * d, 1.0 - 0.45 * d);
     Vec3::from_array((now * (was.dot(LUMA) / now.dot(LUMA).max(1e-5))).to_array().map(linear_to_display))
@@ -150,7 +145,20 @@ fn display_to_linear(v: f32) -> f32 {
 
 /// What `lit` of 1 (lamps all round) leaves of a room's flat light.
 pub fn room_balance(lit: f32) -> f32 {
-    1.0 + (BALANCE - 1.0) * lit.clamp(0.0, 1.0)
+    1.0 + (P::LampBalance.v() - 1.0) * lit.clamp(0.0, 1.0)
+}
+
+/// The bits of `NvfLampShapes` (bits 8 to 15 of the light's flags; lights/display_shader.rs) for a
+/// lamp: Vegas Shaders' cone 0.35 or 0.8 times PhysicalLightsConeShaping, in steps of 0.0375, and
+/// how much an invisible light's highlights are held back, in sixths of 0.85.
+fn shape(bits: u32) -> u32 {
+    let cone = match bits & (HOODED | SCONCE) {
+        HOODED => 0.8,
+        SCONCE => 0.35,
+        _ => 0.0,
+    } * P::LampCone.v();
+    let dim = if bits & DIM != 0 { P::LampFill.v() / 0.85 * 6.0 } else { 0.0 };
+    ((cone / 0.0375).round() as u32).min(31) << 8 | (dim.round() as u32).min(7) << 13
 }
 
 #[derive(Default)]
@@ -235,7 +243,7 @@ fn follow(
             p.radius = known.lamp.radius;
         }
         if known.lamp.bits != 0 {
-            bits.insert(e, known.lamp.bits);
+            bits.insert(e, shape(known.lamp.bits));
         }
         // The colour of a light its model or its emittance drives is written elsewhere each frame.
         if known.lamp.fire && moving && !driven && !scaled && p.intensity > 0.0 {
@@ -272,11 +280,29 @@ fn follow(
 
 pub struct VegasLampsPlugin;
 
+/// How much of the sun's or the moon's light comes through its shadows (Vegas Shaders' Darkness,
+/// less at night without a moon), out of 255.
+fn through(day: f32, moon: f32) -> u8 {
+    let night = P::ShadeNight.v() + (P::ShadeDark.v() - P::ShadeNight.v()).max(0.0) * moon;
+    let dark = night + (P::ShadeDark.v() - night) * day;
+    ((1.0 - dark.clamp(0.0, 1.0)) * 255.0).round() as u8
+}
+
+fn follow_shade(sky: Option<Res<crate::sky::SkyState>>, mut shapes: ResMut<NvfLampShapes>) {
+    let share = match sky.filter(|s| P::ShadeOn.on() && s.interior.is_none()) {
+        Some(sky) => through(fnv_world::sky::day_factor(&sky.climate, sky.sun_light_hour()), crate::night_sky::lit_share(sky.moon_phase())),
+        None => 0,
+    };
+    if shapes.1 != share {
+        shapes.1 = share;
+    }
+}
+
 impl Plugin for VegasLampsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<NvfLampShapes>()
             .add_plugins(bevy::render::extract_resource::ExtractResourcePlugin::<NvfLampShapes>::default())
-            .add_systems(Update, crate::vegas_sun::follow.before(crate::sky::update_sky))
+            .add_systems(Update, (crate::vegas_sun::follow.before(crate::sky::update_sky), follow_shade))
             .add_systems(PostUpdate, follow.after(crate::lights::sync_preset_point_lights).after(bevy::transform::TransformSystems::Propagate).before(bevy::light::SimulationLightSystems::AssignLightsToClusters));
     }
 }
@@ -289,6 +315,11 @@ mod tests {
 
     fn near(path: &str, edge: f32, radius: f32, glow: f32) -> Near {
         Near { part: LampPart::of(path, false, [glow; 3], 1.0).unwrap(), edge, radius }
+    }
+
+    #[test]
+    fn some_of_the_sun_comes_through_its_shadows() {
+        assert_eq!((through(1.0, 0.0), through(0.0, 1.0), through(0.0, 0.0)), (64, 64, 89));
     }
 
     #[test]
@@ -322,6 +353,8 @@ mod tests {
         // Nothing near: an invisible light, looked for again.
         let fill = at(&[near("officelighthanging01.nif", 73.0, 20.0, 1.0)]);
         assert_eq!((fill.bits, fill.radius, fill.found), (DIM, 48.0, false));
+        assert_eq!([shape(HOODED), shape(SCONCE), shape(DIM), shape(0)], [16 << 8, 7 << 8, 6 << 13, 0]);
+        assert_eq!([HOODED, SCONCE, DIM].map(shape).into_iter().fold(0, |a, b| a | b) & !bevy::pbr::NVF_LAMP_SHAPE_BITS, 0);
         // Its own model comes first, and a small light has a small bulb.
         assert_eq!(classify(Some(Kind::Flame), 0, WHITE, 400.0, std::iter::empty()), Lamp { radius: 3.5, bits: 0, fire: true, found: true });
         assert_eq!(classify(None, 0, WHITE, 20.0, std::iter::empty()).radius, 7.0);
@@ -338,6 +371,6 @@ mod tests {
         assert!(low.x > c.x && low.y < c.y && low.z < c.z, "{low}");
         let luma = |c: Vec3| Vec3::from_array(c.to_array().map(display_to_linear)).dot(Vec3::new(0.2126, 0.7152, 0.0722));
         assert!((luma(low) - luma(c)).abs() < 1e-3);
-        assert_eq!((room_balance(0.0), room_balance(1.0)), (1.0, BALANCE));
+        assert_eq!((room_balance(0.0), room_balance(1.0)), (1.0, 0.72));
     }
 }
