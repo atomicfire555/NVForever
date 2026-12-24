@@ -56,28 +56,20 @@ jobs:
           toolchain: stable
       - run: cargo build --release --locked -p nvforever -p nvf-viewer
         working-directory: engine
-      - name: Start the game program once
-        shell: pwsh
-        run: |
-          & engine/target/release/nvforever.exe --help
-          if ($LASTEXITCODE -ne 0) { throw "nvforever.exe --help failed ($LASTEXITCODE)" }
-      - name: Third-party notices
-        shell: bash
-        run: python tools/release/third_party_licenses.py --target x86_64-pc-windows-msvc --out engine/target/release/THIRD-PARTY-LICENSES.txt
       - uses: actions/upload-artifact@v7
         with:
           name: bin-engine
           path: |
             engine/target/release/nvforever.exe
             engine/target/release/nvf-viewer.exe
-            engine/target/release/THIRD-PARTY-LICENSES.txt
           if-no-files-found: error
           retention-days: 1
 
+  # Checks and packaging run apart from the long compile, so a failure here is retried alone.
   package:
     needs: [tools, engine]
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
         with:
@@ -90,6 +82,20 @@ jobs:
         with:
           name: bin-engine
           path: engine/target/release
+      # A windowed program: PowerShell would not wait for it, so Python starts it.
+      - name: Start the game program once and check its revision
+        shell: python
+        run: |
+          import os, pathlib, subprocess
+          exe = pathlib.Path("engine/target/release/nvforever.exe").resolve()
+          assert os.environ["GITHUB_SHA"].encode() in exe.read_bytes(), "built from another commit"
+          subprocess.run([str(exe), "--help"], timeout=60, check=True)
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+      - name: Third-party notices
+        shell: bash
+        run: python tools/release/third_party_licenses.py --target x86_64-pc-windows-msvc --out engine/target/release/THIRD-PARTY-LICENSES.txt
       - name: Put the folder together
         shell: bash
         run: |
