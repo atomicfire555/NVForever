@@ -1522,7 +1522,8 @@ impl App {
         if let Some(r) = self.latest_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
             self.latest_rx = None;
             match r {
-                Ok(l) => self.latest = l.filter(|l| news::is_newer(&l.version, version())),
+                // (A changed copy's build is offered none: the official release would replace it.)
+                Ok(l) => self.latest = l.filter(|l| nvf_build::other_repository().is_none() && news::is_newer(&l.version, version())),
                 Err(e) => eprintln!("launcher: latest release: {e}"),
             }
         }

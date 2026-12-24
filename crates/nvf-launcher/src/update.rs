@@ -194,8 +194,10 @@ pub fn stale_staging(cache: &Path, current: &str) -> Vec<PathBuf> {
 /// Whether the launcher in `dir` runs from a release folder the updater may change: not a
 /// build of a source checkout (that one updates with git), the game program beside it,
 /// and not inside the game's folder (`game`, the one the INI names) or the original game's
-/// user folder ([`guard_write`]).
+/// user folder ([`guard_write`]). A changed copy's build is refused as well: the project's
+/// release over it would take its changes away.
 pub fn check_install(dir: &Path, game: Option<&GameInstall>) -> Result<(), String> {
+    own_build(nvf_build::other_repository())?;
     if game.is_some_and(|g| g.contains(dir)) {
         return Err("NVForever is unpacked inside the game folder, which it never writes to: move it to a folder of its own to update it.".into());
     }
@@ -206,6 +208,13 @@ pub fn check_install(dir: &Path, game: Option<&GameInstall>) -> Result<(), Strin
         return Err(format!("{} is not beside the launcher, so this is not a release folder the updater can change.", programs()[0]));
     }
     guard_write(&dir.join(launcher_exe()), game).map_err(|e| e.to_string())
+}
+
+fn own_build(other: Option<&str>) -> Result<(), String> {
+    match other {
+        Some(repo) => Err(format!("This is an unofficial build of NVForever. The official update would replace it and take its changes away. New versions of this build come from github.com/{repo}.")),
+        None => Ok(()),
+    }
 }
 
 // ---- Downloading ----
@@ -1161,6 +1170,8 @@ mod tests {
     fn installs_the_updater_will_not_change() {
         let d = tmp("check");
         assert!(check_install(&d, None).unwrap_err().contains("not a release folder"));
+        assert!(own_build(Some("someone/NVForever")).unwrap_err().contains("github.com/someone/NVForever"));
+        assert_eq!(own_build(None), Ok(()));
         put(&d.join(&programs()[0]), "x");
         assert_eq!(check_install(&d, None), Ok(()));
         let here = std::env::current_exe().unwrap();

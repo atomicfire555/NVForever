@@ -235,6 +235,19 @@ pub const MAIN_ORIGIN: &str = "lootjunkieazza/nvforever";
 /// `nvf_signal::wire::MOVED_ORIGIN` is the same).
 pub const MOVED_ORIGIN: &str = "forever-engine/nvforever";
 
+/// The other repository whose workflow made this build, as [`ORIGIN`] names it: somebody's
+/// changed copy, which the project's releases are no update of. `None` for the project's own
+/// builds and local ones.
+pub fn other_repository() -> Option<&'static str> {
+    other(ORIGIN)
+}
+
+fn other(origin: &str) -> Option<&str> {
+    let o = origin.trim();
+    let own = o.is_empty() || o == "source" || o.eq_ignore_ascii_case(MAIN_ORIGIN) || o.eq_ignore_ascii_case(MOVED_ORIGIN);
+    (!own).then_some(o)
+}
+
 /// What made a build: the project's release or nightly workflow, a fork's copy of them, or
 /// anything else (a local build, which may hold changes of its own) [design: #5092].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -410,6 +423,8 @@ mod tests {
         use Provenance::*;
         assert_eq!(Provenance::of(false, None, Channel::Stable), Local);
         assert_eq!(Provenance::of(false, Some(MAIN_ORIGIN), Channel::Nightly), Local, "the origin alone makes nothing official");
+        assert_eq!(other("someone/NVForever"), Some("someone/NVForever"));
+        assert_eq!([other("source"), other(""), other("LootJunkieAzza/NVForever"), other("Forever-Engine/NVForever")], [None; 4]);
         assert_eq!(Provenance::of(true, Some("LootJunkieAzza/NVForever"), Channel::Stable), Release);
         assert_eq!(Provenance::of(true, Some("Forever-Engine/NVForever"), Channel::Stable), Release, "after the move (#9647)");
         assert_eq!(Provenance::of(true, Some(MOVED_ORIGIN), Channel::Nightly), Nightly);

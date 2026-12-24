@@ -1,5 +1,7 @@
 # NVForever with Vegas Shaders (UNOFFICIAL)
 
+This build holds the bug fixes of NVForever 0.10.2 and newer work from its main branch. Its launcher does not offer NVForever's own updates, because they would replace the Vegas Shaders version.
+
 This experimental Windows x64 build uses your own legally installed Fallout New Vegas data. It does not run the xNVSE VegasShaders.dll. Do not overwrite your existing NVForever installation. The executable is unsigned. Report problems to the fork maintainer only. Do not use the official NVForever or Vegas Shaders support channels. Do not sell these binaries.
 
 ## Compare materials
