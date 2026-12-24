@@ -535,7 +535,9 @@ fn layer_slope(g: vec2<f32>, layer: vec4<f32>, mask: vec4<f32>, t: f32) -> vec2<
 // switch `P::WaterOn`, docs/design/vegas-shaders.md]: its waves, light lost with depth, murk,
 // Schlick reflections and sun. What is reflected and seen through the water stays the engine's.
 fn vegas_val(i: u32) -> f32 {
-    return globals.vegas.values[i / 4u][i % 4u];
+    // (A water pipeline always has the def; without it nothing of the port is on.)
+    @if(NVF_VEGAS_FRAME) return globals.vegas.values[i / 4u][i % 4u];
+    @if(!NVF_VEGAS_FRAME) return 0.0;
 }
 
 // Three layers of the weather's noise at Vegas Shaders' sizes and drifts (`getWaveTexture`): the

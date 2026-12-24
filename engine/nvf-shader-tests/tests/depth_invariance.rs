@@ -99,6 +99,9 @@ fn production_mesh_and_prepass_positions_are_invariant() {
 #[test]
 fn production_grass_and_tree_positions_are_invariant_in_both_passes() {
     let mut compiler = Compiler::new(&[]);
+    // The names of Vegas Shaders' values, which the bending reads.
+    let values = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../nvf-assets/src/vegas_values.wesl");
+    compiler.register("nvf_assets/vegas_values.wesl", std::fs::read_to_string(values).unwrap());
     for (shader, shape) in [
         ("nvforever/grass.wesl", &[][..]),
         // The instanced plants (grass.rs module notes), with and without tuft normals.

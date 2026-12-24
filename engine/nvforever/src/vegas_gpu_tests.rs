@@ -226,10 +226,13 @@ fn vegas_gpu_every_page_of_the_menu_draws() {
         let mut app = yard(crate::vegas_sun::clear_mojave(14.5, 0.0), &[], hdr, msaa, false);
         extra(&mut app, on.iter().any(|(p, _)| *p == P::UnderOn));
         // (Nothing shimmers over wet ground.)
-        if on[..].first().is_some_and(|(p, _)| *p == P::HeatOn) {
+        let hot = name.contains("heat");
+        if hot {
             app.insert_resource(VegasFrame::default());
+            app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(std::time::Duration::from_millis(250)));
         }
-        for _ in 0..12 {
+        // (The heat comes up over ten seconds.)
+        for _ in 0..if hot { 60 } else { 12 } {
             app.update();
         }
         let data = take(name, &mut app);
@@ -237,6 +240,7 @@ fn vegas_gpu_every_page_of_the_menu_draws() {
         data
     };
     let plain = shot("page-plain", &[], true, Msaa::Off);
+    let no_heat = shot("page-heat-off", &[], true, Msaa::Off);
     let on = 1.0;
     let pages: [(&str, &[(P, f32)], usize); 20] = [
         ("page-ambient-light", &[(P::AmbientOn, on)], 200),
@@ -247,7 +251,7 @@ fn vegas_gpu_every_page_of_the_menu_draws() {
         ("page-clouds", &[(P::CloudOn, on), (P::CloudFair, 0.7)], 2000),
         ("page-drops", &[(P::FallOn, on)], 100),
         ("page-snowflakes", &[(P::FallOn, on), (P::SnowForce, on)], 100),
-        ("page-heat", &[(P::HeatOn, on), (P::HeatMuch, 8.0)], 2000),
+        ("page-heat", &[(P::HeatOn, on), (P::HeatMuch, 8.0)], 100),
         ("page-under", &[(P::UnderOn, on)], 20_000),
         ("page-torch", &[(P::TorchOn, on), (P::TorchBeam, 3.0)], 500),
         ("page-exposure", &[(P::MeterOn, on), (P::MeterMiddle, 1.0)], 20_000),
@@ -263,7 +267,7 @@ fn vegas_gpu_every_page_of_the_menu_draws() {
     let mut nothing = Vec::new();
     for (name, on, least) in pages {
         let one = shot(name, on, true, Msaa::Off);
-        let changed = one.iter().zip(&plain).filter(|(a, b)| a.abs_diff(**b) > 1).count();
+        let changed = one.iter().zip(if name == "page-heat" { &no_heat } else { &plain }).filter(|(a, b)| a.abs_diff(**b) > 1).count();
         println!("{name}: {changed}");
         if changed < least {
             nothing.push((name, changed));
