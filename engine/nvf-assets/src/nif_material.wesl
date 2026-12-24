@@ -1413,7 +1413,7 @@ fn nif_fragment(
             f0 = 0.04 * vegas_map.a;
             reflections = select(reflections, 1.0, metal > 0.65);
             var crevice = vegas_map.b;
-            @if(NVF_VEGAS_FRAME) crevice = pow(max(crevice, 1.0e-3), vegas_val(vv::CREVICE_SCALE));
+            @if(NVF_VEGAS_FRAME) crevice = pow(max(crevice, 1.0e-5), vegas_val(vv::CREVICE_SCALE));
             pbr_input.diffuse_occlusion = pbr_input.diffuse_occlusion * crevice;
             pbr_input.specular_occlusion = pbr_input.specular_occlusion * crevice;
         }

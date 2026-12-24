@@ -119,7 +119,7 @@ jobs:
           cargo test --release --locked -p fnv-codemod --lib vegas_shaders_register_and_tick
       - if: matrix.suite == 'shaders'
         working-directory: engine
-        run: cargo test --release --locked -p nvf-shader-tests --test vegas_materials --test physical_pbr --test reflection_gate
+        run: cargo test --release --locked -p nvf-shader-tests --test vegas_materials --test physical_pbr --test reflection_gate --test pbr_hooks --test depth_invariance --test rt_shadows_hook --test sss
       - name: Execute the material shader on Mesa software Vulkan
         if: matrix.suite == 'shaders'
         run: |

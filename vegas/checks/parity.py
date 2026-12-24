@@ -11,6 +11,8 @@ def lerp(a,b,t): return a+(b-a)*t
 def sat(x): return np.clip(x,0,1)
 for fp in (False,True):
     g=block.replace('@if(VERTEX_UVS_A) ','').replace('@if(FIRST_PERSON_DEPTH) ','' if fp else '//')
+    # The menu's crevice scale as it comes (1): it must change nothing.
+    g=g.replace('@if(NVF_VEGAS_FRAME) ','').replace('vegas_val(vv::CREVICE_SCALE)','1.0')
     assert '@if' not in g
     code='''struct M{base_color:vec4<f32>,perceptual_roughness:f32,reflectance:vec3<f32>,metallic:f32}
 struct P{material:M,specular_occlusion:f32,diffuse_occlusion:vec3<f32>}
