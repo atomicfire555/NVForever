@@ -22,7 +22,9 @@ pub enum Kind {
 pub struct Param {
     pub id: &'static str,
     /// "Sandstorm.Main"; "Bodycam.Main/Night/Interiors" for a value that differs by day, by night
-    /// and indoors, "Water.Default/Interiors" for one that differs indoors alone.
+    /// and indoors, "Water.Default/Interiors" for one that differs indoors alone,
+    /// "PBR.Main/Night/Interiors/Rain/NightRain" for one that differs in the rain too, and
+    /// "Terrain.Main/Night/Rain/NightRain" for one that is the outdoors' alone.
     pub section: &'static str,
     pub key: &'static str,
     pub label: &'static str,
@@ -288,18 +290,21 @@ table! {
     "PBR.Main" {
         ShineOut "ReflectivityExterior" "Shine outdoors" [1.0] 0.0 3.0 n "";
         ShineIn "ReflectivityInterior" "Shine indoors" [1.0] 0.0 3.0 n "";
-        MetalScale "MetalnessScale" "Metal" [1.0] 0.0 2.0 n "";
-        RoughScale "RoughnessScale" "Roughness" [1.0] 0.25 2.0 n "";
-        CreviceScale "AOScale" "Shade in crevices" [1.0] 0.0 2.0 n "What a _rmaos map says of it.";
-        ColourScale "Saturation" "Colour" [1.0] 0.0 2.0 n "";
-        LightScale "LightingScale" "Sun and lamps" [1.0] 0.0 3.0 n "";
-        AmbientScale "AmbientScale" "Ambient light" [1.0] 0.0 3.0 n "";
     }
-    "Terrain.Main" {
-        LandRough "Roughness" "Roughness" [1.0] 0.0 2.0 n "";
-        LandColour "TerrainSaturation" "Colour" [1.0] 0.0 2.0 n "";
-        LandLight "LightingScale" "Sun and lamps" [1.0] 0.0 3.0 n "";
-        LandAmbient "AmbientScale" "Ambient light" [1.0] 0.0 3.0 n "";
+    "PBR.Main/Night/Interiors/Rain/NightRain" {
+        LightScale "LightingScale" "Sun and lamps" [1.15, 1.0, 1.0, 1.15, 1.0] 0.0 3.0 n "";
+        AmbientScale "AmbientScale" "Ambient light" [0.5, 0.5, 0.5, 0.5, 0.5] 0.0 3.0 n "";
+        ColourScale "Saturation" "Colour" [1.0, 1.0, 1.0, 1.0, 1.0] 0.0 2.0 n "";
+        MetalScale "MetalnessScale" "Metal" [1.0, 1.0, 1.0, 1.0, 1.0] 0.0 2.0 n "";
+        RoughScale "RoughnessScale" "Roughness" [1.07, 1.0, 1.0, 1.0, 1.0] 0.25 2.0 n "Lower: glossier.";
+        CreviceScale "AOScale" "Shade in crevices" [1.0, 1.0, 1.0, 1.0, 1.0] 0.0 2.0 n "What a _rmaos map says of it.";
+    }
+    "Terrain.Main/Night/Rain/NightRain" {
+        LandLight "LightingScale" "Sun and lamps" [1.15, 1.0, 1.15, 1.0] 0.0 3.0 n "";
+        LandAmbient "AmbientScale" "Ambient light" [0.5, 0.5, 0.5, 0.5] 0.0 3.0 n "";
+        LandRough "Roughness" "Roughness" [1.0, 1.0, 0.7, 0.6] 0.0 2.0 n "";
+        LandMetal "Metallicness" "Metal" [0.0, 0.0, 0.0, 0.0] 0.0 1.0 n "";
+        LandColour "TerrainSaturation" "Colour" [1.0, 1.0, 1.0, 1.0] 0.0 2.0 n "";
     }
     "Terrain.Macro" {
         LandMacro "Enabled" "Large patches" [0.0] 0.0 1.0 b "A slow change of brightness and tint over the land.";
@@ -321,7 +326,7 @@ table! {
         DustIn "Interiors" "Indoors" [0.0] 0.0 1.0 b "";
     }
     "Grass.Main" {
-        GrassLight "Brightness" "Brightness" [1.0] 0.0 4.0 n "";
+        GrassLight "Brightness" "Brightness" [1.3] 0.0 4.0 n "";
         GrassNight "NightBrightness" "Brightness at night" [1.0] 0.0 4.0 n "";
     }
     "Grass.Interaction" {
@@ -399,9 +404,11 @@ table! {
     "Sharpening.Status" {
         SharpOn "Enabled" "On" [0.0] 0.0 1.0 b "";
     }
+    "Sharpening.Main/Interiors" {
+        SharpMuch "Strength" "Strength" [0.75, 0.75] 0.0 2.0 n "";
+        SharpFar "Offset" "Fades out by" [2.0, 2.0] 0.1 20.0 n "Thousands of game units.";
+    }
     "Sharpening.Main" {
-        SharpMuch "Strength" "Strength" [0.75] 0.0 2.0 n "";
-        SharpFar "Offset" "Fades out by" [2.0] 0.1 20.0 n "Thousands of game units.";
         SharpCas "CAS" "Adaptive (CAS)" [0.0] 0.0 1.0 b "AMD's filter: gentler on edges that are sharp already.";
     }
     "WaterLens.Status" {
@@ -432,6 +439,7 @@ table! {
         FilmOver "OverlayStrength" "Deeper colour" [0.1] 0.0 1.0 n "";
         FilmDark "VignetteDarkness" "Dark edges" [1.2] 0.0 3.0 n "";
         FilmRadius "VignetteRadius" "Edge width" [0.6] 0.0 1.0 n "";
+        FilmBarsFar "LetterBoxDepth" "Bars behind what is nearer than" [0.0] 0.0 1000.0 n "Game units. 0: the bars cover everything.";
     }
     "Coloring.Status" {
         ToneOn "Enabled" "On" [0.0] 0.0 1.0 b "";
@@ -683,6 +691,8 @@ table! {
     "SkyDither.Main" {
         DitherMuch "Strength" "Strength" [1.0] 0.0 4.0 n "";
         DitherSky "SkyOnly" "In the sky alone" [1.0] 0.0 1.0 b "";
+        DitherAll "AtToneMap" "And where light turns to colour" [1.0] 0.0 1.0 b "Over the whole picture, faintly.";
+        DitherStill "Pattern" "Pattern" [0.0] 0.0 1.0 w "0: new every frame. 1: always the same.";
     }
     "Tonemapping.Status" {
         MapOn "Enabled" "On" [0.0] 0.0 1.0 b "";
@@ -701,10 +711,13 @@ table! {
         MapBright "HighlightSaturation" "Colour of highlights" [1.0, 1.0, 1.0] 0.0 3.0 n "VT Lottes and GT7.";
         MapNight "NightShift" "Night colour shift" [0.0, 0.6, 0.25] 0.0 1.0 n "In the dark colours fade toward blue.";
         MapNightBelow "NightShiftLevel" "Shift only below" [0.15, 0.15, 0.15] 0.01 1.0 n "How dark a spot must be.";
+        MapIn "Linearization" "Gamma of the light" [2.2, 2.2, 2.2] 1.0 4.0 n "Higher: deeper shade and brighter light, before the curve.";
+        MapOut "Gamma" "Gamma of the picture" [2.2, 2.2, 2.2] 1.0 4.0 n "Higher: a paler picture, after the curve.";
     }
     "Tonemapping.Main" {
         MapNightOn "NightShiftEnabled" "Night colour shift on" [0.0] 0.0 1.0 b "";
         MapHue "HueSafeClip" "Keep bright colours' hue" [1.0] 0.0 1.0 b "";
+        MapAgx "AgxContrast" "Contrast in AgX too" [0.0] 0.0 1.0 b "";
     }
     "Bloom.Status" {
         BloomOn "Enabled" "On" [0.0] 0.0 1.0 b "";
@@ -719,6 +732,8 @@ table! {
     }
     "Bloom.Main" {
         BloomFrom "GlowLightLevel" "Boost starts at" [1.5] 1.0 3.0 n "";
+        BloomLinear "LinearLight" "Blur as light" [0.0] 0.0 1.0 b "Bright lights in the dark keep a wider, stronger glow.";
+        BloomSteady "AntiFlicker" "Steadier glow" [0.0] 0.0 1.0 b "Small glints count less.";
     }
     "ImageAdjust.Status" {
         AdjustOn "Enabled" "On" [0.0] 0.0 1.0 b "";
@@ -734,6 +749,79 @@ table! {
         AdjustLightR "LightColorR" "Light: red" [1.0, 1.0, 1.0] 0.0 2.0 n "";
         AdjustLightG "LightColorG" "Light: green" [1.0, 1.0, 1.0] 0.0 2.0 n "";
         AdjustLightB "LightColorB" "Light: blue" [1.0, 1.0, 1.0] 0.0 2.0 n "";
+    }
+    "PBR.Main/Night/Interiors/Rain/NightRain" {
+        SkyLightScale "SkylightingScale" "Sky light" [0.5, 0.5, 0.0, 0.5, 0.5] 0.0 3.0 n "Light in the sky's own colours, over the ambient light.";
+        SkyLightColour "SkylightingSaturation" "Sky light's colour" [1.0, 1.0, 1.0, 1.0, 1.0] 0.0 2.0 n "";
+    }
+    "Terrain.Main/Night/Rain/NightRain" {
+        LandSkyLight "SkylightingScale" "Sky light" [0.5, 0.5, 0.5, 0.5] 0.0 3.0 n "";
+    }
+    "MotionBlur.FirstPersonView" {
+        BlurFirstWide "GaussianWeight" "Even smear" [6.0] 0.1 30.0 n "Lower: only a faint far end.";
+    }
+    "MotionBlur.ThirdPersonView" {
+        BlurThirdWide "GaussianWeight" "Even smear" [6.0] 0.1 30.0 n "";
+    }
+    "Flashlight.Interiors" {
+        TorchRoomMuch "Dimmer" "Brightness" [-1.0] -1.0 50.0 n "Indoors. -1 here and below: as above.";
+        TorchRoomFar "Distance" "Reach" [-1.0] -1.0 12000.0 n "";
+        TorchRoomWide "Angle" "Width" [-1.0] -1.0 63.0 n "";
+        TorchRoomRed "ColorR" "Red" [-1.0] -1.0 10.0 n "";
+        TorchRoomGreen "ColorG" "Green" [-1.0] -1.0 10.0 n "";
+        TorchRoomBlue "ColorB" "Blue" [-1.0] -1.0 10.0 n "";
+    }
+    "Cinema.Main" {
+        FilmBars "AspectRatio" "Black bars: picture's shape" [2.35] 1.0 4.0 n "Width over height of what stays. 1: none.";
+        FilmBarsWhen "Mode" "Bars when" [3.0] 0.0 4.0 w "0 always, 1 not while you talk to someone, 2 only then, 3 never here, 4 as 2.";
+    }
+    "Tonemapping.Main/Night/Interiors" {
+        MapSky "SkyMultiplier" "Sky" [0.6, 1.0, 1.0] 0.0 3.0 n "How bright the sky is. Needs the Sky page on.";
+        MapWeatherContrast "WeatherContrast" "Weather's own contrast" [0.0, 0.0, 0.0] 0.0 2.0 n "";
+        MapTint "ToneMappingColor" "Weather's own tint" [1.0, 1.0, 1.0] 0.0 2.0 n "";
+    }
+    "Sky.Status" {
+        SkyOn "Enabled" "On" [0.0] 0.0 1.0 b "";
+    }
+    "Sky.Main" {
+        SkyThick "AthmosphereThickness" "Air at the horizon" [2.0] 0.0 10.0 n "";
+        SkyWide "SunInfluence" "Sun's side" [1.0] 0.1 10.0 n "How wide a side of the sky the sun lights.";
+        SkySunMuch "SunStrength" "Glow of a low sun" [1.0] 0.0 5.0 n "";
+        SkyGlare "GlareStrength" "Glare of the sun" [1.0] 0.1 5.0 n "Higher: less of it.";
+        SkyStars "StarStrength" "Stars" [1.0] 0.0 5.0 n "";
+        SkyTwinkle "StarTwinkle" "Twinkling" [1.0] 0.0 5.0 n "How fast the stars twinkle.";
+        SkyMoon "MoonBrightness" "Moon" [1.0] 0.0 4.0 n "The disc, and its light on the world.";
+        SkyDisk "UseSunDiskColor" "Sun's glow in the disc's colour" [0.0] 0.0 1.0 b "";
+        SkySunsetR "SunsetR" "Sunset: red" [0.5] 0.0 1.0 n "";
+        SkySunsetG "SunsetG" "Sunset: green" [0.0] 0.0 1.0 n "";
+        SkySunsetB "SunsetB" "Sunset: blue" [0.03] 0.0 1.0 n "";
+        SkyColorLook "ColorLook" "Colours below" [1.0] 0.0 1.0 b "All of the tints, the colourfulness and the sunset's boost.";
+        SkyDayR "TintDayR" "Day: red" [0.55] 0.0 2.0 n "";
+        SkyDayG "TintDayG" "Day: green" [0.78] 0.0 2.0 n "";
+        SkyDayB "TintDayB" "Day: blue" [1.0] 0.0 2.0 n "";
+        SkyNightR "TintNightR" "Night: red" [1.0] 0.0 2.0 n "";
+        SkyNightG "TintNightG" "Night: green" [1.0] 0.0 2.0 n "";
+        SkyNightB "TintNightB" "Night: blue" [1.0] 0.0 2.0 n "";
+        SkyLowDayR "TintHorizonDayR" "Horizon by day: red" [1.0] 0.0 2.0 n "";
+        SkyLowDayG "TintHorizonDayG" "Horizon by day: green" [1.0] 0.0 2.0 n "";
+        SkyLowDayB "TintHorizonDayB" "Horizon by day: blue" [1.0] 0.0 2.0 n "";
+        SkyLowNightR "TintHorizonNightR" "Horizon at night: red" [1.0] 0.0 2.0 n "";
+        SkyLowNightG "TintHorizonNightG" "Horizon at night: green" [1.0] 0.0 2.0 n "";
+        SkyLowNightB "TintHorizonNightB" "Horizon at night: blue" [1.0] 0.0 2.0 n "";
+        SkyReach "TintGradientHeight" "Horizon's colour reaches" [0.3] 0.01 1.0 n "0.3: about 17 degrees up. 1: overhead.";
+        SkyTintKeep "TintKeepsBrightness" "Tints keep the brightness" [1.0] 0.0 1.0 b "";
+        SkyColourDay "SaturationDay" "Colourfulness by day" [1.6] 0.0 2.0 n "";
+        SkyColourNight "SaturationNight" "Colourfulness at night" [1.0] 0.0 2.0 n "";
+    }
+    "Sky.Physical" {
+        SkyAir "Enabled" "Real air" [1.0] 0.0 1.0 b "Blue overhead, pale at the horizon, red and gold as the sun sets.";
+        SkyAirMuch "Brightness" "Brightness" [1.0] 0.0 4.0 n "Against the weather's own sky.";
+        SkyAirWeather "WeatherTint" "Keeps the weather's colours" [0.35] 0.0 1.0 n "";
+        SkyAirHaze "Haze" "Haze" [1.0] 0.0 10.0 n "A wider, whiter glow round the sun and a paler horizon.";
+    }
+    "Sky.Clouds" {
+        SkyCloudSeen "Transparency" "Opacity" [1.0] 0.0 1.0 n "";
+        SkyCloudLight "Brightness" "Brightness" [1.0] 0.0 3.0 n "";
     }
 }
 
@@ -770,11 +858,12 @@ pub const PAGES: &[Page] = &[
     page("Light", "Ambient Occlusion", Value(P::OccludeOn), "Shade where things meet and in corners. NVForever's own rests meanwhile.", &[("AmbientOcclusion.Exteriors/Interiors", ""), ("AmbientOcclusion.GTAO", ""), ("AmbientOcclusion.Status", "")]),
     page("Light", "Bounce Light", Value(P::BounceOn), "Lit surfaces throw their colour on what is near them. NVForever's own screen-space bounce rests meanwhile.", &[("BounceLight.Main", ""), ("BounceLight.Status", "")]),
     page("Light", "Volumetric Light", Value(P::ShaftsOn), "Sun and moonlight in the air, cut by what throws a shadow. NVForever's own rests meanwhile.", &[("VolumetricLight.Main", "By day"), ("VolumetricLight.Night", "By night"), ("VolumetricLight.Status", "")]),
-    page("Light", "Flashlight", Value(P::TorchOn), "Your light as Vegas Shaders has it: in your Pip-Boy's colour, on the gun, with a beam in the air.", &[("Flashlight.Main", ""), ("Flashlight.Deferred", ""), ("Flashlight.Status", "")]),
+    page("Light", "Flashlight", Value(P::TorchOn), "Your light as Vegas Shaders has it: in your Pip-Boy's colour, on the gun, with a beam in the air.", &[("Flashlight.Main", ""), ("Flashlight.Interiors", "Indoors"), ("Flashlight.Deferred", ""), ("Flashlight.Status", "")]),
     page("Light", "Reflections", Value(P::MirrorOn), "Wet streets mirror the neon, the lamps and the sky; dry ground and floors can too.", &[("Reflections.Main", ""), ("Reflections.Status", "")]),
     page("Light", "Dust Motes", Row("vegas-dust-motes"), "Specks of dust floating in lamplight.", &[("DustMotes.Main", "")]),
     page("Light", "God Rays", Value(P::RaysOn), "Rays of light from the sun past what stands before it. NVForever's own sun shafts rest meanwhile.", &[("GodRays.Main", ""), ("GodRays.Coloring", "Colour"), ("GodRays.Status", "")]),
     page("Light", "Sun Glare", Value(P::GlareOn), "The sun as a lens sees it: a halo, a star and a streak.", &[("SunGlare.Main", ""), ("SunGlare.Status", "")]),
+    page("Weather", "Sky", Value(P::SkyOn), "The sky's colours, the air's light in them, the stars and the moon. Needs Physical lighting.", &[("Sky.Main", ""), ("Sky.Physical", "Real air"), ("Sky.Clouds", "Flat clouds"), ("Sky.Status", "")]),
     page("Weather", "Fog", Row("vegas-fog"), "Drifting patches of fog, thicker at dawn and dusk, and a softened horizon.", &[("VolumetricFog.Main", ""), ("VolumetricFog.Night", "At night")]),
     page("Weather", "Near Fog", Value(P::NearFogOn), "A thin haze close by that hugs the ground, thicker in bad weather.", &[("VolumetricFog.NearFog", "")]),
     page("Weather", "Sandstorm", Row("vegas-sandstorm"), "While the weather is a sandstorm: rolling dust and streaks of sand.", &[("Sandstorm.Main", "")]),
@@ -783,8 +872,8 @@ pub const PAGES: &[Page] = &[
     page("Weather", "Rain and Wetness", Row("vegas-materials"), "Falling rain, wet surfaces, puddles and drops. Part of the materials switch.", &[("Precipitations.Main", "Falling rain"), ("WetnessEffects.Main", "Wet surfaces"), ("WetnessEffects.HudRaindrops", "Drops"), ("Puddles.Main", "Puddles")]),
     page("Weather", "Volumetric Clouds", Value(P::CloudOn), "Clouds with depth, lit by the sun, that drift and shade the ground. NVForever's own clouds and cloud shadows rest meanwhile.", &[("VolumetricClouds.Main", ""), ("VolumetricClouds.Status", "")]),
     page("Weather", "Heat Haze", Value(P::HeatOn), "The far ground shimmers on hot, clear afternoons. NVForever's own heat haze rests meanwhile.", &[("HeatHaze.Main", ""), ("HeatHaze.Status", "")]),
-    page("World", "Materials", Row("vegas-materials"), "Metal, stone, cloth and paint each reflect light their own way.", &[("PBR.Main", ""), ("PBR.Dust", "Dust")]),
-    page("World", "Ground", Row("vegas-materials"), "The landscape's shading. Part of the materials switch.", &[("Terrain.Main", ""), ("Terrain.Macro", "Large patches")]),
+    page("World", "Materials", Row("vegas-materials"), "Metal, stone, cloth and paint each reflect light their own way.", &[("PBR.Main/Night/Interiors/Rain/NightRain", ""), ("PBR.Main", ""), ("PBR.Dust", "Dust")]),
+    page("World", "Ground", Row("vegas-materials"), "The landscape's shading. Part of the materials switch.", &[("Terrain.Main/Night/Rain/NightRain", ""), ("Terrain.Macro", "Large patches")]),
     page("World", "Grass", Row("vegas-materials"), "Grass that bends as you walk. Part of the materials switch.", &[("Grass.Main", ""), ("Grass.Interaction", "Bending")]),
     page("World", "Water", Value(P::WaterOn), "Vegas Shaders' own waves, depth, murk and reflections in place of NVForever's look.", &[("Water.Default/Interiors", ""), ("Water.Status", "")]),
     page("World", "Underwater", Value(P::UnderOn), "Under water: a wavering view, rays of light, light playing on the bottom, and the dark below. Murkiness is on the Water page.", &[("Water.Default", ""), ("Underwater.Status", "")]),
@@ -794,7 +883,7 @@ pub const PAGES: &[Page] = &[
     page("World", "Gun Effects", Row("vegas-gun-smoke"), "Smoke that hangs in the air after you shoot.", &[("GunFX.Main", "")]),
     page("Camera", "Motion Blur", Row("vegas-motion-blur"), "The picture smears when you turn fast.", &[("MotionBlur.FirstPersonView", "First person"), ("MotionBlur.ThirdPersonView", "Third person")]),
     page("Camera", "Depth of Field", Value(P::FocusOn), "Sharp where you look, soft nearer and farther.", &[("DepthOfField.FirstPersonView", ""), ("DepthOfField.Status", "")]),
-    page("Camera", "Sharpening", Value(P::SharpOn), "Crisper detail near you. NVForever's own sharpening rests meanwhile.", &[("Sharpening.Main", ""), ("Sharpening.Status", "")]),
+    page("Camera", "Sharpening", Value(P::SharpOn), "Crisper detail near you. NVForever's own sharpening rests meanwhile.", &[("Sharpening.Main/Interiors", ""), ("Sharpening.Main", ""), ("Sharpening.Status", "")]),
     page("Camera", "Water on the Lens", Value(P::DripOn), "Water runs off the picture as you come up from a dive.", &[("WaterLens.Main", ""), ("WaterLens.Status", "")]),
     page("Camera", "Low Health", Value(P::HurtOn), "The picture greys, blurs and darkens when you are badly hurt.", &[("LowHF.Main", ""), ("LowHF.Status", "")]),
     page("Camera", "Local Exposure", Row("vegas-local-exposure"), "Shade is lifted and bright parts are calmed, each part of the picture by itself.", &[("LocalExposure.Main", "")]),
@@ -820,8 +909,19 @@ impl Page {
     }
 }
 
-/// Every value now, three parts each, as its bits against its start's: all zero is as it starts.
-static NOW: [AtomicU32; PARAMS.len() * 3] = [const { AtomicU32::new(0) }; PARAMS.len() * 3];
+/// The most parts a value has.
+pub const PARTS: usize = 5;
+
+/// Every value now, [`PARTS`] each, as its bits against its start's: all zero is as it starts.
+static NOW: [AtomicU32; PARAMS.len() * PARTS] = [const { AtomicU32::new(0) }; PARAMS.len() * PARTS];
+
+/// How much it rains, 0 to 1, for the values that differ by it.
+static RAIN: AtomicU32 = AtomicU32::new(0);
+
+/// Sets how much it rains (nvforever vegas_settings.rs alone).
+pub fn set_rain(share: f32) {
+    RAIN.store(share.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+}
 
 impl P {
     pub fn get(self) -> &'static Param {
@@ -842,36 +942,42 @@ impl P {
     pub fn part(self, k: usize) -> f32 {
         let start = self.get().start;
         let k = k.min(start.len() - 1);
-        f32::from_bits(NOW[self as usize * 3 + k].load(Ordering::Relaxed) ^ start[k].to_bits())
+        f32::from_bits(NOW[self as usize * PARTS + k].load(Ordering::Relaxed) ^ start[k].to_bits())
     }
 
     /// The value by the hour: `night` 0 to 1, or indoors.
     pub fn at(self, night: f32, indoors: bool) -> f32 {
+        self.blend(|k| self.part(k), night, indoors)
+    }
+
+    fn blend(self, part: impl Fn(usize) -> f32, night: f32, indoors: bool) -> f32 {
+        let mix = |a: usize, b: usize, by: f32| part(a) + (part(b) - part(a)) * by.clamp(0.0, 1.0);
+        let rainy = |dry: [usize; 2], wet: [usize; 2]| {
+            let rain = f32::from_bits(RAIN.load(Ordering::Relaxed));
+            let (a, b) = (mix(dry[0], dry[1], night), mix(wet[0], wet[1], night));
+            a + (b - a) * rain
+        };
         match self.get().start.len() {
-            3 if !indoors => self.part(0) + (self.part(1) - self.part(0)) * night.clamp(0.0, 1.0),
+            5 if indoors => part(2),
+            5 => rainy([0, 1], [3, 4]),
+            4 => rainy([0, 1], [2, 3]),
+            3 if !indoors => part(0) + (part(1) - part(0)) * night.clamp(0.0, 1.0),
             // The last part is indoors.
-            n if indoors => self.part(n - 1),
-            _ => self.v(),
+            n if indoors => part(n - 1),
+            _ => part(0),
         }
+    }
+
+    /// What [`Self::at`] gives as the value starts.
+    pub fn starts_at(self, night: f32, indoors: bool) -> f32 {
+        self.blend(|k| self.get().start[k.min(self.get().start.len() - 1)], night, indoors)
     }
 
     /// Sets part `k` (nvforever vegas_settings.rs alone).
     pub fn set(self, k: usize, v: f32) {
         let q = self.get();
         let k = k.min(q.start.len() - 1);
-        NOW[self as usize * 3 + k].store(q.fit(v).to_bits() ^ q.start[k].to_bits(), Ordering::Relaxed);
-    }
-
-    /// What a file's number is for one here: Vegas Shaders scales its own lighting with these, and
-    /// the port NVForever's, so its starting number is 1 here.
-    pub fn file_scale(self) -> f32 {
-        match self {
-            P::RoughScale => 1.07,
-            P::LightScale | P::LandLight => 1.15,
-            P::AmbientScale | P::LandAmbient => 0.5,
-            P::GrassLight => 1.3,
-            _ => 1.0,
-        }
+        NOW[self as usize * PARTS + k].store(q.fit(v).to_bits() ^ q.start[k].to_bits(), Ordering::Relaxed);
     }
 
     /// The value a file calls `section`.`key` ("Bodycam.Night", "Fisheye"), and which part of it.
@@ -883,8 +989,10 @@ impl P {
     }
 }
 
-/// How many values the shaders get, in fours (bevy_render `VegasFrame::values`).
+/// How many values the shaders have room for, in fours (bevy_render `VegasFrame::values`).
 pub const FOURS: usize = 128;
+/// The first value that is the engine's alone: the shaders get those before it.
+pub const ENGINES: usize = P::SkyLightScale as usize;
 
 /// `StormSight` as the shaders write it: `STORM_SIGHT`.
 fn shouted(id: &str) -> String {
@@ -901,7 +1009,7 @@ fn shouted(id: &str) -> String {
 /// `vegas_values.wesl`.
 pub fn shader() -> String {
     let mut out = String::from("// Written by vegas_values.rs `shader`; do not change it here. Where each value of the Vegas\n// Shaders port stands in `globals.vegas.values`, four to a vector.\n");
-    for (i, p) in PARAMS.iter().enumerate() {
+    for (i, p) in PARAMS[..ENGINES].iter().enumerate() {
         out += &format!("const {}: u32 = {i}u;\n", shouted(p.id));
     }
     out
@@ -921,7 +1029,7 @@ mod tests {
             return;
         }
         assert!(SHADER.replace("\r\n", "\n") == shader(), "run VEGAS_WRITE=1 cargo test -p nvf-assets --lib vegas_values");
-        assert!(ALL.len() <= FOURS * 4, "{} values: raise FOURS and bevy_render VEGAS_FOURS", ALL.len());
+        const { assert!(ENGINES <= FOURS * 4, "too many values: raise FOURS and bevy_render VEGAS_FOURS") };
     }
 
     #[test]
@@ -961,6 +1069,8 @@ mod tests {
         assert_eq!((p.v(), p.part(1), p.at(1.0, false)), (0.6, 2.0, 2.0), "no more than it may be");
         p.set(1, 1.0);
         assert_eq!(p.at(1.0, false), 1.0);
+        // One that differs in the rain too.
+        assert_eq!((P::RoughScale.at(0.0, false), P::RoughScale.at(1.0, false), P::LandLight.at(0.0, false), P::SkyLightScale.at(0.0, true)), (1.07, 1.0, 1.15, 0.0));
     }
 
     #[test]

@@ -828,6 +828,8 @@ pub struct SkyLight {
     /// Visual preset sky overrides (`tone_presets.rs`): x sky brightness scale (1 unchanged),
     /// y sky saturation multiplier (1 unchanged).
     pub preset: Vec4,
+    /// Vegas Shaders' sky (vegas_sky.rs `Look::packed`; all zero without it).
+    pub look: [Vec4; crate::vegas_sky::LOOK],
 }
 
 impl Default for SkyLight {
@@ -844,6 +846,7 @@ impl Default for SkyLight {
             twilight: Vec4::ZERO,
             twilight_upper: Vec4::ZERO,
             preset: Vec4::new(1.0, 1.0, 0.0, 0.0),
+            look: [Vec4::ZERO; crate::vegas_sky::LOOK],
         }
     }
 }
@@ -2725,6 +2728,9 @@ impl SkyState {
     pub(crate) fn physical_sun_color(&self) -> [f32; 3] {
         let w_sun = Vec3::from_array(self.color(ColorType::Sunlight));
         let sun_dir = self.sun_dir().normalize_or(Vec3::Y);
+        if crate::vegas_level::on() && self.interior.is_none() {
+            return crate::vegas_level::sunlight(crate::vegas_sun::sunlight(self), sun_dir.y >= 0.0).to_array();
+        }
         if sun_dir.y < 0.0 {
             return if self.vegas_sun { crate::vegas_sun::moonlit(w_sun, crate::vegas_sun::moon_now(self)) } else { w_sun }.to_array();
         }
@@ -2771,11 +2777,14 @@ impl SkyState {
     /// [design]. The clouds' daylight ([`Self::physical_cloud_light`]) and the haze toward which
     /// distant clouds fade (volumetric_clouds_air.rs `Dome::write`) are taken of it.
     pub(crate) fn physical_dome(&self, weather: [f32; 3], dir: Vec3) -> [f32; 3] {
+        let scale = self.sky_scale().max(1e-6);
+        if let Some(look) = crate::vegas_sky::look(self) {
+            return (look.shown(dir) / scale).to_array();
+        }
         let sun_dir = self.sun_dir().normalize_or(Vec3::Y);
         let clearness = self.physical_sky_clearness();
         let phys_weight = smoothstep(0.10, 0.85, clearness);
         let day_vis = smoothstep(-0.04, 0.25, sun_dir.y);
-        let scale = self.sky_scale().max(1e-6);
         let level = 0.45 + (1.35 - 0.45) * day_vis;
         let weather = Vec3::from_array(weather) * level;
         let phys = eval_physical_sky(dir, sun_dir, clearness) + twilight_glow(dir, sun_dir, clearness, self.twilight_colours());
@@ -2885,6 +2894,11 @@ impl SkyState {
         let phys_weight = smoothstep(0.10, 0.85, clearness);
         let perp = Vec3::new(-sun_dir.z, 0.0, sun_dir.x).normalize_or(Vec3::X);
         let horizon_ray = (perp * 0.9975 + Vec3::Y * 0.07).normalize();
+        if let Some(look) = crate::vegas_sky::look(self) {
+            // As Vegas Shaders' own fog has it: half the weather's fog, half the sky behind.
+            let fog = Vec3::from_array(self.color(ColorType::Fog)) * crate::vegas_level::ours(self);
+            return look.shown(horizon_ray).lerp(fog, 0.5).to_array();
+        }
         let phys_horizon = eval_physical_sky(horizon_ray, sun_dir, clearness) + twilight_glow(horizon_ray, sun_dir, clearness, self.twilight_colours());
         let weather_fog = Vec3::from_array(self.color(ColorType::Fog));
         let mut col = weather_fog.lerp(phys_horizon, phys_weight);
@@ -2942,6 +2956,7 @@ impl SkyState {
             // w: the gate's lower edge, which the shader takes as a value (#8403).
             twilight_upper: if clearness > 0.0 { twilight.upper.extend(twilight.gate_low) } else { Vec4::ZERO },
             preset: Vec4::new(1.0, 1.0, 0.0, 0.0),
+            look: if clearness > 0.0 { crate::vegas_sky::look(self).map_or([Vec4::ZERO; crate::vegas_sky::LOOK], |l| l.packed()) } else { [Vec4::ZERO; crate::vegas_sky::LOOK] },
         }
     }
 
@@ -3475,6 +3490,20 @@ fn fallback_dome() -> SkyShape {
 /// Transform of a sky mesh around the camera: game space to Bevy, scaled to the dome.
 fn sky_transform(at: Vec3) -> Transform {
     Transform { translation: at, rotation: game_to_bevy().rotation, scale: Vec3::splat(DOME_RADIUS / NIF_SKY_RADIUS) }
+}
+
+/// The sky's dome without the game's files, for vegas_gpu_tests.rs.
+#[cfg(test)]
+pub(crate) fn setup_plain_dome(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<SkyMaterial>>, mut images: ResMut<Assets<Image>>, mut buffers: ResMut<Assets<ShaderBuffer>>, sky: Res<SkyState>) {
+    let smooth = buffers.add(ShaderBuffer::new(vec![smooth_sun_value(sky.sun_light_dir())], RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD));
+    commands.insert_resource(SmoothSkySun(smooth.clone()));
+    let none = images.add(Image::new_fill(default(), bevy::render::render_resource::TextureDimension::D2, &[0; 4], bevy::render::render_resource::TextureFormat::Rgba8Unorm, RenderAssetUsages::RENDER_WORLD));
+    let shape = fallback_dome();
+    let weights = shape.colors.clone();
+    let mut m = sky_material(StandardMaterial::default(), 2.0);
+    (m.extension.sun_texture, m.extension.glare_texture, m.extension.smooth_sun) = (Some(none.clone()), Some(none), smooth);
+    let dome = weights.iter().map(|w| [w[0], w[1], w[2]]).collect();
+    commands.spawn((SkyDome(dome), Mesh3d(meshes.add(sky_mesh(&shape, weights))), MeshMaterial3d(materials.add(m)), sky_transform(Vec3::ZERO), NotShadowCaster, NotShadowReceiver));
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4464,7 +4493,7 @@ pub(crate) fn apply_cell_fog_scaled(
     let cleared = !fog_density.is_finite() || fog_density <= 1e-4;
     let scale = if cleared || fog_density == 1.0 { 1.0 } else { 1.0 / fog_density };
     if let Some(l) = sky.interior {
-        let color = to_color(l.fog_color.map(fnv_world::sky::srgb_to_linear));
+        let color = to_color((Vec3::from_array(l.fog_color.map(fnv_world::sky::srgb_to_linear)) * crate::vegas_level::ours(sky)).to_array());
         if interior_fog_active(l) && !cleared {
             fog.color = color;
             let near = if scale == 1.0 { l.fog_near.max(0.0) } else { l.fog_near.max(0.0) * scale };
@@ -4670,7 +4699,7 @@ pub fn update_sky(
             let gain = if physical { physical_directional_gain(true, false) } else { 1.0 };
             let base_display = PI * unit * l.directional_fade.clamp(0.0, 1.0) * INTERIOR_DIRECTIONAL_SHARE;
             let display = if preset_light.sun == 1.0 { base_display } else { base_display * preset_light.sun };
-            light.illuminance = display * gain;
+            light.illuminance = display * gain * if crate::vegas_level::on() { crate::vegas_level::room_light() } else { 1.0 };
             if light.soft_shadow_size.is_some() {
                 light.soft_shadow_size = None;
             }
@@ -4705,7 +4734,8 @@ pub fn update_sky(
     // steps (`SkyState::sun_light_hour`); its colour still changes with the sky below.
     let light_dir = sky.sun_light_dir();
     let (moon_mult, axis) = if sky.vegas_sun {
-        (crate::vegas_sun::moon_now(&sky).strength, crate::vegas_sun::axis())
+        // (While Vegas Shaders' levels hold, the light's colour has the strength: `physical_sun_color`.)
+        (if crate::vegas_level::on() { 1.0 } else { crate::vegas_sun::moon_now(&sky).strength }, crate::vegas_sun::axis())
     } else {
         (sky.moon_brightness_multiplier(), Vec3::Y)
     };
@@ -4785,7 +4815,7 @@ pub fn update_sky(
                 a.abs_diff_eq(b, 1e-3)
             }
         };
-        if same(old.params, new.params) && same(old.glow, new.glow) && same(old.sun_dir, new.sun_dir) && same(old.sun, new.sun) && same(old.glare, new.glare) && same(old.disc, new.disc) && same(old.twilight, new.twilight) && (old.twilight.w == 0.0) == (new.twilight.w == 0.0) && same(old.twilight_upper, new.twilight_upper) && same_preset(old.preset, new.preset) {
+        if same(old.params, new.params) && same(old.glow, new.glow) && same(old.sun_dir, new.sun_dir) && same(old.sun, new.sun) && same(old.glare, new.glare) && same(old.disc, new.disc) && same(old.twilight, new.twilight) && (old.twilight.w == 0.0) == (new.twilight.w == 0.0) && same(old.twilight_upper, new.twilight_upper) && same_preset(old.preset, new.preset) && old.look.iter().zip(new.look).all(|(a, b)| same(*a, b)) {
             continue;
         }
         if let Some(mut m) = materials.get_mut(id) {

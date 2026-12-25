@@ -32,10 +32,11 @@ fn the_sky_shader_compiles_with_the_night_sky_detail() {
             compiled.module.entry_points.iter().any(|e| e.stage == naga::ShaderStage::Fragment),
             "{extra:?}: a fragment entry point"
         );
-        // sky.rs `SkyLight`: eleven vec4s in the Rust struct's order (ShaderType, std140).
+        // sky.rs `SkyLight`: eleven vec4s in the Rust struct's order (ShaderType, std140), and [fork only]
+        // Vegas Shaders' sky (vegas_sky.rs `LOOK`).
         let (names, span) = sky_light_members(&compiled);
-        assert_eq!(names, ["params", "glow", "sun_dir", "sun", "glare", "moon", "night", "disc", "twilight", "twilight_upper", "preset"], "{extra:?}");
-        assert_eq!(span, 11 * 16, "{extra:?}");
+        assert_eq!(names, ["params", "glow", "sun_dir", "sun", "glare", "moon", "night", "disc", "twilight", "twilight_upper", "preset", "look"], "{extra:?}");
+        assert_eq!(span, (11 + 9) * 16, "{extra:?}");
         // The live per-frame sun direction buffer (group 3, binding 107: sky.rs `SkyDisplay::smooth_sun`).
         assert!(
             compiled

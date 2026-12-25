@@ -90,6 +90,7 @@ mod vegas_drops;
 mod vegas_finish;
 mod vegas_grass;
 mod vegas_lamps;
+mod vegas_level;
 mod vegas_light;
 mod vegas_look;
 mod vegas_lut;
@@ -98,6 +99,7 @@ mod vegas_overlap;
 mod vegas_particles;
 mod vegas_screen;
 mod vegas_settings;
+mod vegas_sky;
 mod vegas_smoke;
 mod vegas_sun;
 mod vegas_tone;
@@ -2686,6 +2688,10 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // fixed before the bounce light and the RT effects are added (in play only) and
     // before the lighting hooks are installed; the page's rows change the next start's.
     let rt = rt_settings::decide(&graphics, play.is_some().then(|| settings::given_switches(&args, &command_line())).as_ref());
+    // Vegas Shaders' own bounce light in its place (vegas_overlap.rs; under Physical lighting only).
+    let vegas_file = fnv_install::EngineHome::default_root().and_then(|h| std::fs::read_to_string(h.join(vegas_settings::FILE)).ok());
+    let vegas_bounces = physical_pbr && vegas_file.is_some_and(|t| vegas_overlap::bounces_from_the_start(&t));
+    let rt = if vegas_bounces { rt_settings::Choice { bounce: false, ..rt } } else { rt };
     rt_settings::set(rt);
     app.add_systems(Startup, move || info!("ray-traced lighting: {}", rt.words()));
     app.add_systems(Startup, move || info!("authored materials: {}", if authored { "on (sets under textures\\pbr\\ are used where a pack has them)" } else { "off (setting)" }));

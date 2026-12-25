@@ -15,10 +15,9 @@ use bevy::render::extract_component::{ComponentUniforms, DynamicUniformIndex, Ex
 use bevy::render::globals::{GlobalsBuffer, GlobalsUniform};
 use bevy::render::render_resource::binding_types::{sampler, texture_2d, texture_3d, texture_depth_2d, texture_depth_2d_multisampled, uniform_buffer};
 use bevy::render::render_resource::{
-    AddressMode, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, CachedRenderPipelineId, ColorTargetState, ColorWrites, Extent3d, FilterMode,
+    AddressMode, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, CachedRenderPipelineId, ColorTargetState, ColorWrites, FilterMode,
     FragmentState, Operations, PipelineCache, RenderPassColorAttachment, RenderPassDescriptor, RenderPipelineDescriptor, Sampler, SamplerBindingType,
-    SamplerDescriptor, ShaderStages, ShaderType, TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType, TextureUsages, TextureView,
-    TextureViewDescriptor,
+    SamplerDescriptor, ShaderStages, ShaderType, TextureFormat, TextureSampleType,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
 use bevy::render::view::ViewTarget;
@@ -26,13 +25,11 @@ use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::render::render_asset::RenderAssets;
 use bevy::render::texture::GpuImage;
 use fnv_world::sky::{day_factor, ColorType};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use bevy::render::globals::VegasFrame;
 use nvf_assets::vegas_values::P;
 
 /// The passes in their order, by the shader's names.
-const PASSES: [&str; 5] = ["AIR", "SUN", "LENS", "GRADE", "METER"];
-const METERED: TextureFormat = TextureFormat::Rgba16Float;
+const PASSES: [&str; 4] = ["AIR", "SUN", "LENS", "GRADE"];
 /// How long water runs off the lens (seconds).
 const DRIPS: f32 = 1.5;
 
@@ -58,7 +55,7 @@ pub struct VegasFinish {
     pub torch: Vec4,
     pub torch_way: Vec4,
     pub torch_light: Vec4,
-    pub meter: Vec4,
+    pub hour: Vec4,
 }
 
 impl VegasFinish {
@@ -68,7 +65,7 @@ impl VegasFinish {
             0 => self.fog.w > 0.0001 || self.air.x > 0.0 || self.air.y > 0.0 || self.torch.w > 0.0 || self.draws(1),
             1 => self.rays.w > 0.0 || self.glare.w > 0.0,
             2 => self.lens.x > 0.0 || self.hurt.xyz().max_element() > 0.0 || P::SharpOn.on() || P::FocusOn.on(),
-            _ => P::FilmOn.on() || P::ToneOn.on() || P::AdjustOn.on() || P::DitherOn.on() || P::LutOn.on() || P::MeterOn.on(),
+            _ => P::FilmOn.on() || P::ToneOn.on() || P::AdjustOn.on() || P::DitherOn.on() || P::LutOn.on(),
         }
     }
 }
@@ -76,7 +73,7 @@ impl VegasFinish {
 /// Whether any of the effects is on.
 pub fn wanted() -> bool {
     use P::*;
-    [NearFogOn, RaysOn, GlareOn, FocusOn, SharpOn, DripOn, HurtOn, FilmOn, ToneOn, AdjustOn, HeatOn, UnderOn, TorchOn, DitherOn, LutOn, MeterOn].iter().any(|p| p.on())
+    [NearFogOn, RaysOn, GlareOn, FocusOn, SharpOn, DripOn, HurtOn, FilmOn, ToneOn, AdjustOn, HeatOn, UnderOn, TorchOn, DitherOn, LutOn].iter().any(|p| p.on())
 }
 
 fn attach(mut commands: Commands, cams: Query<(Entity, Has<VegasFinish>), With<FlyCam>>) {
@@ -113,6 +110,18 @@ fn low_health(share: f32) -> Vec4 {
     Vec4::new((k * P::HurtGrey.v()).min(1.0), k * 0.01 * P::HurtBlur.v(), k * 20.0 * P::HurtDark.v(), (1.0 - k) * P::HurtFloor.v())
 }
 
+/// The shape of the picture between Cinema's black bars, 0 without them (Cinema.cpp): `talking` to
+/// someone. The original's own persuasion screen (Mode 3) is never seen in New Vegas.
+fn bars(talking: bool) -> f32 {
+    let shown = match P::FilmBarsWhen.v() as i32 {
+        0 => true,
+        1 => !talking,
+        2 | 4 => talking,
+        _ => false,
+    };
+    if P::FilmOn.on() && shown && P::FilmBars.v() > 1.0 { P::FilmBars.v() } else { 0.0 }
+}
+
 /// The sun's colour the rays and the glare take, brighter and redder as it sets.
 fn beam(sun: Vec3, height: f32, day: f32) -> Vec3 {
     sun * (1.0 + height) + Vec3::new(0.45, 0.10, 0.02) * ((1.0 - height).powi(8) * day)
@@ -143,7 +152,7 @@ fn follow(
     time: Res<Time<Virtual>>,
     sky: Option<Res<SkyState>>,
     under: Option<Res<crate::underwater::CameraSubmerged>>,
-    health: Option<Res<nvf_play::hud::HudView>>,
+    (health, talk): (Option<Res<nvf_play::hud::HudView>>, Option<Res<nvf_play::dialogue_zoom::DialogueZoom>>),
     aim: Option<Res<nvf_play::activate::Target>>,
     (over, wet, torch): (Option<Res<crate::underwater::WaterOver>>, Option<Res<VegasFrame>>, Query<(&Transform, &SpotLight), With<crate::flashlight::PlayerFlashlight>>),
     mut cams: Query<(&GlobalTransform, &Projection, &mut VegasFinish), With<FlyCam>>,
@@ -216,7 +225,8 @@ fn follow(
     };
     let bytes = |c: [u8; 3]| Vec3::from(c.map(|b| (f32::from(b) / 255.0).powf(2.2)));
     let water = over.and_then(|o| o.0).filter(|_| under && P::UnderOn.on());
-    let bright = if sky.interior.is_some() { 0.3 } else { sun.dot(Vec3::new(0.2126, 0.7152, 0.0722)) };
+    let exposed = crate::vegas_level::exposed(&sky);
+    let bright = if sky.interior.is_some() { 0.3 } else { sun.dot(Vec3::new(0.2126, 0.7152, 0.0722)) } * if exposed > 0.0 { exposed } else { 1.0 };
     let beam_on = torch.iter().next().filter(|_| P::TorchOn.on() && P::TorchBeam.v() > 0.0);
 
     let py = 1.0 / (p.fov * 0.5).tan().max(1e-4);
@@ -246,7 +256,7 @@ fn follow(
             if P::FocusFar.on() && outdoors { P::FocusFarMuch.v() } else { 0.0 },
             f32::from(rays > 0.0 || glares > 0.0),
         ),
-        meter: Vec4::new(dt, f32::from(P::MeterOn.on()), day, f32::from(sky.interior.is_some())),
+        hour: Vec4::new(day, f32::from(sky.interior.is_some()), exposed, bars(talk.as_deref().is_some_and(|z| z.face().is_some()))),
         hurt: low_health(health.as_deref().map_or(1.0, |h| h.health)),
     };
 }
@@ -256,21 +266,14 @@ struct FinishPipelines {
     layouts: [BindGroupLayoutDescriptor; 2],
     sampler: Sampler,
     base: RenderPipelineDescriptor,
-    /// The brightness and the colour tables, for METER and GRADE.
+    /// The colour tables, for GRADE.
     tables: BindGroupLayoutDescriptor,
-    ids: HashMap<(TextureFormat, bool), [CachedRenderPipelineId; 5]>,
-}
-
-/// The measured brightness: this frame's and the last's, by turns.
-#[derive(Resource)]
-struct Metered {
-    views: [TextureView; 2],
-    turn: AtomicUsize,
+    ids: HashMap<(TextureFormat, bool), [CachedRenderPipelineId; 4]>,
 }
 
 #[derive(Component)]
 struct FinishView {
-    pipelines: [CachedRenderPipelineId; 5],
+    pipelines: [CachedRenderPipelineId; 4],
     multi: bool,
     format: TextureFormat,
     draws: [bool; 4],
@@ -316,23 +319,8 @@ fn init_pipelines(mut commands: Commands, device: Res<RenderDevice>, assets: Res
     let table = || texture_3d(TextureSampleType::Float { filterable: true });
     let tables = BindGroupLayoutDescriptor::new(
         "vegas_finish_tables_layout",
-        &BindGroupLayoutEntries::sequential(ShaderStages::FRAGMENT, (texture_2d(TextureSampleType::Float { filterable: true }), table(), table())),
+        &BindGroupLayoutEntries::sequential(ShaderStages::FRAGMENT, (table(), table())),
     );
-    // (wgpu clears them: alpha 0 says that nothing was measured yet.)
-    let views = [0, 1].map(|_| {
-        let t = device.create_texture(&TextureDescriptor {
-            label: Some("vegas_metered"),
-            size: Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: TextureDimension::D2,
-            format: METERED,
-            usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        });
-        t.create_view(&TextureViewDescriptor::default())
-    });
-    commands.insert_resource(Metered { views, turn: AtomicUsize::new(0) });
     commands.insert_resource(FinishPipelines { layouts, sampler, base, tables, ids: HashMap::default() });
 }
 
@@ -348,11 +336,10 @@ fn prepare(mut commands: Commands, cache: Res<PipelineCache>, mut pipelines: Res
                 let ids = PASSES.map(|pass| {
                     let mut d = pipelines.base.clone();
                     d.layout = vec![pipelines.layouts[multi as usize].clone()];
-                    if matches!(pass, "GRADE" | "METER") {
+                    if pass == "GRADE" {
                         d.layout.push(pipelines.tables.clone());
                     }
                     if let Some(f) = d.fragment.as_mut() {
-                        let format = if pass == "METER" { METERED } else { format };
                         f.targets = vec![Some(ColorTargetState { format, blend: None, write_mask: ColorWrites::ALL })];
                         f.shader_defs.push(pass.into());
                         if multi {
@@ -372,7 +359,7 @@ fn prepare(mut commands: Commands, cache: Res<PipelineCache>, mut pipelines: Res
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn finish_pass(
     view: ViewQuery<(&ViewTarget, &VegasFinish, &DynamicUniformIndex<VegasFinish>, &FinishView, &ViewPrepassTextures)>,
-    (metered, luts, images): (Res<Metered>, Option<Res<crate::vegas_lut::VegasLuts>>, Res<RenderAssets<GpuImage>>),
+    (luts, images): (Option<Res<crate::vegas_lut::VegasLuts>>, Res<RenderAssets<GpuImage>>),
     pipelines: Res<FinishPipelines>,
     cache: Res<PipelineCache>,
     uniforms: Res<ComponentUniforms<VegasFinish>>,
@@ -392,30 +379,16 @@ fn finish_pass(
     // Indoors one table, outdoors the night's and the day's.
     let luts = luts.and_then(|l| {
         let [day, night, room] = l.0.each_ref().map(|h| images.get(h));
-        if finish.meter.w > 0.5 { Some((room?, room?)) } else { Some((night?, day?)) }
+        if finish.hour.y > 0.5 { Some((room?, room?)) } else { Some((night?, day?)) }
     });
-    let tables = |metered: &TextureView| {
-        let (a, b) = luts?;
-        Some(device.create_bind_group("vegas_finish_tables_bind_group", &cache.get_bind_group_layout(&pipelines.tables), &BindGroupEntries::sequential((metered, &a.texture_view, &b.texture_view))))
-    };
-    // METER first: it reads the picture as it comes.
-    for i in [4, 0, 1, 2, 3] {
-        let draws = if i == 4 { finish.meter.y > 0.5 } else { fv.draws[i] && (i > 1 || sun) };
-        let (true, Some(pipeline)) = (draws, ready[i]) else { continue };
-        let more = match i {
-            3 | 4 => tables(&metered.views[metered.turn.load(Ordering::Relaxed) % 2]),
-            _ => None,
-        };
-        if i > 2 && more.is_none() {
+    let tables = luts.map(|(a, b)| device.create_bind_group("vegas_finish_tables_bind_group", &cache.get_bind_group_layout(&pipelines.tables), &BindGroupEntries::sequential((&a.texture_view, &b.texture_view))));
+    for (i, pipeline) in ready.into_iter().enumerate() {
+        let (true, Some(pipeline)) = (fv.draws[i] && (i > 1 || sun), pipeline) else { continue };
+        if i == 3 && tables.is_none() {
             continue;
         }
-        let (source, to) = if i == 4 {
-            let next = metered.turn.fetch_add(1, Ordering::Relaxed) + 1;
-            (target.main_texture_view(), &metered.views[next % 2])
-        } else {
-            let post = target.post_process_write();
-            (post.source, post.destination)
-        };
+        let post = target.post_process_write();
+        let (source, to) = (post.source, post.destination);
         let bind_group = device.create_bind_group("vegas_finish_bind_group", &layout, &BindGroupEntries::sequential((source, &pipelines.sampler, binding.clone(), depth, globals.clone())));
         let mut pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
             label: Some("vegas_finish_pass"),
@@ -427,8 +400,8 @@ fn finish_pass(
         });
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &bind_group, &[index.index()]);
-        if let Some(more) = &more {
-            pass.set_bind_group(1, more, &[]);
+        if let Some(tables) = tables.as_ref().filter(|_| i == 3) {
+            pass.set_bind_group(1, tables, &[]);
         }
         pass.draw(0..3, 0..1);
     }

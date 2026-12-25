@@ -4,8 +4,11 @@
 //!
 //! The passes run right before Bevy's tone mapping. While Vegas Shaders' is on, the camera's
 //! [`Tonemapping`] is `None` and its grading plain ([`hold`]), so the picture passes on as it is;
-//! turned off, the visual preset is laid on the camera again. The eye adaptation stays: its
-//! exposure is in the view's uniform, which the shader reads.
+//! turned off, the visual preset is laid on the camera again. The picture is brought to Vegas
+//! Shaders' own units first (vegas_level.rs), so that its settings mean here what they mean there,
+//! and the weather's brightness and colours are laid on before the curve, as there
+//! (`imagespace::update_grade` leaves them out meanwhile). Its Exposure effect measures and acts
+//! here too.
 use crate::fly::FlyCam;
 use bevy::core_pipeline::tonemapping::{tonemapping, Tonemapping};
 use bevy::core_pipeline::{Core3d, Core3dSystems, FullscreenShader};
@@ -17,29 +20,30 @@ use bevy::render::render_resource::binding_types::{sampler, texture_2d, uniform_
 use bevy::render::render_resource::{
     AddressMode, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, CachedRenderPipelineId, ColorTargetState, ColorWrites, Extent3d,
     FilterMode, FragmentState, Operations, PipelineCache, RenderPassColorAttachment, RenderPassDescriptor, RenderPipelineDescriptor, Sampler,
-    SamplerBindingType, SamplerDescriptor, ShaderStages, ShaderType, TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType, TextureUsages, TextureView,
+    SamplerBindingType, SamplerDescriptor, ShaderStages, ShaderType, TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType, TextureUsages, TextureView, TextureViewDescriptor,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
 use bevy::render::texture::{CachedTexture, TextureCache};
 use bevy::render::view::{ColorGrading, ViewTarget, ViewUniform, ViewUniformOffset, ViewUniforms};
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 use nvf_assets::vegas_values::P;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const LIGHT: TextureFormat = TextureFormat::Rgba16Float;
 /// The most bloom levels.
 const LEVELS: usize = 8;
-/// The passes by the shader's names: the first level, the others, up again, the tone.
-const PASSES: [&[&str]; 4] = [&["DOWN", "FIRST"], &["DOWN"], &["UP"], &["TONE"]];
-/// What Vegas Shaders' own exposure is here at its start: DICE, its curve, shows a middle grey
-/// (0.18 of the light) as Tony McMapface does, so switching changes the colour and the bright end
-/// rather than how bright the world is.
-const GAIN: f32 = 1.03;
+/// The passes by the shader's names: the first level, the others, up again, the tone, the measuring.
+const PASSES: [&[&str]; 5] = [&["DOWN", "FIRST"], &["DOWN"], &["UP"], &["TONE"], &["METER"]];
+const LUMA: Vec3 = Vec3::new(0.2126, 0.7152, 0.0722);
 
 /// The passes' values on a camera (vegas_tone.wesl `Tone`).
 #[derive(Component, ExtractComponent, Clone, Copy, Default, Debug, ShaderType)]
 #[extract_app(bevy::render::RenderApp)]
 pub struct VegasTone {
     pub levels: Vec4,
+    pub grade: Vec4,
+    pub tint: Vec4,
+    pub look: Vec4,
 }
 
 /// How many bloom levels the menu asks for.
@@ -54,17 +58,37 @@ fn weights(steps: usize, spread: f32) -> (f32, f32) {
     (each, 1.0 / total.max(1.0e-3))
 }
 
-/// The exposure by the hour: Vegas Shaders' against its start, about the engine's.
-fn exposure(night: f32, indoors: bool) -> f32 {
-    let p = P::MapExposure;
-    let start = p.get().start;
-    let part = |k: usize| p.part(k) / start[k];
-    GAIN * if indoors { part(2) } else { part(0) + (part(1) - part(0)) * night.clamp(0.0, 1.0) }
+/// What the picture's light is times to be in Vegas Shaders' units: as vegas_level.rs has it, or,
+/// while NVForever's own tone mapping draws, so that a middle grey (0.18 there, before a day's
+/// exposure here) is the same.
+fn unit(night: f32, indoors: bool) -> f32 {
+    if crate::vegas_level::on() { crate::vegas_level::unit(night, indoors) } else { 1.0 / P::MapExposure.at(night, indoors).max(0.05) }
 }
 
-/// Whether either is on.
+/// How bright the scene's own light is, in Vegas Shaders' units (Bloom.cpp `BloomSceneLight`).
+fn scene_light(sky: &crate::sky::SkyState) -> f32 {
+    use fnv_world::sky::ColorType;
+    let [ambient, direct] = match sky.interior {
+        Some(room) => [room.ambient, room.directional].map(|c| Vec3::from_array(c.map(|b| b as f32 / 255.0))),
+        None => [ColorType::Ambient, ColorType::Sunlight].map(|c| Vec3::from_array(sky.color(c).map(crate::lights::linear_to_display))),
+    };
+    (ambient + direct).powf(2.2).dot(LUMA)
+}
+
+/// The weather's look over the light (ISHDRBLENDINSHADERCIN.pso): its colour, contrast and
+/// brightness by `much` ("Colour"), the tint in linear light.
+fn weathers(c: &fnv_world::imagespace::Cinematic, night: f32, indoors: bool) -> [Vec4; 2] {
+    let much = P::MapColour.at(night, indoors);
+    let tint = Vec3::from_array(c.tint).max(Vec3::ZERO).powf(P::MapIn.at(night, indoors));
+    [
+        Vec4::new(c.saturation * much, much * P::MapWeatherContrast.at(night, indoors), c.contrast, (1.0 + (c.brightness - 1.0) * much).max(0.0)),
+        tint.extend((c.tint_amount * P::MapTint.at(night, indoors)).clamp(0.0, 1.0)),
+    ]
+}
+
+/// Whether any of the three is on.
 pub fn wanted() -> bool {
-    (P::MapOn.on() || P::BloomOn.on()) && nvf_assets::authored::physical_pbr()
+    (P::MapOn.on() || P::BloomOn.on() || P::MeterOn.on()) && nvf_assets::authored::physical_pbr()
 }
 
 #[derive(Default)]
@@ -78,11 +102,21 @@ fn hold(
     mut commands: Commands,
     sky: Option<Res<crate::sky::SkyState>>,
     presets: Option<ResMut<crate::tone_presets::TonePresets>>,
+    screen: Option<Res<crate::imagespace::ScreenModifiers>>,
     mut cams: Query<Cams, With<FlyCam>>,
     mut held: Local<Held>,
 ) {
     let map = P::MapOn.on() && wanted();
-    let (indoors, night) = sky.as_deref().map_or((false, 0.0), |s| (s.interior.is_some(), 1.0 - (crate::sky::sun_height_and_fade(s).0 * 4.0).clamp(0.0, 1.0)));
+    let mut presets = presets;
+    if let Some(p) = presets.as_mut().filter(|p| p.aside != map) {
+        p.aside = map;
+    }
+    let (night, indoors) = sky.as_deref().map_or((0.0, false), crate::vegas_level::hour);
+    let unit = unit(night, indoors);
+    let [grade, tint] = weathers(&screen.as_deref().and_then(|s| s.for_vegas).unwrap_or_default(), night, indoors);
+    let glows = P::BloomFrom.v() * sky.as_deref().map_or(1.0, scene_light) / unit;
+    let look = |contrast_about: f32| Vec4::new(contrast_about, glows.max(0.002), P::MapExposure.at(night, indoors), 0.0);
+    let about = screen.as_deref().and_then(|s| s.for_vegas).map_or(0.5, |c| c.contrast_avg_lum);
     for (e, tone, mut curve, mut grading, bloom) in &mut cams {
         if !wanted() {
             if tone.is_some() {
@@ -93,7 +127,7 @@ fn hold(
         let (each, one) = weights(levels(night, indoors), P::BloomSpread.at(night, indoors));
         // Blended rather than added, the levels need no share.
         let one = if P::BloomMix.at(night, indoors) > 0.0 { 1.0 } else { one };
-        let now = VegasTone { levels: Vec4::new(each, one, exposure(night, indoors), levels(night, indoors) as f32) };
+        let now = VegasTone { levels: Vec4::new(each, one, unit, levels(night, indoors) as f32), grade, tint, look: look(about) };
         match tone {
             Some(mut t) => *t = now,
             None => {
@@ -128,7 +162,10 @@ fn hold(
 struct TonePipelines {
     layout: BindGroupLayoutDescriptor,
     sampler: Sampler,
-    ids: [CachedRenderPipelineId; 4],
+    ids: [CachedRenderPipelineId; 5],
+    /// The measured brightness: this frame's and the last's, by turns.
+    metered: [TextureView; 2],
+    turn: AtomicUsize,
 }
 
 #[derive(Component)]
@@ -144,7 +181,7 @@ fn init_pipelines(mut commands: Commands, device: Res<RenderDevice>, assets: Res
         "vegas_tone_layout",
         &BindGroupLayoutEntries::sequential(
             ShaderStages::FRAGMENT,
-            (picture(), sampler(SamplerBindingType::Filtering), picture(), uniform_buffer::<GlobalsUniform>(false), uniform_buffer::<VegasTone>(true), uniform_buffer::<ViewUniform>(true)),
+            (picture(), sampler(SamplerBindingType::Filtering), picture(), uniform_buffer::<GlobalsUniform>(false), uniform_buffer::<VegasTone>(true), uniform_buffer::<ViewUniform>(true), picture()),
         ),
     );
     let sampler = device.create_sampler(&SamplerDescriptor {
@@ -171,7 +208,21 @@ fn init_pipelines(mut commands: Commands, device: Res<RenderDevice>, assets: Res
             ..default()
         })
     });
-    commands.insert_resource(TonePipelines { layout, sampler, ids });
+    // (wgpu clears them: alpha 0 says that nothing was measured yet.)
+    let metered = [0, 1].map(|_| {
+        let t = device.create_texture(&TextureDescriptor {
+            label: Some("vegas_metered"),
+            size: Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: LIGHT,
+            usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        t.create_view(&TextureViewDescriptor::default())
+    });
+    commands.insert_resource(TonePipelines { layout, sampler, ids, metered, turn: AtomicUsize::new(0) });
 }
 
 fn prepare(mut commands: Commands, device: Res<RenderDevice>, mut textures: ResMut<TextureCache>, views: Query<(Entity, &ViewTarget, &VegasTone)>, stale: Query<Entity, (With<ToneView>, Without<VegasTone>)>) {
@@ -197,7 +248,7 @@ fn prepare(mut commands: Commands, device: Res<RenderDevice>, mut textures: ResM
             )
         };
         let n = if P::BloomOn.on() { (tone.levels.w as usize).clamp(2, LEVELS) } else { 1 };
-        // (One small picture stands in for the bloom while it is off.)
+        // (One small picture stands in for the bloom while it is off, and where none is read.)
         let (levels, up) = ((0..n).map(|k| make("vegas_bloom_down", k)).collect(), (0..n.saturating_sub(1).max(1)).map(|k| make("vegas_bloom_up", k)).collect());
         commands.entity(entity).insert(ToneView { levels, up });
     }
@@ -219,11 +270,11 @@ fn tone_pass(
         return;
     }
     let ready = pipelines.ids.map(|id| cache.get_render_pipeline(id));
-    let (Some(first), Some(down), Some(up), Some(tone)) = (ready[0], ready[1], ready[2], ready[3]) else { return };
+    let [Some(first), Some(down), Some(up), Some(tone), Some(meter)] = ready else { return };
     let (Some(binding), Some(globals), Some(view)) = (uniforms.uniforms().binding(), globals.buffer.binding(), views.uniforms.binding()) else { return };
     let layout = cache.get_bind_group_layout(&pipelines.layout);
-    let mut draw = |pipeline, source: &TextureView, other: &TextureView, to: &TextureView| {
-        let group = device.create_bind_group("vegas_tone_bind_group", &layout, &BindGroupEntries::sequential((source, &pipelines.sampler, other, globals.clone(), binding.clone(), view.clone())));
+    let mut draw = |pipeline, source: &TextureView, other: &TextureView, metered: &TextureView, to: &TextureView| {
+        let group = device.create_bind_group("vegas_tone_bind_group", &layout, &BindGroupEntries::sequential((source, &pipelines.sampler, other, globals.clone(), binding.clone(), view.clone(), metered)));
         let mut pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
             label: Some("vegas_tone_pass"),
             color_attachments: &[Some(RenderPassColorAttachment { view: to, depth_slice: None, resolve_target: None, ops: Operations::default() })],
@@ -237,19 +288,25 @@ fn tone_pass(
         pass.draw(0..3, 0..1);
     };
     let n = tv.levels.len();
+    let none = &tv.up[0].default_view;
+    if P::MeterOn.on() {
+        let turn = pipelines.turn.fetch_add(1, Ordering::Relaxed);
+        draw(meter, target.main_texture_view(), none, &pipelines.metered[turn % 2], &pipelines.metered[(turn + 1) % 2]);
+    }
+    let metered = &pipelines.metered[pipelines.turn.load(Ordering::Relaxed) % 2];
     let post = target.post_process_write();
     if n > 1 {
         // `other` is not read on the way down: any other picture will do.
-        draw(first, post.source, &tv.up[0].default_view, &tv.levels[0].default_view);
+        draw(first, post.source, none, metered, &tv.levels[0].default_view);
         for k in 1..n {
-            draw(down, &tv.levels[k - 1].default_view, &tv.up[0].default_view, &tv.levels[k].default_view);
+            draw(down, &tv.levels[k - 1].default_view, none, metered, &tv.levels[k].default_view);
         }
         for k in (0..n - 1).rev() {
             let wider = if k == n - 2 { &tv.levels[n - 1] } else { &tv.up[k + 1] };
-            draw(up, &wider.default_view, &tv.levels[k].default_view, &tv.up[k].default_view);
+            draw(up, &wider.default_view, &tv.levels[k].default_view, metered, &tv.up[k].default_view);
         }
     }
-    draw(tone, post.source, &tv.up[0].default_view, post.destination);
+    draw(tone, post.source, none, metered, post.destination);
 }
 
 pub struct VegasTonePlugin;
@@ -281,11 +338,17 @@ mod tests {
     }
 
     #[test]
-    fn the_exposure_is_the_engines_to_start_with() {
-        assert_eq!([exposure(0.0, false), exposure(1.0, false), exposure(0.5, true)], [GAIN; 3]);
-        // DICE at its start: a middle grey stays where Tony McMapface has it (0.15 as 0.147).
-        let dice = |v: f32| 0.01 + 0.99 * (1.0 - (-(v * GAIN - 0.01) / 0.99).exp());
-        assert!((dice(0.18) - 0.17).abs() < 0.01, "{}", dice(0.18));
+    fn the_weathers_look_goes_on_the_light() {
+        let look = fnv_world::imagespace::Cinematic { saturation: 0.8, contrast: 1.2, brightness: 1.3, tint: [0.5, 1.0, 1.0], tint_amount: 0.4, ..Default::default() };
+        let [grade, tint] = weathers(&look, 0.0, false);
+        assert!(grade.abs_diff_eq(Vec4::new(0.8, 0.0, 1.2, 1.3), 1e-5), "{grade}");
+        assert!((tint.x - 0.5f32.powf(2.2)).abs() < 1e-4 && tint.y == 1.0 && (tint.w - 0.4).abs() < 1e-6);
+        let [plain, none] = weathers(&fnv_world::imagespace::Cinematic::default(), 1.0, false);
+        assert!(plain == Vec4::new(1.0, 0.0, 1.0, 1.0) && none.w == 0.0);
         assert!(!wanted());
+        // Off, a day's middle grey counts as Vegas Shaders has it before its exposure.
+        assert!((unit(0.0, false) - 0.4).abs() < 1e-6);
+        let sky = crate::vegas_sun::clear_mojave(13.0, 0.0);
+        assert!(scene_light(&sky) > 1.5 && scene_light(&sky) < 2.5, "{}", scene_light(&sky));
     }
 }

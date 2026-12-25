@@ -149,7 +149,7 @@ fn the_screen_passes_compile() {
         ("bloom_down", "nvforever/vegas_tone.wesl", &["NVF_VEGAS_FRAME", "DOWN"][..], "tone_pass"),
         ("bloom_up", "nvforever/vegas_tone.wesl", &["NVF_VEGAS_FRAME", "UP"][..], "tone_pass"),
         ("dither_only", "nvforever/vegas_finish.wesl", &["NVF_VEGAS_FRAME", "GRADE", "MULTISAMPLED"][..], "finish"),
-        ("meter", "nvforever/vegas_finish.wesl", &["NVF_VEGAS_FRAME", "METER"][..], "finish"),
+        ("meter", "nvforever/vegas_tone.wesl", &["NVF_VEGAS_FRAME", "METER"][..], "tone_pass"),
         ("gather", "nvforever/vegas_light.wesl", &["NVF_VEGAS_FRAME", "GATHER"][..], "light_pass"),
         ("blur_across", "nvforever/vegas_light.wesl", &["NVF_VEGAS_FRAME", "BLUR", "ACROSS"][..], "light_pass"),
         ("blur_down", "nvforever/vegas_light.wesl", &["NVF_VEGAS_FRAME", "BLUR", "MULTISAMPLED"][..], "light_pass"),

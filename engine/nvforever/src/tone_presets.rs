@@ -1940,6 +1940,9 @@ pub struct TonePresets {
     /// Session-only A/B comparison bypass: when true, [`Self::effective_preset`] returns
     /// `Default` while keeping [`Self::active`] intact for toggling back and INI saving.
     pub bypassed: bool,
+    /// [fork] Set aside while Vegas Shaders' tone mapping draws (vegas_tone.rs `hold`): the look is
+    /// all Vegas Shaders' then, so every lookup sees `Default`, as while [`Self::bypassed`].
+    pub aside: bool,
     /// Disk paths and file stamps keyed by lowercased preset name for live reload.
     pub sources: HashMap<String, PresetSource>,
     /// The visual preset editor's unsaved edits of the active preset (`crate::preset_editor`):
@@ -1951,7 +1954,7 @@ pub struct TonePresets {
 
 impl Default for TonePresets {
     fn default() -> Self {
-        Self { presets: Vec::new(), active: DEFAULT_NAME.into(), bypassed: false, sources: HashMap::new(), draft: None }
+        Self { presets: Vec::new(), active: DEFAULT_NAME.into(), bypassed: false, aside: false, sources: HashMap::new(), draft: None }
     }
 }
 
@@ -2010,7 +2013,7 @@ impl TonePresets {
 
     /// [`Self::effective_preset`], borrowed.
     pub fn effective_preset_ref(&self) -> &TonePreset {
-        if self.bypassed {
+        if self.bypassed || self.aside {
             TonePreset::default_static()
         } else {
             self.active_preset_ref()
@@ -2064,7 +2067,7 @@ impl TonePresets {
     /// The `[lut]` applied to the main world view: [`Self::selected_lut`], or `None` inside the
     /// creator studio or while bypassed.
     pub fn effective_lut(&self, in_studio: bool) -> Option<&LutPreset> {
-        if in_studio || self.bypassed {
+        if in_studio || self.bypassed || self.aside {
             None
         } else {
             self.selected_lut()

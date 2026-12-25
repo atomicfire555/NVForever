@@ -1505,6 +1505,73 @@ pub fn needs(key: &str) -> Vec<Rule> {
     off.chain(choice).collect()
 }
 
+/// [fork only] A row that rests while Vegas Shaders' own effect does its job: the row, the effects
+/// (their names in `VegasShaders.toml`, `[_Shaders.<name>.Status] Enabled`) of which one that is on
+/// is enough, whether they need Physical lighting, and why the row is greyed. The game asks its menu's
+/// values (vegas_overlap.rs), the launcher the file ([`vegas_effects_on`]): one table for both. The
+/// row's saved value is never written.
+pub const VEGAS_REPLACES: &[(&str, &[&str], bool, &str)] = &[
+    ("bloom", &["Bloom"], true, "Replaced by Vegas Shaders' Bloom."),
+    ("glow", &["Bloom"], true, "Replaced by Vegas Shaders' Bloom."),
+    ("neon-glow", &["Bloom"], true, "Replaced by Vegas Shaders' Bloom."),
+    ("eye-adaptation", &["Tonemapping", "Exposure"], true, "Replaced by Vegas Shaders' Exposure."),
+    ("tonemap-preset", &["Tonemapping"], true, "Replaced by Vegas Shaders' Tone Mapping."),
+    ("sharpen", &["Sharpening"], false, "Replaced by Vegas Shaders' Sharpening."),
+    ("light-shafts", &["GodRays"], false, "Replaced by Vegas Shaders' God Rays."),
+    ("light-shafts", &["VolumetricLight"], true, "Replaced by Vegas Shaders' Volumetric Light."),
+    ("volumetric-light", &["VolumetricLight"], true, "Replaced by Vegas Shaders' Volumetric Light."),
+    ("volumetric-light-strength", &["VolumetricLight"], true, "Replaced by Vegas Shaders' Volumetric Light."),
+    ("ambient-occlusion", &["AmbientLight", "AmbientOcclusion"], true, "Replaced by Vegas Shaders' own."),
+    ("ssgi", &["AmbientLight", "BounceLight"], true, "Replaced by Vegas Shaders' own."),
+    ("rt-bounce-light", &["AmbientLight", "BounceLight"], true, "Replaced by Vegas Shaders' own."),
+    ("rt-bounce-look", &["AmbientLight", "BounceLight"], true, "Replaced by Vegas Shaders' own."),
+    ("heat-haze", &["HeatHaze"], false, "Replaced by Vegas Shaders' Heat Haze."),
+    ("volumetric-clouds", &["VolumetricClouds"], true, "Replaced by Vegas Shaders' Volumetric Clouds."),
+    ("cloud-height", &["VolumetricClouds"], true, "Replaced by Vegas Shaders' Volumetric Clouds."),
+    ("cloud-shadows", &["VolumetricClouds"], true, "Replaced by Vegas Shaders' Volumetric Clouds."),
+    ("flashlight-shadows", &["Flashlight"], false, VEGAS_TORCH),
+    ("flashlight-type", &["Flashlight"], false, VEGAS_TORCH),
+    ("flashlight-colour", &["Flashlight"], false, VEGAS_TORCH),
+    ("flashlight-red", &["Flashlight"], false, VEGAS_TORCH),
+    ("flashlight-green", &["Flashlight"], false, VEGAS_TORCH),
+    ("flashlight-blue", &["Flashlight"], false, VEGAS_TORCH),
+    ("flashlight-range", &["Flashlight"], false, VEGAS_TORCH),
+    ("flashlight-brightness", &["Flashlight"], false, VEGAS_TORCH),
+    ("flashlight-beam-width", &["Flashlight"], false, VEGAS_TORCH),
+    ("flashlight-beam-softness", &["Flashlight"], false, VEGAS_TORCH),
+];
+const VEGAS_TORCH: &str = "Set by Vegas Shaders' Flashlight.";
+
+/// [fork only] Rows that rest while another row, an effect of Vegas Shaders', is on.
+pub const VEGAS_ROW_REPLACES: &[(&str, &str, &str)] = &[
+    ("desert-haze", "vegas-fog", "Replaced by Vegas Shaders' Fog."),
+    ("aerial-perspective", "vegas-fog", "Replaced by Vegas Shaders' Fog."),
+];
+
+/// Why row `key` rests: `on` says whether an effect is on, `row` whether a row is.
+pub fn vegas_replaced(key: &str, on: impl Fn(&str) -> bool, row: impl Fn(&str) -> bool) -> Option<&'static str> {
+    let effect = VEGAS_REPLACES.iter().find(|(k, effects, physical, _)| *k == key && (!physical || row("physical-pbr")) && effects.iter().any(|e| on(e)));
+    effect.map(|(.., why)| *why).or_else(|| VEGAS_ROW_REPLACES.iter().find(|(k, parent, _)| *k == key && row(parent)).map(|(.., why)| *why))
+}
+
+/// The effects a `VegasShaders.toml` has on, by name: `[_Shaders.<name>.Status]` with `Enabled = true`
+/// (the underscore as Vegas Shaders writes it, or without).
+pub fn vegas_effects_on(toml: &str) -> Vec<String> {
+    let mut effect: Option<&str> = None;
+    let mut on = Vec::new();
+    for line in toml.lines().map(str::trim) {
+        if let Some(section) = line.strip_prefix('[').and_then(|l| l.split(']').next()) {
+            effect = section.trim().trim_start_matches('_').strip_prefix("Shaders.").and_then(|s| s.strip_suffix(".Status"));
+        } else if let (Some(name), Some((key, value))) = (effect, line.split_once('=')) {
+            let value = value.split('#').next().unwrap_or_default().trim();
+            if key.trim() == "Enabled" && (value == "true" || value.parse::<f32>().is_ok_and(|v| v >= 0.5)) {
+                on.push(name.to_string());
+            }
+        }
+    }
+    on
+}
+
 /// A stamp of this table (its tabs, every category and row in order, the rules): 16 hex
 /// digits, the same in every build of the same table and different once a row moves, is
 /// renamed, added or dropped or a rule changes. The game writes it in its menu file
@@ -1602,6 +1669,25 @@ pub fn check(sections: &[Section]) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    use super::{vegas_effects_on, vegas_replaced, SECTIONS, VEGAS_REPLACES, VEGAS_ROW_REPLACES};
+
+    #[test]
+    fn what_vegas_shaders_replaces_is_greyed() {
+        let file = "[_Shaders.Bloom.Status]\nEnabled = true  # on\n[_Shaders.Tonemapping.Main]\nEnabled = true\n[Shaders.HeatHaze.Status]\r\nEnabled = 1\r\n[_Shaders.Sharpening.Status]\nEnabled = false\n";
+        let on = vegas_effects_on(file);
+        assert_eq!(on, ["Bloom", "HeatHaze"]);
+        let is_on = |e: &str| on.iter().any(|o| o == e);
+        let why = |key: &str, rows: &[&str]| vegas_replaced(key, is_on, |r| rows.contains(&r));
+        assert!(why("glow", &["physical-pbr"]).is_some() && why("glow", &[]).is_none(), "its bloom needs Physical lighting");
+        assert!(why("heat-haze", &[]).is_some() && why("sharpen", &["physical-pbr"]).is_none() && why("tonemap-preset", &["physical-pbr"]).is_none());
+        assert!(why("desert-haze", &["vegas-fog"]).is_some() && why("desert-haze", &["physical-pbr"]).is_none());
+        // Every row there is one of the page's.
+        let known = |key: &str| SECTIONS.iter().any(|s| s.keys.contains(&key));
+        for key in VEGAS_REPLACES.iter().map(|r| r.0).chain(VEGAS_ROW_REPLACES.iter().flat_map(|r| [r.0, r.1])) {
+            assert!(known(key), "{key}");
+        }
+    }
+
     #[test]
     fn a_switch_reads_as_the_ini_may_hold_it() {
         for v in ["1", "true", "On", " YES "] {

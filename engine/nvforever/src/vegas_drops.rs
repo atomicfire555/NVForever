@@ -105,6 +105,7 @@ fn follow(
     // In steps, so that the material is not made again every frame of a changing weather.
     let step = |v: f32| (v * 50.0).round() / 50.0;
     let light = Vec3::new(step(light.x), step(light.y), step(light.z)) * if snow { 1.0 } else { 0.8 };
+    let light = crate::vegas_level::before_curve(sky, light);
     let drops = Drops { colour: light.extend(step(much)), fall: Vec4::new(blow.x.round(), f32::from(snow), blow.z.round(), count as f32) };
     if let Some((e, was, material)) = drawn.iter().next() {
         if was.0 == count {

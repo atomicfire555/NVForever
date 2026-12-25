@@ -1,10 +1,15 @@
 //! Vegas Shaders' effects in place of NVForever's own that do the same job
 //! (docs/design/vegas-shaders.md) [fork only: not for upstream].
 //!
-//! While the menu's god rays or sharpening are on (vegas_finish.rs), or the code mod [`MOD`]'s, the
-//! Graphics rows Sun shafts and Sharpening do not act (`graphics::apply` draws from
-//! [`VegasOverlap::over`]) and are greyed with the reason (settings.rs). The rows' saved values
-//! are never written, so what the player chose is back once the effect or the mod is off.
+//! While an effect of the **O** menu is on, NVForever's rows for the same job do not act
+//! (`graphics::apply` draws from [`VegasOverlap::over`]; the visual preset by
+//! `TonePresets::aside`, the flashlight in flashlight.rs, the ray-traced bounce light by
+//! [`bounces_from_the_start`]) and are greyed with the reason ([`grey`], the table
+//! `nvf_play::settings_layout::VEGAS_REPLACES`, which the launcher follows too). The rows' saved values
+//! are never written, so what the player chose is back once the effect is off.
+//!
+//! The code mod [`MOD`] did part of this before the effects were in the engine. All of it is here
+//! now, so its screen shaders are left out: drawn as well, each effect would be there twice.
 
 use crate::graphics::Graphics;
 use bevy::prelude::*;
@@ -12,6 +17,15 @@ use nvf_assets::vegas_values::P;
 
 /// The code mod's id (`vegas/NVForever/CodeMods/vegas-shaders-nvf/codemod.toml`).
 pub const MOD: &str = "vegas-shaders-nvf";
+
+/// Whether the screen shaders of the code mod `id` are left out (once told in the log).
+pub fn left_out(id: &str) -> bool {
+    static TOLD: std::sync::Once = std::sync::Once::new();
+    if id == MOD {
+        TOLD.call_once(|| info!("Vegas Shaders: the code mod {MOD} is not needed in this build and does not draw; its effects are in the O menu"));
+    }
+    id == MOD
+}
 
 /// Which of NVForever's effects one of Vegas Shaders' replaces now.
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -22,6 +36,9 @@ pub struct VegasOverlap {
     pub bloom: bool,
     pub occlusion: bool,
     pub bounce: bool,
+    /// Its tone mapping or its exposure: the eye adaptation would darken a sunny day and lift a
+    /// night once more, which Vegas Shaders sets by itself.
+    pub eye: bool,
     /// Its heat haze (vegas_finish.rs).
     pub heat: bool,
     /// Its light in the air (vegas_light.rs).
@@ -30,26 +47,7 @@ pub struct VegasOverlap {
     pub clouds: bool,
 }
 
-/// One of the mod's screen shaders as the engine holds it: its key, whether it draws, its values.
-pub type Pass<'a> = (&'a str, bool, &'a [f32]);
-
 impl VegasOverlap {
-    /// From the mod's registered shaders (main.luau `push`: `vs-sun` holds the god rays' strength
-    /// in its fourth value, `vs-lens` the sharpening's reach in its tenth). `vs-sun` does not draw
-    /// indoors and by night: the answer from before stays then, so the row does not come and go.
-    pub fn next<'a>(self, passes: impl Iterator<Item = Pass<'a>>) -> Self {
-        let mut now = Self::default();
-        for (key, draws, values) in passes {
-            let above = |i: usize| values.get(i).is_some_and(|v| *v > 0.0);
-            match key {
-                "vs-sun" => now.rays = if draws { above(3) } else { self.rays },
-                "vs-lens" => now.sharpen = draws && above(9),
-                _ => {}
-            }
-        }
-        now
-    }
-
     /// What is drawn when the player chose `g`.
     pub fn over(self, mut g: Graphics) -> Graphics {
         g.light_shafts &= !(self.rays || self.shafts);
@@ -58,6 +56,9 @@ impl VegasOverlap {
         g.cloud_shadows &= !self.clouds;
         g.sharpen &= !self.sharpen;
         g.bloom &= !self.bloom;
+        g.glow &= !self.bloom;
+        g.neon_glow &= !self.bloom;
+        g.eye_adaptation &= !self.eye;
         g.ambient_occlusion &= !self.occlusion;
         g.ssgi &= !self.bounce;
         g.heat_haze &= !self.heat;
@@ -68,65 +69,77 @@ impl VegasOverlap {
     }
 }
 
-/// Why the Sun shafts row cannot apply now.
-pub fn rays_status(w: &World) -> Option<&'static str> {
-    let v = w.get_resource::<VegasOverlap>()?;
-    if v.rays { Some("Replaced by Vegas Shaders' God rays.") } else { shafts_status(w) }
+/// Whether the effect `name` of the table is on in the menu.
+fn effect_on(name: &str) -> bool {
+    match name {
+        "Bloom" => P::BloomOn.on(),
+        "Tonemapping" => P::MapOn.on(),
+        "Exposure" => P::MeterOn.on(),
+        "Sharpening" => P::SharpOn.on(),
+        "GodRays" => P::RaysOn.on(),
+        "VolumetricLight" => P::ShaftsOn.on(),
+        "AmbientLight" => P::AmbientOn.on(),
+        "AmbientOcclusion" => P::OccludeOn.on(),
+        "BounceLight" => P::BounceOn.on(),
+        "HeatHaze" => P::HeatOn.on(),
+        "VolumetricClouds" => P::CloudOn.on(),
+        "Flashlight" => P::TorchOn.on(),
+        _ => false,
+    }
 }
 
-/// Why the Volumetric light row cannot apply now.
-pub fn shafts_status(w: &World) -> Option<&'static str> {
-    w.get_resource::<VegasOverlap>().is_some_and(|v| v.shafts).then_some("Replaced by Vegas Shaders' Volumetric Light.")
+/// Why the row `key` rests now.
+pub fn replaced(w: &World, key: &str) -> Option<&'static str> {
+    let row = |row: &str| match row {
+        "physical-pbr" => nvf_assets::authored::physical_pbr(),
+        "vegas-fog" => w.get_resource::<Graphics>().is_some_and(|g| g.vegas_fog),
+        _ => false,
+    };
+    nvf_play::settings_layout::vegas_replaced(key, effect_on, row)
 }
 
-/// Why the Sharpening row cannot apply now.
-pub fn sharpen_status(w: &World) -> Option<&'static str> {
-    w.get_resource::<VegasOverlap>().is_some_and(|v| v.sharpen).then_some("Replaced by Vegas Shaders' Sharpening.")
+/// Greys the rows of the table while they rest. (A status is a plain function, so each key is
+/// written out; the test holds the list to the table.) The ray-traced rows have a status already,
+/// which asks [`replaced`] too (rt_settings.rs).
+macro_rules! rows {
+    ($($key:literal)*) => {
+        pub fn grey(app: &mut App) {
+            $(nvf_play::settings::set_disabled_status(app, $key, |w| replaced(w, $key));)*
+        }
+        #[cfg(test)]
+        const GREYED: &[&str] = &[$($key),*];
+    };
+}
+rows! {
+    "bloom" "glow" "neon-glow" "eye-adaptation" "tonemap-preset" "sharpen" "light-shafts" "volumetric-light" "volumetric-light-strength"
+    "ambient-occlusion" "ssgi" "heat-haze" "volumetric-clouds" "cloud-height" "cloud-shadows" "desert-haze" "aerial-perspective"
+    "flashlight-shadows" "flashlight-type" "flashlight-colour" "flashlight-red" "flashlight-green" "flashlight-blue"
+    "flashlight-range" "flashlight-brightness" "flashlight-beam-width" "flashlight-beam-softness"
 }
 
-/// Why the Bloom row cannot apply now.
-pub fn bloom_status(w: &World) -> Option<&'static str> {
-    w.get_resource::<VegasOverlap>().is_some_and(|v| v.bloom).then_some("Replaced by Vegas Shaders' Bloom.")
+/// Whether a settings file (`VegasShaders.toml`) has a bounce light of Vegas Shaders' on. The
+/// ray-traced one is chosen at the start, before the menu's values are read: it is left off then,
+/// and where it runs already the menu's adds nothing indoors (vegas_light.rs `round_about`).
+pub fn bounces_from_the_start(toml: &str) -> bool {
+    nvf_play::settings_layout::vegas_effects_on(toml).iter().any(|e| e == "AmbientLight" || e == "BounceLight")
 }
 
-/// Why the Ambient occlusion and the Screen-space bounce light rows cannot apply now.
-pub fn occlusion_status(w: &World) -> Option<&'static str> {
-    w.get_resource::<VegasOverlap>().is_some_and(|v| v.occlusion).then_some("Replaced by Vegas Shaders' own.")
-}
-
-pub fn bounce_status(w: &World) -> Option<&'static str> {
-    w.get_resource::<VegasOverlap>().is_some_and(|v| v.bounce).then_some("Replaced by Vegas Shaders' own.")
-}
-
-/// Why the Heat haze row cannot apply now.
-pub fn heat_status(w: &World) -> Option<&'static str> {
-    w.get_resource::<VegasOverlap>().is_some_and(|v| v.heat).then_some("Replaced by Vegas Shaders' Heat Haze.")
-}
-
-/// Why the Volumetric clouds and Cloud shadows rows cannot apply now.
-pub fn clouds_status(w: &World) -> Option<&'static str> {
-    w.get_resource::<VegasOverlap>().is_some_and(|v| v.clouds).then_some("Replaced by Vegas Shaders' Volumetric Clouds.")
-}
-
-/// Why the Desert haze and Aerial perspective rows cannot apply now.
-pub fn haze_status(w: &World) -> Option<&'static str> {
-    w.get_resource::<Graphics>().is_some_and(|g| g.vegas_fog).then_some("Replaced by Vegas Shaders' Fog patches.")
-}
-
-/// Follow the mod's shaders. Written only when the answer changes.
-pub fn follow(state: Option<Res<crate::codemod_render_fx::CodemodRenderFxState>>, mut overlap: ResMut<VegasOverlap>, graphics: Option<ResMut<Graphics>>) {
-    let mut next = state.map_or_else(VegasOverlap::default, |s| overlap.next(s.post_passes(MOD)));
-    // The menu's own god rays and sharpening (vegas_finish.rs).
-    next.rays |= P::RaysOn.on();
-    next.sharpen |= P::SharpOn.on();
-    next.bloom = P::BloomOn.on() && crate::vegas_tone::wanted();
-    (next.occlusion, next.bounce) = ((P::AmbientOn.on() || P::OccludeOn.on()) && crate::vegas_light::wanted(), (P::AmbientOn.on() || P::BounceOn.on()) && crate::vegas_light::wanted());
-    next.heat = P::HeatOn.on();
-    next.shafts = P::ShaftsOn.on() && crate::vegas_light::wanted();
-    next.clouds = crate::vegas_clouds::wanted();
+/// Follow the menu. Written only when the answer changes.
+pub fn follow(mut overlap: ResMut<VegasOverlap>, graphics: Option<ResMut<Graphics>>) {
+    let light = crate::vegas_light::wanted();
+    let next = VegasOverlap {
+        rays: P::RaysOn.on(),
+        sharpen: P::SharpOn.on(),
+        bloom: P::BloomOn.on() && crate::vegas_tone::wanted(),
+        occlusion: (P::AmbientOn.on() || P::OccludeOn.on()) && light,
+        bounce: (P::AmbientOn.on() || P::BounceOn.on()) && light,
+        eye: (P::MapOn.on() || P::MeterOn.on()) && nvf_assets::authored::physical_pbr(),
+        heat: P::HeatOn.on(),
+        shafts: P::ShaftsOn.on() && light,
+        clouds: crate::vegas_clouds::wanted(),
+    };
     if *overlap != next {
-        let now = |aside: bool| if aside { "set aside" } else { "as chosen" };
-        info!("Vegas Shaders: NVForever's own Sun shafts {}, Sharpening {}, Bloom {}, Ambient occlusion {}, bounce light {}, Heat haze {}, Volumetric light {}, clouds and their shadows {}", now(next.rays), now(next.sharpen), now(next.bloom), now(next.occlusion), now(next.bounce), now(next.heat), now(next.shafts), now(next.clouds));
+        info!("Vegas Shaders: of NVForever's own set aside now: {next:?}");
         *overlap = next;
         // Those that draw by the rows themselves look again.
         if let Some(mut g) = graphics {
@@ -139,50 +152,38 @@ pub fn follow(state: Option<Res<crate::codemod_render_fx::CodemodRenderFxState>>
 mod tests {
     use super::*;
 
-    fn values(at: usize, v: f32) -> Vec<f32> {
-        let mut p = vec![0.0; 32];
-        p[at] = v;
-        p
-    }
-
-    #[test]
-    fn only_the_effect_that_draws_sets_the_engines_own_aside() {
-        let off = VegasOverlap::default();
-        let (rays, no_rays, sharp, no_sharp) = (values(3, 0.2), values(10, 0.5), values(9, 3000.0), values(8, 1.0));
-        assert_eq!(off.next([("vs-sun", true, &rays[..]), ("vs-lens", true, &no_sharp[..])].into_iter()), VegasOverlap { rays: true, sharpen: false, ..Default::default() });
-        assert_eq!(off.next([("vs-sun", true, &no_rays[..]), ("vs-lens", true, &sharp[..])].into_iter()), VegasOverlap { rays: false, sharpen: true, ..Default::default() }, "the glare alone is no god ray");
-        assert_eq!(off.next([("vs-air", true, &rays[..])].into_iter()), off);
-        // By night the shader rests: the row stays as it was; with the mod gone it is back.
-        let on = VegasOverlap { rays: true, sharpen: true, ..Default::default() };
-        assert_eq!(on.next([("vs-sun", false, &[][..]), ("vs-lens", false, &sharp[..])].into_iter()), VegasOverlap { rays: true, sharpen: false, ..Default::default() });
-        assert_eq!(on.next(std::iter::empty()), off);
-    }
-
     #[test]
     fn the_players_choice_is_drawn_over_never_changed() {
         let mut g = Graphics::preset(crate::graphics::Preset::Vanilla);
-        (g.light_shafts, g.sharpen) = (true, true);
+        (g.light_shafts, g.sharpen, g.glow, g.neon_glow, g.eye_adaptation) = (true, true, true, true, true);
         assert_eq!(VegasOverlap::default().over(g), g);
-        let drawn = VegasOverlap { rays: true, sharpen: true, ..Default::default() }.over(g);
-        assert!(!drawn.light_shafts && !drawn.sharpen && g.light_shafts && g.sharpen);
+        let drawn = VegasOverlap { rays: true, sharpen: true, bloom: true, eye: true, ..Default::default() }.over(g);
+        assert!(!drawn.light_shafts && !drawn.sharpen && !drawn.glow && !drawn.neon_glow && !drawn.eye_adaptation && g.light_shafts && g.sharpen && g.glow);
         (g.desert_haze, g.aerial_perspective) = (true, true);
         assert_eq!(VegasOverlap::default().over(g), g);
         g.vegas_fog = true;
         let foggy = VegasOverlap::default().over(g);
         assert!(!foggy.desert_haze && !foggy.aerial_perspective && foggy.vegas_fog && g.desert_haze);
-        (g.desert_haze, g.aerial_perspective, g.vegas_fog) = (false, false, false);
-        (g.light_shafts, g.sharpen) = (false, false);
-        assert_eq!(VegasOverlap { rays: true, sharpen: true, ..Default::default() }.over(g), g, "it turns nothing on");
+        let off = Graphics { light_shafts: false, sharpen: false, ..Graphics::preset(crate::graphics::Preset::Vanilla) };
+        assert_eq!(VegasOverlap { rays: true, sharpen: true, ..Default::default() }.over(off), off, "it turns nothing on");
     }
 
-    /// The values the test above reads are where the shipped mod puts them.
     #[test]
-    fn the_shipped_mod_keeps_the_values_where_they_are_read() {
-        let main = include_str!("../../../vegas/NVForever/CodeMods/vegas-shaders-nvf/main.luau").replace("\r\n", "\n");
-        assert!(main.contains("push(\"sun\", {\n            sx, sy, sz, rays,\n"));
-        assert!(main.contains("            grey, blur, vignette, floor_level,\n            cfg.sharp_strength, sharp, "));
-        assert!(main.contains("push(\"lens\", {\n            time_real * cfg.water_time_a, time_real * cfg.water_time_b, cfg.water_viscosity, water,\n"));
-        assert!(main.contains("shader_key = \"vs-\" .. name"));
+    fn every_row_of_the_table_is_greyed_and_every_effect_known() {
+        for key in nvf_play::settings_layout::VEGAS_REPLACES.iter().map(|r| r.0).chain(nvf_play::settings_layout::VEGAS_ROW_REPLACES.iter().map(|r| r.0)) {
+            assert!(GREYED.contains(&key) || key.starts_with("rt-"), "{key}");
+        }
+        // Every effect of the table is a page of the menu, by its section.
+        for effect in nvf_play::settings_layout::VEGAS_REPLACES.iter().flat_map(|r| r.1) {
+            let status = format!("{effect}.Status");
+            assert!(nvf_assets::vegas_values::ALL.iter().any(|p| p.get().section == status && p.get().key == "Enabled"), "{effect}");
+        }
+    }
+
+    #[test]
+    fn the_old_code_mod_is_left_out() {
+        assert!(left_out(MOD) && !left_out("another"));
         assert!(include_str!("../../../vegas/NVForever/CodeMods/vegas-shaders-nvf/codemod.toml").contains(&format!("id = \"{MOD}\"")));
+        assert!(bounces_from_the_start("[_Shaders.AmbientLight.Status]\nEnabled = true\n") && !bounces_from_the_start("[_Shaders.Bloom.Status]\nEnabled = true\n"));
     }
 }

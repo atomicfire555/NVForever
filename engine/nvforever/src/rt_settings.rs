@@ -716,7 +716,8 @@ pub(crate) fn add_rows(app: &mut App, group: &'static str) {
     for key in [BOUNCE_KEY, OUTDOORS_KEY, LOOK_KEY, LAMP_SHADOWS_KEY] {
         nvf_play::settings::set_applies_at_start(app, key);
     }
-    set_disabled_status(app, BOUNCE_KEY, |w| refused_status(answer(Feature::Bounce), bounce_on(w)));
+    // (Or Vegas Shaders' own bounce light is on: from the next start, vegas_overlap.rs.)
+    set_disabled_status(app, BOUNCE_KEY, |w| refused_status(answer(Feature::Bounce), bounce_on(w)).or_else(|| crate::vegas_overlap::replaced(w, BOUNCE_KEY)));
     set_note_now(app, BOUNCE_KEY, |w| refused_note(answer(Feature::Bounce), bounce_on(w)));
     add_setting(
         app,
@@ -738,7 +739,7 @@ pub(crate) fn add_rows(app: &mut App, group: &'static str) {
         Setting { key: LOOK_KEY, group, label: "Bounce light look", note: LOOK_NOTE, switches: SWITCHES, get: |_| false, set: |_, _| {}, slider: None },
         ChoiceList { names: |_| look_names(), chosen: look_chosen, pick: take_look, save: look_chosen, load: take_look, ask_keep: false },
     );
-    set_disabled_status(app, LOOK_KEY, |w| refused_status(answer(Feature::Bounce), look_on(w)));
+    set_disabled_status(app, LOOK_KEY, |w| refused_status(answer(Feature::Bounce), look_on(w)).or_else(|| crate::vegas_overlap::replaced(w, LOOK_KEY)));
     set_note_now(app, LOOK_KEY, |w| refused_note(answer(Feature::Bounce), look_on(w)));
     add_setting(
         app,

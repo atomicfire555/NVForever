@@ -73,7 +73,7 @@ pub struct VegasMenu {
 }
 
 /// What is on in Vegas Shaders 1.1.8 as it comes (its defaults file's `Enabled` lines).
-const SHIPS: [Turns; 23] = {
+const SHIPS: [Turns; 24] = {
     use Turns::{Row, Value};
     [
         Row("vegas-sun"),
@@ -82,6 +82,7 @@ const SHIPS: [Turns; 23] = {
         Row("vegas-gun-smoke"),
         Row("vegas-materials"),
         Value(P::ShadeOn),
+        Value(P::SkyOn),
         Value(P::AmbientOn),
         Value(P::ShaftsOn),
         Value(P::TorchOn),
@@ -287,7 +288,9 @@ fn import(world: &mut World) -> String {
     let Some(text) = OLD_FILES.iter().find_map(|f| fnv_game::mod_files::read_loose(f)).map(|b| String::from_utf8_lossy(&b).into_owned()) else {
         return "No Vegas Shaders settings found in the game's folder or your mod list.".into();
     };
-    let values = match world.resource_mut::<VegasSettings>().take_in(&text) {
+    // What the file does not say is as Vegas Shaders comes.
+    ship(world);
+    let values = match world.resource_mut::<VegasSettings>().take_in(&text, true) {
         Ok(n) => n,
         Err(why) => return format!("Its settings file could not be read: {why}"),
     };
@@ -427,6 +430,8 @@ fn content(ui: &mut egui::Ui, m: &mut VegasMenu, find: &str) {
     // The parts of values that differ by the hour or indoors.
     let parts = page.values().flat_map(|(_, v)| v).map(|p| p.get().start.len()).max().unwrap_or(1);
     let names: &[&str] = match parts {
+        5 => &["By day", "At night", "Indoors", "By day in rain", "At night in rain"],
+        4 => &["By day", "At night", "By day in rain", "At night in rain"],
         3 => &["By day", "At night", "Indoors"],
         2 => &["Outdoors", "Indoors"],
         _ => &[],

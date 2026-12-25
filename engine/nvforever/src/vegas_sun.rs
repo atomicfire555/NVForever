@@ -58,6 +58,49 @@ fn clear(overcast: f32, raining: bool) -> f32 {
     (1.0 - (overcast * 0.72).max(if raining { 0.85 } else { 0.0 })).clamp(0.15, 1.0)
 }
 
+/// The air's haze by the menu's sky (1 without its real air).
+fn haze() -> f32 {
+    if crate::vegas_sky::on() && P::SkyAir.on() { P::SkyAirHaze.v() } else { 1.0 }
+}
+
+/// The colour of the sun's or the moon's light on things now, in Vegas Shaders' units before
+/// LightingScale (Sky.cpp `UpdateMoonlight`): the weather's sunlight, by day brighter as the sun
+/// climbs and redder as it sinks, by night by the moon's phase and height.
+pub fn sunlight(sky: &SkyState) -> Vec3 {
+    let game = Vec3::from_array(sky.color(ColorType::Sunlight).map(crate::lights::linear_to_display));
+    let night_hour = crate::vegas_level::hour(sky).0;
+    // MoonBrightness.
+    let much = if crate::vegas_sky::on() { 1.0 + (P::SkyMoon.v() - 1.0) * night_hour } else { 1.0 };
+    if !sky.vegas_sun {
+        return (game * much).powf(2.2);
+    }
+    let (overcast, dust) = weather(sky);
+    let day = day_factor(&sky.climate, sky.sun_light_hour());
+    let height = sky.sun_light_dir().y;
+    let clear = clear(overcast, sky.weather.rainy);
+    let luma = game.dot(LUMA);
+    let hue = if luma > 1.0e-4 { game / luma } else { Vec3::ONE };
+    let (base, thick) = (haze(), haze() + dust * 3.5 + overcast * 0.8);
+    let mut out = game * much;
+    let by_day = smoothstep(0.0, 1.0, (day - 0.15) / 0.55) * clear * (luma * 1.4).clamp(0.0, 1.0);
+    if by_day > 1.0e-5 {
+        let (air, reference) = (through_air(height.clamp(0.02, 1.0), thick), through_air(0.866, base));
+        let through = air.dot(LUMA).max(1.0e-4);
+        let turned = hue.lerp(air / through, 0.55 * by_day);
+        let climb = (through / reference.dot(LUMA).max(1.0e-4)).clamp(0.15, 1.25).powf(0.35);
+        let boost = 1.0 + (((1.0 + 0.55 * P::SunStrength.v()) * climb).clamp(0.55, 2.4) - 1.0) * by_day;
+        out = (turned * (luma * boost)).clamp(Vec3::ZERO, Vec3::splat(3.0)) * much;
+    }
+    let night = smoothstep(0.0, 1.0, (0.48 - day) / 0.36);
+    // (A night without a moon keeps the light its weather gives.)
+    if night > 0.0 && sky.climate.has_moon() {
+        let moon = moon_now(sky);
+        let scale = 1.0 + (moon.scale - 1.0) * night;
+        out = out.dot(LUMA) * scale * hue.lerp(moon.hue, moon.lean);
+    }
+    out.max(Vec3::ZERO).powf(2.2)
+}
+
 /// What the air leaves of light from height `y` (the sine of its elevation).
 fn through_air(y: f32, haze: f32) -> Vec3 {
     use crate::atmo_luts::{ATMO_H0, ATMO_RE};
@@ -72,6 +115,8 @@ pub struct Moon {
     /// What its colour leans to (luminance 1), and how far.
     pub hue: Vec3,
     pub lean: f32,
+    /// Vegas Shaders' own factor on the night's stored light: 0.08 without a moon to about 1.4.
+    scale: f32,
     /// How much moonlight there is, 0 to 1, for the balance.
     seen: f32,
     /// The disc's own tint.
@@ -90,9 +135,10 @@ fn moon(y: f32, lit: f32, day: f32, overcast: f32, dust: f32, raining: bool) -> 
     let height = (air.dot(LUMA) / reference.dot(LUMA).max(1e-4)).clamp(0.18, 1.25).powf(0.38);
     let seen = lit.clamp(0.0, 1.0).powf(1.85) * risen * clear(overcast, raining);
     let strength = 0.08 + (((0.85 + 0.55) * height).clamp(0.45, 2.2) - 0.08) * seen;
+    let scale = 0.08 + (((0.85 + 0.55 * P::MoonStrength.v()) * height).clamp(0.45, 2.2) - 0.08) * seen;
     let disc = Vec3::ONE.lerp(hue, 0.75 * risen * night);
     let by_day = P::SunStrength.v();
-    Moon { strength: by_day + (strength * P::MoonStrength.v() - by_day) * night, hue, lean: 0.65 * night * risen, seen: seen * night, disc: disc / disc.dot(LUMA).max(1e-4) }
+    Moon { strength: by_day + (strength * P::MoonStrength.v() - by_day) * night, hue, lean: 0.65 * night * risen, scale, seen: seen * night, disc: disc / disc.dot(LUMA).max(1e-4) }
 }
 
 /// The moon over `sky` now.
@@ -100,7 +146,7 @@ pub fn moon_now(sky: &SkyState) -> Moon {
     // A night without a moon keeps the light its weather gives (Vegas Shaders leaves 0.08 of it).
     if !sky.climate.has_moon() {
         let night = smoothstep(0.0, 1.0, (0.48 - day_factor(&sky.climate, sky.sun_light_hour())) / 0.36);
-        return Moon { strength: P::SunStrength.v() + (P::MoonStrength.v() - P::SunStrength.v()) * night, hue: Vec3::ONE, lean: 0.0, seen: 0.0, disc: Vec3::ONE };
+        return Moon { strength: P::SunStrength.v() + (P::MoonStrength.v() - P::SunStrength.v()) * night, hue: Vec3::ONE, lean: 0.0, scale: 1.0, seen: 0.0, disc: Vec3::ONE };
     }
     let (overcast, dust) = weather(sky);
     let lit = crate::night_sky::lit_share(sky.moon_phase());
@@ -170,6 +216,22 @@ pub(crate) fn clear_mojave(hour: f32, days: f32) -> SkyState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sunlight_is_vegas_shaders() {
+        let at = |hour: f32, days: f32, on: bool| {
+            let mut sky = clear_mojave(hour, days);
+            sky.set_vegas_sun(on);
+            sunlight(&sky)
+        };
+        let (noon, plain) = (at(13.0, 0.0, true), at(13.0, 0.0, false));
+        // About half as strong again on the stored colour at midday (PhysicalSunStrength 1).
+        assert!((noon.dot(LUMA) / plain.dot(LUMA)).powf(1.0 / 2.2) > 1.4 && noon.dot(LUMA) < 3.2, "{noon} {plain}");
+        let dusk = at(18.5, 0.0, true);
+        assert!(dusk.x / dusk.z > noon.x / noon.z, "{dusk}");
+        let (full, new) = (at(0.5, 0.0, true), at(0.5, 12.0, true));
+        assert!(full.dot(LUMA) > 0.05 && new.dot(LUMA) < 0.01, "{full} {new}");
+    }
 
     fn sky(hour: f32) -> SkyState {
         let mut sky = clear_mojave(hour, 0.0);

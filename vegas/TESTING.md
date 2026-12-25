@@ -20,8 +20,10 @@ Press O in the game. Every effect of the port is there with its values, sliders 
 
 Your values are kept in VegasShaders.toml in NVForever's folder. The key can be changed on the Controls page.
 
-The separate code mod vegas-shaders-nvf is no longer needed. Turn it off: with both on, its effects are drawn twice.
+The numbers are Vegas Shaders' own and mean what they mean in New Vegas: Exposure 2.5 by day here is Exposure 2.5 there. If you raised Exposure in an earlier build to make up for a dark picture, that change is undone once by itself.
+
+The separate code mod vegas-shaders-nvf is no longer needed and no longer draws, on or off.
 
 ## Scope and recovery
 
-NVForever settings that do the same job turn grey while a Vegas Shaders effect replaces them, and come back afterwards with your values. Snow lies on the ground, and the Skin page acts, only while the materials switch is on too; Skin also needs NVForever's Subsurface scattering. Existing authored sets retain their own shading. Texture packs with Vegas Shaders _rmaos maps are read while the materials switch is on. What is not ported is listed in docs/design/vegas-shaders.md, section 18. If a value goes wrong, "Reset this page" or "As it comes" puts it back; deleting VegasShaders.toml resets everything. Your existing install stays available.
+NVForever settings that do the same job turn grey while a Vegas Shaders effect replaces them, in the game and in the launcher, and come back afterwards with your values. Snow lies on the ground, and the Skin page acts, only while the materials switch is on too; Skin also needs NVForever's Subsurface scattering. Existing authored sets retain their own shading. Texture packs with Vegas Shaders _rmaos maps are read while the materials switch is on. What is not ported is listed in docs/design/vegas-shaders.md, section 18. If a value goes wrong, "Reset this page" or "As it comes" puts it back; deleting VegasShaders.toml resets everything. Your existing install stays available.

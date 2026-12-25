@@ -385,9 +385,9 @@ fn wet_ground(dry: PbrInput, sky_weight: f32) -> PbrInput {
     return slope;
 }
 
-// The menu's own say over a surface (Vegas Shaders' `[Shaders.PBR.Main]` and `[Shaders.Terrain]`
-// scales, Terrain.Macro and PBR.Dust), all 1 or off to start with: `globals.vegas.snow.w` is 0
-// while nothing of it is set. `land`: the landscape.
+// The menu's own say over a surface (Vegas Shaders' `[Shaders.PBR]` and `[Shaders.Terrain]` scales,
+// as nvforever vegas_settings.rs `packed` hands them over, Terrain.Macro and PBR.Dust):
+// `globals.vegas.snow.w` is 0 while nothing of it changes anything. `land`: the landscape.
 @if(NVF_VEGAS_FRAME) fn vegas_tuned(given: PbrInput, land: bool) -> PbrInput {
     var p = given;
     let world = p.world_position.xyz;
@@ -398,7 +398,10 @@ fn wet_ground(dry: PbrInput, sky_weight: f32) -> PbrInput {
     if !land {
         p.material.metallic = saturate(p.material.metallic * vegas_val(vv::METAL_SCALE));
         p.material.reflectance *= sqrt(mix(vegas_val(vv::SHINE_OUT), vegas_val(vv::SHINE_IN), indoors));
-    } else if vegas_val(vv::LAND_MACRO) > 0.5 {
+    } else {
+        p.material.metallic = max(p.material.metallic, vegas_val(vv::LAND_METAL));
+    }
+    if land && vegas_val(vv::LAND_MACRO) > 0.5 {
         let at = world.xz / vegas_val(vv::LAND_MACRO_SIZE);
         let light = (0.65 * wet_noise(at) + 0.35 * wet_noise(at * 2.7 + 9.1)) * 2.0 - 1.0;
         let warm = (wet_noise(at * 0.8 + 31.7) * 2.0 - 1.0) * vegas_val(vv::LAND_MACRO_TINT) * 0.5;

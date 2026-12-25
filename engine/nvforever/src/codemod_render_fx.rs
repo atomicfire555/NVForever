@@ -468,12 +468,6 @@ pub struct CodemodRenderFxState {
 }
 
 impl CodemodRenderFxState {
-    /// The registered screen shaders of the code mod `id`: key, whether it draws, its values
-    /// (vegas_overlap.rs).
-    pub(crate) fn post_passes<'a>(&'a self, id: &'a str) -> impl Iterator<Item = crate::vegas_overlap::Pass<'a>> {
-        self.post_shaders.iter().filter(move |((owner, _), _)| &*owner.mod_id == id).map(|(_, s)| (s.shader_key.as_str(), s.enabled, &s.params[..]))
-    }
-
     pub(crate) fn pipboy_image(&self, bridge: &Phase3cBridge) -> Option<&Handle<Image>> {
         self.rtt_cameras.get(&bridge.pipboy_camera()?).map(|cam| &cam.image)
     }
@@ -1330,7 +1324,7 @@ fn sync_render_fx(
 
     // Preserve the existing global shader cap and stable ordering across views.
     let mut passes = BTreeMap::<Option<Entity>, Vec<ActivePostPass>>::new();
-    let mut sorted: Vec<_> = state.post_shaders.iter().filter(|(_, s)| s.enabled).collect();
+    let mut sorted: Vec<_> = state.post_shaders.iter().filter(|((owner, _), s)| s.enabled && !crate::vegas_overlap::left_out(&owner.mod_id)).collect();
     sorted.sort_by_key(|((owner, _), s)| (s.priority, &owner.mod_id, &s.shader_key));
     for (slot, ((owner, _), shader)) in sorted.into_iter().take(MAX_GLOBAL_POST_SHADERS).enumerate() {
         let (target, resolution) = if let Some(token) = shader.target {

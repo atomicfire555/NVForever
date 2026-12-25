@@ -1218,6 +1218,11 @@ pub fn update_water_sky(
             let f = linear(l.fog_color);
             (f, f)
         }
+        // Vegas Shaders' sky, as the dome draws it.
+        None if crate::vegas_sky::on() => {
+            let look = crate::vegas_sky::look(&sky).expect("outdoors");
+            (look.shown(Vec3::Y), look.shown(Vec3::new(-look.sun_dir.z, 0.05, look.sun_dir.x).normalize_or(Vec3::X)))
+        }
         // Blended across a weather fade and graded by the active visual preset, like the dome.
         None => (
             Vec3::from_array(crate::sky::apply_sky_color_preset(sky.color(ColorType::SkyUpper), preset_sky, preset_sat)),

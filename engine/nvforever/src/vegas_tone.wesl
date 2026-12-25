@@ -1,8 +1,8 @@
 // Vegas Shaders' bloom and tone mapping (UNOFFICIAL port of Bloom.glsl, Tonemapping.hlsl and
 // ISHDRBLENDINSHADERCIN.pso; vegas_tone.rs, docs/design/vegas-shaders.md) on the picture's
 // linear light, before the engine's own tone mapping, which then passes it through. One entry
-// for four passes: DOWN (FIRST: from the whole picture), UP and TONE. `val` gives the menu's
-// values (nvf_assets vegas_values.rs).
+// for five passes: METER (AvgLuma.fx.hlsl), DOWN (FIRST: from the whole picture), UP and TONE
+// (with Exposure.frag). `val` gives the menu's values (nvf_assets vegas_values.rs).
 
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 import bevy_render::globals::Globals;
@@ -17,11 +17,20 @@ import nvf_assets::vegas_values as vv;
 
 struct Tone {
     // x: how much of its share each wider bloom level takes, y: one over the levels' sum;
-    // z: the exposure.
+    // z: what the picture's light is times to be in Vegas Shaders' units (vegas_level.rs); w: the
+    // levels.
     levels: vec4<f32>,
+    // The weather's own look: colour, how much of its contrast, its contrast, brightness.
+    grade: vec4<f32>,
+    tint: vec4<f32>,
+    // x: the brightness its contrast turns about; y: where GlowBoost starts, in the picture's
+    // light; z: the exposure.
+    look: vec4<f32>,
 }
 @group(0) @binding(4) var<uniform> tone: Tone;
 @group(0) @binding(5) var<uniform> view: View;
+// The picture's brightness as the eye has grown used to it.
+@group(0) @binding(6) var metered: texture_2d<f32>;
 
 fn val(i: u32) -> f32 {
     return globals.vegas.values[i / 4u][i % 4u];
@@ -35,42 +44,81 @@ fn tap(uv: vec2<f32>) -> vec3<f32> {
     return clamp(textureSampleLevel(picture, picture_sampler, uv, 0.0).rgb, vec3(0.0), vec3(65000.0));
 }
 
+// AvgLuma.fx.hlsl: the mean of 112 places, more of them round the middle, over a few frames, then
+// followed at the pace of an eye.
+@if(METER) const ROUND: array<vec2<f32>, 12> = array<vec2<f32>, 12>(
+    vec2(-0.326212, -0.405810), vec2(-0.840144, -0.073580), vec2(-0.695914, 0.457137), vec2(-0.203345, 0.620716),
+    vec2(0.962340, -0.194983), vec2(0.473434, -0.480026), vec2(0.519456, 0.767022), vec2(0.185461, -0.893124),
+    vec2(0.507431, 0.064425), vec2(0.896420, 0.412458), vec2(-0.321940, -0.932615), vec2(-0.791559, -0.597710),
+);
+@if(METER) @fragment
+fn tone_pass(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
+    var sum = vec3(0.0);
+    for (var y = 0; y < 10; y += 1) {
+        for (var x = 0; x < 10; x += 1) {
+            sum += tap((vec2(f32(x), f32(y)) + 0.5) / 10.0);
+        }
+    }
+    var round = ROUND;
+    for (var i = 0; i < 12; i += 1) {
+        sum += tap(0.5 + round[i]);
+    }
+    let now = min(luma(sum) / 112.0 * tone.levels.z, 1000.0);
+    let was = textureLoad(metered, vec2(0), 0);
+    if was.a < 0.5 {
+        return vec4(now, now, 0.0, 1.0);
+    }
+    let mean = (now + 7.0 * was.r) / 8.0;
+    let t = min(globals.delta_time, 0.1);
+    return vec4(mean, was.g + clamp(mean - was.g, -val(vv::METER_DARK) * t, val(vv::METER_LIGHT) * t), 0.0, 1.0);
+}
+
+// The levels blur the picture's stored values, as Vegas Shaders' do unless LinearLight is on.
+@if(FIRST) fn stored(c: vec3<f32>) -> vec3<f32> {
+    return select(pow(c, vec3(1.0 / 2.2)), c, val(vv::BLOOM_LINEAR) > 0.5);
+}
+
 // Bright lights count more (GlowBoost).
 @if(FIRST) fn bright(uv: vec2<f32>) -> vec3<f32> {
     let c = tap(uv);
     let boost = val(vv::BLOOM_BOOST);
     if boost <= 0.0 {
-        return c;
+        return stored(c);
     }
     let peak = max(c.r, max(c.g, c.b));
     let sat = 1.0 - min(c.r, min(c.g, c.b)) / max(peak, 1.0e-4);
     let light = mix(luma(c), peak, sat);
-    let least = val(vv::BLOOM_FROM);
-    return c * (1.0 + boost * saturate((light - least) / least));
+    let least = tone.look.y;
+    return stored(c * (1.0 + boost * saturate((light - least) / least)));
 }
 
 @if(FIRST) @fragment
 fn tone_pass(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let t = 1.0 / vec2<f32>(textureDimensions(picture));
     let uv = in.uv;
-    var inner = vec3(0.0);
-    var outer = vec3(0.0);
-    var cross_sum = vec3(0.0);
+    // Five boxes of four: the corners' an eighth each, the near one half.
+    var boxes: array<vec3<f32>, 5>;
     for (var j = -1; j <= 1; j += 1) {
         for (var i = -1; i <= 1; i += 1) {
             let c = bright(uv + vec2(f32(i), f32(j)) * 2.0 * t);
-            let away = abs(i) + abs(j);
-            if away == 0 {
-                inner += c * 0.125;
-            } else if away == 1 {
-                cross_sum += c * 0.0625;
-            } else {
-                outer += c * 0.03125;
+            for (var b = 0; b < 4; b += 1) {
+                let corner = vec2((b % 2) * 2 - 1, (b / 2) * 2 - 1);
+                if all(vec2(i, j) * corner >= vec2(0)) {
+                    boxes[b] += c * 0.25;
+                }
             }
         }
     }
-    let near = bright(uv + vec2(-t.x, t.y)) + bright(uv + t) + bright(uv - t) + bright(uv + vec2(t.x, -t.y));
-    return vec4(inner + outer + cross_sum + near * 0.125, 1.0);
+    boxes[4] = (bright(uv + vec2(-t.x, t.y)) + bright(uv + t) + bright(uv - t) + bright(uv + vec2(t.x, -t.y))) * 0.25;
+    var sum = vec3(0.0);
+    var all_of_it = 0.0;
+    for (var b = 0; b < 5; b += 1) {
+        // AntiFlicker: a glint counts by its brightness (Karis).
+        let w = select(0.125, 0.5, b == 4) / select(1.0, 1.0 + luma(boxes[b]), val(vv::BLOOM_STEADY) > 0.5);
+        sum += boxes[b] * w;
+        all_of_it += w;
+    }
+    return vec4(sum / max(all_of_it, 1.0e-6), 1.0);
 }
 
 @if(DOWN && !FIRST) @fragment
@@ -263,26 +311,52 @@ fn tone_pass(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         case 6: { return aces_fitted(c); }
         case 7: { return uncharted(c, light, white); }
         case 8: { return uchimura(c, contrast, light, middle, white, shoulder); }
-        case 9: { return agx(c, contrast); }
+        case 9: { return agx(c, select(1.0, contrast, val(vv::MAP_AGX) > 0.5)); }
         case 10: { return dice(c, contrast, light, white, shoulder); }
         case 11: { return gt7(c, val(vv::MAP_BRIGHT)); }
         default: { return c; }
     }
 }
 
+// Exposure.frag: a picture brighter than its middle is darkened, a darker one lifted.
+@if(TONE) fn adapted() -> f32 {
+    if val(vv::METER_ON) < 0.5 {
+        return 1.0;
+    }
+    let mean = max(textureLoad(metered, vec2(0), 0).g, max(val(vv::METER_FLOOR), 1.0e-6));
+    let middle = max(val(vv::METER_MIDDLE), 1.0e-6);
+    let factor = (max(log(mean / middle), 0.0) + 1.0) / (max(log(middle / mean), 0.0) + 1.0);
+    return mix(1.0, 1.0 / factor, val(vv::METER_MUCH));
+}
+
 @if(TONE) @fragment
 fn tone_pass(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let scene = textureLoad(picture, vec2<i32>(in.position.xy), 0);
-    var c = clamp(scene.rgb, vec3(0.0), vec3(65000.0));
-    if val(vv::BLOOM_ON) > 0.5 {
-        let bloom = clamp(textureSampleLevel(other, picture_sampler, in.uv, 0.0).rgb, vec3(0.0), vec3(65000.0)) * tone.levels.y;
-        c = mix(c, bloom * val(vv::BLOOM_MUCH), saturate(val(vv::BLOOM_BLEND)));
+    let mapping = val(vv::MAP_ON) > 0.5;
+    // In Vegas Shaders' units while its curve is on.
+    let unit = adapted() * select(1.0, tone.levels.z, mapping);
+    let deeper = val(vv::MAP_IN) / 2.2;
+    var c = clamp(scene.rgb * unit, vec3(0.0), vec3(65000.0));
+    if mapping {
+        // Linearization, then the weather's own colour and tint.
+        if deeper != 1.0 {
+            c = pow(c, vec3(deeper));
+        }
+        c = max(mix(vec3(luma(c)), c, tone.grade.x), vec3(0.0));
+        c = mix(c, tone.tint.rgb * luma(c), tone.tint.a);
     }
-    if val(vv::MAP_ON) < 0.5 {
+    if val(vv::BLOOM_ON) > 0.5 {
+        var bloom = clamp(textureSampleLevel(other, picture_sampler, in.uv, 0.0).rgb * tone.levels.y, vec3(0.0), vec3(65000.0));
+        if val(vv::BLOOM_LINEAR) < 0.5 {
+            bloom = pow(bloom, vec3(2.2));
+        }
+        c = mix(c, bloom * unit * val(vv::BLOOM_MUCH), saturate(val(vv::BLOOM_BLEND)));
+    }
+    if !mapping {
         return vec4(c, scene.a);
     }
-    // (The eye adaptation's exposure is the view's.)
-    c = max(mix(vec3(luma(c)), c, val(vv::MAP_COLOUR)), vec3(0.0)) * (tone.levels.z * exp2(view.color_grading.exposure));
+    // (An eye adaptation of the engine's would be in the view; it rests while this draws.)
+    c *= tone.grade.w * tone.look.z * exp2(view.color_grading.exposure);
     if val(vv::MAP_NIGHT_ON) * val(vv::MAP_NIGHT) > 0.0 {
         // In the dark the eye sees with its rods: less colour, and bluer.
         let below = val(vv::MAP_NIGHT_BELOW);
@@ -294,6 +368,11 @@ fn tone_pass(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     if val(vv::MAP_HUE) > 0.5 && peak > 1.0 {
         let grey = saturate(luma(c));
         c = grey + (c - grey) * saturate((1.0 - grey) / max(peak - grey, 1.0e-4));
+    }
+    c = max(mix(c, (c - tone.look.x) * tone.grade.z + tone.look.x, tone.grade.y), vec3(0.0));
+    let paler = 2.2 / val(vv::MAP_OUT);
+    if paler != 1.0 {
+        c = pow(c, vec3(paler));
     }
     return vec4(min(c, vec3(1.0)), scene.a);
 }

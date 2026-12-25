@@ -227,6 +227,8 @@ pub struct App {
     code_mods: crate::codemods::view::Browser,
     home: Option<EngineHome>,
     ini_text: String,
+    /// [fork] Vegas Shaders' effects its settings file has on: what they replace is greyed.
+    vegas_on: Vec<String>,
     message: Option<(String, bool)>,
     // Settings.
     /// The game's settings menu (src/catalog.rs): its rows, its tabs' names and the words shown.
@@ -1016,6 +1018,7 @@ impl App {
             code_mods: crate::codemods::view::Browser::default(),
             home,
             ini_text: String::new(),
+            vegas_on: Vec::new(),
             message: None,
             tabs: menu.tab_names(),
             tab_labels: menu.tabs.iter().map(|(_, l)| l.clone()).collect(),
@@ -1382,6 +1385,8 @@ impl App {
 
     fn reload_ini(&mut self) {
         self.ini_text = self.ini_path().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+        let vegas = self.home.as_ref().and_then(|h| std::fs::read_to_string(h.root.join("VegasShaders.toml")).ok());
+        self.vegas_on = nvf_settings_layout::vegas_effects_on(&vegas.unwrap_or_default());
         // As the game reads them: an older pair as the row that took it over (catalog::stored_rows).
         self.stored = catalog::stored_rows(&self.ini_text);
         self.edits.clear();
@@ -3517,7 +3522,7 @@ impl App {
                     if r.key == nvf_settings_layout::gpu::KEY && !nvf_settings_layout::gpu::shown(&self.gpus) {
                         continue;
                     }
-                    let greyed = r.needs.iter().find(|rule| !self.holds(rule)).map(|rule| rule.why.clone());
+                    let greyed = r.needs.iter().find(|rule| !self.holds(rule)).map(|rule| rule.why.clone()).or_else(|| self.vegas_replaced(&r.key));
                     if let Some(colour) = crate::display::colour_of_part(&r.key) {
                         if !self.current(colour).is_some_and(|c| c.eq_ignore_ascii_case(crate::display::CUSTOM)) {
                             continue;
@@ -4160,6 +4165,13 @@ impl App {
     /// a list past its first choice; the input device from `[Controls]`. A parent the INI does
     /// not hold yet is the game's default for it (its menu file); with none known, the rule
     /// holds: the launcher neither greys nor hides a row on a guess the game may not share.
+    /// [fork] Why row `key` rests: one of Vegas Shaders' effects, on in its menu (**O** in the
+    /// game), does its job.
+    fn vegas_replaced(&self, key: &str) -> Option<String> {
+        let row = |parent: &str| self.holds(&menu::Rule { parent: parent.into(), choices: Vec::new(), why: String::new() });
+        nvf_settings_layout::vegas_replaced(key, |effect| self.vegas_on.iter().any(|on| on == effect), row).map(Into::into)
+    }
+
     fn holds(&self, rule: &menu::Rule) -> bool {
         let parent = self.rows.iter().find(|r| r.key == rule.parent);
         let value = if rule.parent == nvf_settings_layout::DEVICE_ROW {

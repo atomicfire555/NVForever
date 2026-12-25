@@ -219,6 +219,9 @@ pub struct ScreenModifiers {
     /// The HDR values on the screen now: the image space's (with the weather's adapters)
     /// and the same with the modifiers on it ([`ScreenModifiers::hdr_ratio`]).
     hdr: Option<(Hdr, Hdr)>,
+    /// The look of the weather with the modifiers on it, while Vegas Shaders' tone mapping lays it
+    /// on (vegas_tone.rs).
+    pub(crate) for_vegas: Option<fnv_world::imagespace::Cinematic>,
     /// The modifiers whose intro sound was played and that are still on the screen
     /// ([`modifier_sounds`]).
     sounded: Vec<u32>,
@@ -870,6 +873,10 @@ pub(crate) fn update_grade(
         preset_vals.post.imagespace_tint,
     );
     let c = graded(&grade_base, &effect);
+    // While Vegas Shaders' tone mapping draws, it lays the weather's and the modifiers' look over
+    // the light itself (vegas_tone.rs), and none is left for the display values here.
+    mods.for_vegas = (crate::vegas_level::on() && !in_studio).then(|| graded(&base, &effect));
+    let c = if mods.for_vegas.is_some() { fnv_world::imagespace::Cinematic { hdr: c.hdr, ..Default::default() } } else { c };
     if let Some(w) = &world {
         modifier_sounds(&mut mods, w, &forms, sounds);
     }

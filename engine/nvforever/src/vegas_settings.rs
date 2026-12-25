@@ -8,16 +8,23 @@
 //!   folder as it is. Saving changes only the lines of values that differ from what the file says,
 //!   and adds the ones it lacks that are not at their start: comments and everything the port does
 //!   not know stay as they were.
+//! - **A file from before Vegas Shaders' newer defaults is brought up to them as Vegas Shaders does
+//!   it** ([`brought_up`], its SettingMigrations.cpp steps 79 and 80): a look left as it was gets the
+//!   new daylight look, one that was changed keeps its own.
 //! - Which effects are on is the Graphics rows' to keep, not this file's; `Enabled` under an
 //!   effect's `Status` in an old file is told by [`switches`] when it is brought in.
 use bevy::prelude::*;
 use bevy::render::globals::{VegasFrame, VEGAS_FOURS};
-use nvf_assets::vegas_values::{Kind, P, ALL, FOURS};
+use nvf_assets::vegas_values::{Kind, P, ALL, ENGINES, FOURS, PARTS};
 #[cfg(test)]
 use nvf_assets::vegas_values::{Turns, PAGES};
 use std::path::{Path, PathBuf};
 
 pub const FILE: &str = "VegasShaders.toml";
+
+/// Stands in a file of this menu's whose Exposure is in Vegas Shaders' own units. Until 2026-12-25
+/// it was a factor on NVForever's brightness, and a number set then means nothing now.
+const LEVELS: &str = "# Light levels: as in New Vegas.";
 
 const _: () = assert!(FOURS == VEGAS_FOURS);
 
@@ -26,7 +33,7 @@ const _: () = assert!(FOURS == VEGAS_FOURS);
 pub struct VegasSettings {
     pub path: Option<PathBuf>,
     /// The values as last read or written.
-    kept: Vec<[f32; 3]>,
+    kept: Vec<[f32; PARTS]>,
     /// The colour tables' files (vegas_lut.rs): by day, by night, indoors.
     pub luts: [String; 3],
     kept_luts: [String; 3],
@@ -38,8 +45,8 @@ pub struct VegasSettings {
 const LUTS: (&str, [&str; 3]) = ("LUT.Main", ["DayLUT", "NightLUT", "InteriorLUT"]);
 
 /// Every value now, by part.
-fn now() -> Vec<[f32; 3]> {
-    ALL.iter().map(|p| [0, 1, 2].map(|k| p.part(k))).collect()
+fn now() -> Vec<[f32; PARTS]> {
+    ALL.iter().map(|p| std::array::from_fn(|k| p.part(k))).collect()
 }
 
 impl VegasSettings {
@@ -66,6 +73,9 @@ impl VegasSettings {
             Err(e) => return Err(e.to_string()),
         };
         let mut after = write(&before, |p, k| p.part(k));
+        if !after.contains(LEVELS) {
+            after = format!("{LEVELS}{}{after}", if after.contains("\r\n") { "\r\n" } else { "\n" });
+        }
         for (key, name) in LUTS.1.iter().zip(&self.luts).filter(|(k, n)| text_of(&before, LUTS.0, k).unwrap_or_default() != **n) {
             after = put_text(&after, LUTS.0, key, name);
         }
@@ -81,12 +91,25 @@ impl VegasSettings {
 
     /// Reads the file at `path` into the values; how many it set.
     pub fn read(&mut self, path: &Path) -> Result<usize, String> {
-        self.take_in(&std::fs::read_to_string(path).map_err(|e| e.to_string())?)
+        let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+        let own = version(&text).is_none();
+        let n = self.take_in(&text, false)?;
+        if own && !text.contains(LEVELS) {
+            let exposure = P::MapExposure;
+            (0..3).for_each(|k| exposure.set(k, exposure.get().start[k]));
+            // The Sky page is new, and goes with the tone mapping.
+            P::SkyOn.set(0, P::MapOn.v());
+            info!("Vegas Shaders: brightness is as in New Vegas now: Tone Mapping's Exposure is back at its start");
+        }
+        Ok(n)
     }
 
-    /// Takes a settings file's values; how many.
-    pub fn take_in(&mut self, text: &str) -> Result<usize, String> {
-        let found = read(text)?;
+    /// Takes a settings file's values; how many. `theirs`: it is Vegas Shaders' own, whatever its age.
+    pub fn take_in(&mut self, text: &str, theirs: bool) -> Result<usize, String> {
+        let mut found = read(text)?;
+        if let Some(age) = version(text).or(theirs.then_some(0)) {
+            brought_up(age, &mut found);
+        }
         for (p, k, v) in &found {
             p.set(*k, *v);
         }
@@ -97,6 +120,50 @@ impl VegasSettings {
         }
         self.changes += 1;
         Ok(found.len())
+    }
+}
+
+/// How new a file of Vegas Shaders' own is (`[_Unofficial] SettingsVersion`).
+fn version(text: &str) -> Option<u32> {
+    let table: toml::Table = text.trim_start_matches('\u{feff}').parse().ok()?;
+    u32::try_from(table.get("_Unofficial")?.get("SettingsVersion")?.as_integer()?).ok()
+}
+
+/// Brings `found`, the values of a file as old as `age`, up to now as Vegas Shaders does
+/// (SettingMigrations.cpp, steps 79 and 80; the only ones on values the port has).
+fn brought_up(age: u32, found: &mut Vec<(P, usize, f32)>) {
+    let get = |found: &[(P, usize, f32)], p: P, k: usize| found.iter().find(|f| (f.0, f.1) == (p, k)).map(|f| f.2);
+    let same = |a: f32, b: f32| (a - b).abs() < 1.0e-4;
+    if age < 79 {
+        for (p, rain) in [(P::LightScale, 3), (P::LandLight, 2)] {
+            let dry = get(found, p, 0).unwrap_or(0.725);
+            found.iter_mut().filter(|f| (f.0, f.1) == (p, rain) && same(f.2, 1.0) && dry < 1.0).for_each(|f| f.2 = 0.725);
+        }
+    }
+    if age < 80 {
+        // The day's look and what it was before.
+        const LOOK: [(P, usize, f32); 11] = [
+            (P::SkyDayR, 0, 1.0),
+            (P::SkyDayG, 0, 1.0),
+            (P::SkyDayB, 0, 1.0),
+            (P::SkyColourDay, 0, 1.0),
+            (P::MapExposure, 0, 1.5),
+            (P::MapSky, 0, 1.0),
+            (P::LightScale, 0, 0.725),
+            (P::LandLight, 0, 0.725),
+            (P::LightScale, 3, 0.725),
+            (P::LandLight, 2, 0.725),
+            (P::GrassLight, 0, 1.0),
+        ];
+        let touched = LOOK.iter().any(|(p, k, old)| get(found, *p, *k).is_some_and(|v| !same(v, *old)));
+        for (p, k, old) in LOOK {
+            match (touched, get(found, p, k)) {
+                // A look of the player's own keeps the old look's values where it has none.
+                (true, None) => found.push((p, k, old)),
+                (false, Some(_)) => found.iter_mut().filter(|f| (f.0, f.1) == (p, k)).for_each(|f| f.2 = p.get().start[k]),
+                _ => {}
+            }
+        }
     }
 }
 
@@ -164,7 +231,7 @@ fn numbers(text: &str) -> Result<Vec<(String, String, f32)>, String> {
 fn read(text: &str) -> Result<Vec<(P, usize, f32)>, String> {
     let ours = |(section, key, v): (String, String, f32)| {
         let (p, k) = P::named(section.strip_prefix("Shaders.")?, &key)?;
-        v.is_finite().then(|| (p, k, v / p.file_scale()))
+        v.is_finite().then_some((p, k, v))
     };
     Ok(numbers(text)?.into_iter().filter_map(ours).collect())
 }
@@ -199,7 +266,6 @@ fn written(p: P, v: f32) -> String {
         Kind::Whole => format!("{}", v.round() as i32),
         // Four places, more for a tiny number, without the zeros at the end but always with a point.
         Kind::Number => {
-            let v = v * p.file_scale();
             let t = if v.abs() < 0.01 { format!("{v:.8}") } else { format!("{v:.4}") };
             let t = t.trim_end_matches('0');
             if t.ends_with('.') { format!("{t}0") } else { t.to_string() }
@@ -214,7 +280,7 @@ fn write(text: &str, of: impl Fn(P, usize) -> f32) -> String {
     if lines.is_empty() {
         lines.push("# Vegas Shaders for NVForever (unofficial): what you set in the menu (O).".into());
     }
-    let mut place: Vec<Option<usize>> = vec![None; ALL.len() * 3];
+    let mut place: Vec<Option<usize>> = vec![None; ALL.len() * PARTS];
     let mut ends = std::collections::BTreeMap::new();
     let mut section = String::new();
     for (i, line) in lines.iter().enumerate() {
@@ -224,7 +290,7 @@ fn write(text: &str, of: impl Fn(P, usize) -> f32) -> String {
             ends.insert(section.clone(), i);
         } else if !t.is_empty() && !t.starts_with('#') {
             if let Some((p, k)) = t.split_once('=').and_then(|(key, _)| P::named(&section, key.trim())) {
-                place[p as usize * 3 + k] = Some(i);
+                place[p as usize * PARTS + k] = Some(i);
             }
             ends.insert(section.clone(), i);
         }
@@ -234,11 +300,11 @@ fn write(text: &str, of: impl Fn(P, usize) -> f32) -> String {
         let q = p.get();
         for k in 0..q.start.len() {
             let (v, text) = (of(*p, k), written(*p, of(*p, k)));
-            match place[*p as usize * 3 + k] {
+            match place[*p as usize * PARTS + k] {
                 Some(i) => {
                     let (key, rest) = lines[i].split_once('=').expect("read above");
                     let old = rest.split('#').next().unwrap_or("").trim();
-                    let same = old.parse::<f32>().ok().or(match old { "true" => Some(1.0), "false" => Some(0.0), _ => None }).is_some_and(|o| written(*p, o / p.file_scale()) == text);
+                    let same = old.parse::<f32>().ok().or(match old { "true" => Some(1.0), "false" => Some(0.0), _ => None }).is_some_and(|o| written(*p, o) == text);
                     if !same {
                         // The comment stays where it stood.
                         let note = rest.find('#').map_or("", |at| &rest[at..]);
@@ -266,29 +332,44 @@ fn write(text: &str, of: impl Fn(P, usize) -> f32) -> String {
     lines.join(nl) + nl
 }
 
-/// The values as the shaders take them (`VegasFrame::values`): by the hour, `night` 0 to 1.
+/// The values as the shaders take them (`VegasFrame::values`): by the hour, `night` 0 to 1. The
+/// scales of the light are what is left for a surface to do (terrain_pbr.wesl `vegas_tuned`): with
+/// Vegas Shaders' levels the light itself has the objects' (vegas_level.rs), without them they
+/// count from where they start, on NVForever's own light.
 pub fn packed(night: f32, indoors: bool) -> [Vec4; VEGAS_FOURS] {
     let mut out = [Vec4::ZERO; VEGAS_FOURS];
-    for (i, p) in ALL.iter().enumerate() {
-        out[i / 4][i % 4] = p.at(night, indoors);
+    let mut put = |p: P, v: f32| out[p as usize / 4][p as usize % 4] = v;
+    for p in &ALL[..ENGINES] {
+        put(*p, p.at(night, indoors));
+    }
+    let levels = crate::vegas_level::on();
+    let of = |p: P| crate::vegas_level::decoded(p.at(night, indoors)) / crate::vegas_level::decoded(p.starts_at(night, indoors)).max(1.0e-3);
+    let [land_light, land_ambient] = if levels { crate::vegas_level::land(night, indoors) } else { [of(P::LandLight), of(P::LandAmbient)] };
+    put(P::LightScale, if levels { 1.0 } else { of(P::LightScale) });
+    put(P::AmbientScale, if levels { 1.0 } else { of(P::AmbientScale) });
+    put(P::LandLight, land_light);
+    put(P::LandAmbient, land_ambient);
+    if !levels {
+        put(P::GrassLight, P::GrassLight.at(night, indoors) / P::GrassLight.starts_at(night, indoors));
     }
     out
 }
 
-/// Whether the menu changes how materials look (terrain_pbr.wesl `vegas_tuned`).
-fn tuned() -> bool {
-    let scales = [
+/// Whether the menu changes how materials look (terrain_pbr.wesl `vegas_tuned`), `values` as packed.
+fn tuned(values: &[Vec4; VEGAS_FOURS]) -> bool {
+    let plain = [
         P::ShineOut, P::ShineIn, P::MetalScale, P::RoughScale, P::ColourScale, P::LightScale, P::AmbientScale, P::LandRough, P::LandColour, P::LandLight, P::LandAmbient,
     ];
-    P::DustOn.on() || P::LandMacro.on() || scales.iter().any(|p| (p.v() - p.get().start[0]).abs() > 1.0e-4)
+    P::DustOn.on() || P::LandMacro.on() || P::LandMetal.v() > 0.0 || plain.iter().any(|p| (values[*p as usize / 4][*p as usize % 4] - 1.0).abs() > 1.0e-4)
 }
 
 fn hand_over(sky: Option<Res<crate::sky::SkyState>>, mut out: ResMut<VegasFrame>) {
-    let (indoors, night) = sky.as_deref().map_or((false, 0.0), |s| (s.interior.is_some(), 1.0 - (crate::sky::sun_height_and_fade(s).0 * 4.0).clamp(0.0, 1.0)));
+    let (night, indoors) = sky.as_deref().map_or((0.0, false), crate::vegas_level::hour);
+    nvf_assets::vegas_values::set_rain(out.wet.z);
     out.values = packed(night, indoors);
     out.snow.y = if indoors { 0.0 } else { night };
     out.snow.z = f32::from(indoors);
-    out.snow.w = f32::from(tuned());
+    out.snow.w = f32::from(tuned(&out.values));
 }
 
 pub struct VegasSettingsPlugin;
@@ -335,8 +416,25 @@ mod tests {
         let text = "[_Unofficial]\nSettingsVersion = 9\n[_Shaders.Sandstorm.Main]\nVisibility = 3000.0  # far\nKeyword = \"sandstorm\"\nForceStorm = 1\n[Shaders.Bodycam.Night]\nGrain = 1\n[_Shaders.PBR.Main]\nLightingScale = 1.15\nAmbientScale = 0.25\n[_Main.Menu]\nKeyEnable = 24\n";
         let mut found = read(text).unwrap();
         found.sort_by_key(|(p, k, _)| (*p, *k));
-        assert_eq!(found, [(P::StormSight, 0, 3000.0), (P::StormForce, 0, 1.0), (P::BodyGrain, 1, 1.0), (P::LightScale, 0, 1.0), (P::AmbientScale, 0, 0.5)]);
+        assert_eq!(found, [(P::StormSight, 0, 3000.0), (P::StormForce, 0, 1.0), (P::BodyGrain, 1, 1.0), (P::LightScale, 0, 1.15), (P::AmbientScale, 0, 0.25)]);
         assert!(read("[x").is_err());
+    }
+
+    #[test]
+    fn an_old_look_left_alone_gets_the_new_one() {
+        let of = |text: &str| {
+            let mut found = read(text).unwrap();
+            brought_up(version(text).unwrap_or(0), &mut found);
+            move |p: P, k: usize| found.iter().find(|f| (f.0, f.1) == (p, k)).map(|f| f.2)
+        };
+        let old = "[_Unofficial]\nSettingsVersion = 70\n[_Shaders.PBR.Main]\nLightingScale = 0.725\n[_Shaders.PBR.Rain]\nLightingScale = 1.0\n[_Shaders.Tonemapping.Main]\nExposure = 1.5\n[_Shaders.Tonemapping.Night]\nExposure = 2.0\n";
+        let now = of(old);
+        assert_eq!((now(P::LightScale, 0), now(P::LightScale, 3), now(P::MapExposure, 0), now(P::MapExposure, 1), now(P::SkyDayR, 0)), (Some(1.15), Some(1.15), Some(2.5), Some(2.0), None));
+        // One changed value is a look of the player's own.
+        let own = of(&old.replace("Exposure = 1.5", "Exposure = 1.8"));
+        assert_eq!((own(P::LightScale, 0), own(P::MapExposure, 0), own(P::SkyDayR, 0), own(P::GrassLight, 0)), (Some(0.725), Some(1.8), Some(1.0), Some(1.0)));
+        let new = of(&old.replace("= 70", "= 80"));
+        assert_eq!((new(P::LightScale, 0), new(P::SkyDayR, 0)), (Some(0.725), None));
     }
 
     #[test]
@@ -347,18 +445,18 @@ mod tests {
             P::StormSight => 900.5,
             P::StormStreaks => 2.0,
             P::BodyFps if k == 2 => 24.0,
-            P::AmbientScale => 2.0,
+            P::ShineOut => 2.0,
             P::StormForce => 1.0,
             _ => starts(p, k),
         };
         let new = write(old, of);
         assert_eq!(
             new,
-            "# mine\r\n[_Shaders.Sandstorm.Main]\r\nVisibility = 900.5         # how far\r\nBillowing = 0.7\r\nSteps = 12\r\nStreakStrength = 2.0\r\nForceStorm = true\r\n\r\n[_Shaders.Other.Main]\r\nX = 1\r\n\r\n[_Shaders.Bodycam.Interiors]\r\nVideoFps = 24\r\n\r\n[_Shaders.PBR.Main]\r\nAmbientScale = 1.0\r\n"
+            "# mine\r\n[_Shaders.Sandstorm.Main]\r\nVisibility = 900.5         # how far\r\nBillowing = 0.7\r\nSteps = 12\r\nStreakStrength = 2.0\r\nForceStorm = true\r\n\r\n[_Shaders.Other.Main]\r\nX = 1\r\n\r\n[_Shaders.Bodycam.Interiors]\r\nVideoFps = 24\r\n\r\n[_Shaders.PBR.Main]\r\nReflectivityExterior = 2.0\r\n"
         );
         let mut back = read(&new).unwrap();
         back.sort_by_key(|(p, k, _)| (*p, *k));
-        assert!(back.contains(&(P::StormSight, 0, 900.5)) && back.contains(&(P::AmbientScale, 0, 2.0)) && back.contains(&(P::BodyFps, 2, 24.0)));
+        assert!(back.contains(&(P::StormSight, 0, 900.5)) && back.contains(&(P::ShineOut, 0, 2.0)) && back.contains(&(P::BodyFps, 2, 24.0)));
         assert_eq!(write(&new, of), new);
         // Back at its start, a value the file has is written there.
         assert!(write(&new, starts).contains("Visibility = 2200.0") && write(&new, starts).contains("VideoFps = 30"));

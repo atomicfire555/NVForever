@@ -49,6 +49,8 @@ struct SkyLight {
     // Visual preset sky overrides (tone_presets.rs): x sky brightness scale (1 unchanged),
     // y sky saturation multiplier (1 unchanged).
     preset: vec4<f32>,
+    // Vegas Shaders' sky (vegas_sky.rs `Look::packed`); look[8].w 1 while it draws.
+    look: array<vec4<f32>, 9>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> sky: SkyLight;
@@ -325,11 +327,13 @@ fn night_twinkle(dir: vec3<f32>) -> f32 {
     let w = f * f * (3.0 - 2.0 * f);
     let c0 = vec3<i32>(cell);
     let hour = globals.time / 3600.0;
+    // Vegas Shaders' StarTwinkle.
+    let pace = select(1.0, sky.look[8].x, sky.look[8].w > 0.5);
     var s = 0.0;
     for (var i = 0u; i < 8u; i++) {
         let o = vec3<u32>(i & 1u, (i >> 1u) & 1u, (i >> 2u) & 1u);
         let wo = select(vec3(1.0) - w, w, o == vec3(1u));
-        s += wo.x * wo.y * wo.z * night_wave(c0 + vec3<i32>(o), hour);
+        s += wo.x * wo.y * wo.z * night_wave(c0 + vec3<i32>(o), hour * pace);
     }
     let up = clamp(dir.y, 0.0, 1.0);
     let air = clamp(1.0 - (up + 0.025 * exp(-11.0 * up)), 0.0, 1.0);
@@ -384,6 +388,67 @@ fn night_star_factor(instance_index: u32, world_position: vec3<f32>, added: vec3
     return 1.0;
 }
 
+// Physical lunar Rayleigh + Mie scattering in the night atmosphere (zero by day and on moonless
+// climates; driven by BETA_R and phase/visibility in `sky.twilight.w`).
+fn lunar_scatter(dir: vec3<f32>, sd: vec3<f32>) -> vec3<f32> {
+    if sky.twilight.w <= 0.0 {
+        return vec3(0.0);
+    }
+    let md = -sd;
+    let cos_m = clamp(dot(dir, md), -1.0, 1.0);
+    let mu_m = max(dir.y, 0.0);
+    let above_h = smoothstep(-0.08, 0.02, dir.y);
+    // Mix physical Rayleigh (BETA_R) with wavelength-neutral aerosol Mie so the night
+    // sky reads as cool midnight blue-slate without pushing into violet.
+    let ray_col = mix(BETA_R / BETA_R.b, vec3<f32>(1.0), 0.30);
+    let ray_phase = 0.50 + 0.50 * (0.5 + 0.5 * cos_m) * (0.5 + 0.5 * cos_m);
+    let horizon_lift = 0.45 + 1.15 * pow(1.0 - mu_m, 1.8);
+    let g_in = 0.92;
+    let d_in = max((1.0 - g_in) * (1.0 - g_in) + 2.0 * g_in * (1.0 - cos_m), 1e-5);
+    let lobe_in = pow(min((1.0 - g_in) * (1.0 - g_in) / d_in, 1.0), 1.5);
+    let g_out = 0.54;
+    let d_out = max((1.0 - g_out) * (1.0 - g_out) + 2.0 * g_out * (1.0 - cos_m), 1e-5);
+    let lobe_out = pow(min((1.0 - g_out) * (1.0 - g_out) / d_out, 1.0), 1.5);
+    let ray_sky = ray_col * (0.018 * ray_phase * horizon_lift);
+    let mie_aura = mix(ray_col, vec3<f32>(1.0), 0.55) * (0.046 * lobe_out);
+    let mie_core = mix(ray_col, vec3<f32>(1.0), 0.80) * (0.14 * lobe_in);
+    return (ray_sky + mie_aura + mie_core) * (sky.twilight.w * above_h);
+}
+
+// Vegas Shaders' sky toward `dir` (UNOFFICIAL port; vegas_sky.rs `Look`, whose `color` this is:
+// change one and change the other), `look`'s order that of `Look::packed`.
+fn vegas_sky(dir: vec3<f32>, sd: vec3<f32>) -> vec3<f32> {
+    let k = vec3(0.2126, 0.7152, 0.0722);
+    let up3 = dir.y * 0.5 + 0.5;
+    let up = up3 * up3 * up3;
+    let air = pow(abs(1.0 - up), 8.0) * sky.look[5].w;
+    let side = pow(abs(dot(dir, sd) * 0.5 + 0.5), sky.look[6].z);
+    var c = mix(mix(sky.look[3].rgb, sky.look[2].rgb, up), sky.look[4].rgb, clamp(air * (0.5 + side * 0.5), 0.0, 1.0));
+    c += sky.look[5].rgb * (side * air * sky.look[6].y);
+    if sky.look[4].w > 0.0 {
+        let phys = eval_physical_sky(dir, sd, sky.look[6].w) * sky.look[2].w;
+        let hue = min(c / max(dot(c, k), 1.0e-4), vec3(4.0));
+        c = mix(c, mix(phys, hue * dot(phys, k), sky.look[3].w), sky.look[4].w);
+    }
+    let grey = vec3(dot(c, k));
+    c = max(grey + (c - grey) * sky.look[0].w, vec3(0.0));
+    return c * sky.look[0].rgb * mix(sky.look[1].rgb, vec3(1.0), smoothstep(0.0, sky.look[1].w, dir.y)) * sky.look[6].x;
+}
+
+// Its flat clouds (SKYTEX.pso.hlsl `ShadeClouds` without normals): `c` the layer's own colour and
+// alpha. A low sun colours them.
+fn vegas_cloud(c: vec4<f32>, dir: vec3<f32>, sd: vec3<f32>) -> vec4<f32> {
+    let toward = clamp(dot(dir, sd) * 0.5 + 0.5, 0.0, 1.0);
+    let side = pow(toward, sky.look[6].z);
+    let low = (1.0 - clamp(sd.y, 0.0, 1.0)) * smoothstep(0.0, 0.5, sky.look[8].z);
+    let upper = sky.look[2].rgb;
+    let sun = sky.look[5].rgb;
+    let tint = mix(pow(upper * 0.5, vec3(5.0)), mix(upper, sun * 5.0, 0.7 * toward + 0.3), (1.0 - side) * 1.25) * 1.333;
+    let through = pow(side, 20.0) * smoothstep(0.5, 1.0, 1.0 - c.a) * sun;
+    let lit = max(c.rgb * mix(vec3(1.0), tint, low) + through * (4.0 * low), vec3(0.0));
+    return vec4(lit * sky.look[7].x, pow(clamp(c.a, 0.0, 1.0), sky.look[7].y));
+}
+
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
     var pbr_input = pbr_input_from_standard_material(in, is_front);
@@ -415,36 +480,14 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             var a = c.rgb * select(1.0, c.a, sky.params.y > 0.5);
             // Night sky detail: the stars twinkle (#6478; the display-value path below too).
             a *= night_star_factor(in.instance_index, in.world_position.xyz, a);
-            out.color = vec4(a * 1.35, 1.0);
+            out.color = vec4(a * (1.35 * select(1.0, sky.look[7].z, sky.look[8].w > 0.5)), 1.0);
         } else if sky.params.y > 0.5 {
             let a = clamp(c.a, 0.0, 1.0);
             let moon_alpha = select(0.0, pow(a, 2.6), a > 1e-5);
-            out.color = vec4(c.rgb * 4.5, moon_alpha);
+            out.color = vec4(c.rgb * (4.5 * select(1.0, sky.look[7].w, sky.look[8].w > 0.5)), moon_alpha);
         } else if sky.params.w > 1.5 {
             var phys_sky = eval_physical_sky(dir, sd, clearness) + twilight_glow(dir, sd, clearness, sky.twilight.rgb, sky.twilight_upper.rgb, sky.twilight_upper.w);
-            // Physical lunar Rayleigh + Mie scattering in the night atmosphere (zero by day and
-            // on moonless climates; driven by BETA_R and phase/visibility in `sky.twilight.w`).
-            if sky.twilight.w > 0.0 {
-                let md = -sd;
-                let cos_m = clamp(dot(dir, md), -1.0, 1.0);
-                let mu_m = max(dir.y, 0.0);
-                let above_h = smoothstep(-0.08, 0.02, dir.y);
-                // Mix physical Rayleigh (BETA_R) with wavelength-neutral aerosol Mie so the night
-                // sky reads as cool midnight blue-slate without pushing into violet.
-                let ray_col = mix(BETA_R / BETA_R.b, vec3<f32>(1.0), 0.30);
-                let ray_phase = 0.50 + 0.50 * (0.5 + 0.5 * cos_m) * (0.5 + 0.5 * cos_m);
-                let horizon_lift = 0.45 + 1.15 * pow(1.0 - mu_m, 1.8);
-                let g_in = 0.92;
-                let d_in = max((1.0 - g_in) * (1.0 - g_in) + 2.0 * g_in * (1.0 - cos_m), 1e-5);
-                let lobe_in = pow(min((1.0 - g_in) * (1.0 - g_in) / d_in, 1.0), 1.5);
-                let g_out = 0.54;
-                let d_out = max((1.0 - g_out) * (1.0 - g_out) + 2.0 * g_out * (1.0 - cos_m), 1e-5);
-                let lobe_out = pow(min((1.0 - g_out) * (1.0 - g_out) / d_out, 1.0), 1.5);
-                let ray_sky = ray_col * (0.018 * ray_phase * horizon_lift);
-                let mie_aura = mix(ray_col, vec3<f32>(1.0), 0.55) * (0.046 * lobe_out);
-                let mie_core = mix(ray_col, vec3<f32>(1.0), 0.80) * (0.14 * lobe_in);
-                phys_sky += (ray_sky + mie_aura + mie_core) * (sky.twilight.w * above_h);
-            }
+            phys_sky += lunar_scatter(dir, sd);
             // A visual preset grades the whole physical dome once: the sky, the twilight glow and
             // the lunar scatter above (as main grades the weather dome).
             if sky.preset.x != 1.0 || sky.preset.y != 1.0 {
@@ -453,11 +496,16 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             }
             let scaled_base = select(base_rgb, base_rgb * sky.params.x, sky.params.z > 0.5);
             let weather_sky = scaled_base * mix(0.45, 1.35, day_vis);
-            var sky_rad = mix(weather_sky, phys_sky, phys_weight) + sky.glow.rgb;
+            var sky_rad = mix(weather_sky, phys_sky, phys_weight);
+            if sky.look[8].w > 0.5 {
+                sky_rad = vegas_sky(dir, sd) + lunar_scatter(dir, sd);
+            }
+            sky_rad += sky.glow.rgb;
             let sun_tex = sun_texel(sun_texture, sun_sampler, dir, sky.sun.w, sky.disc.xyz);
             let glare_tex = sun_texel(glare_texture, sun_sampler, dir, sky.glare.w, vec3(0.0));
+            let glares = 1.1 * select(1.0, sky.look[8].y, sky.look[8].w > 0.5);
             let disc_core = smoothstep(0.99978, 0.99993, dot(dir, sd)) * 18.0;
-            sky_rad += sky.sun.rgb * (sun_tex * 2.4 + vec3<f32>(disc_core)) + sky.glare.rgb * glare_tex * 1.1;
+            sky_rad += sky.sun.rgb * (sun_tex * 2.4 + vec3<f32>(disc_core)) + sky.glare.rgb * glare_tex * glares;
             // Night sky detail: the moon's glow, drawn with the sun's disc and glare as in the
             // display-value path. Linear light added to linear light: there the same term goes
             // through tony_inverse, which is close to the identity at its size (0.1 or less).
@@ -475,7 +523,12 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             // Night sky detail: moonlight on the clouds, in their own colour (the blend weighs it
             // by the cloud's alpha), as in the display-value path.
             cloud_rad += night_moon_part(in.instance_index, pbr_input.material.base_color.rgb * sky.params.x, dir);
-            out.color = vec4(cloud_rad, cloud_alpha);
+            if sky.look[8].w > 0.5 {
+                let own = vegas_cloud(vec4(base_rgb, c.a), dir, sd);
+                out.color = vec4(own.rgb + sky.glow.rgb + sky.glare.rgb * glare_tex * sky.look[8].y + night_moon_part(in.instance_index, base_rgb * sky.params.x, dir), own.a);
+            } else {
+                out.color = vec4(cloud_rad, cloud_alpha);
+            }
         } else {
             out.color = c;
         }

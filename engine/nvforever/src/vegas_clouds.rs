@@ -264,7 +264,8 @@ fn follow(
     let scales = Vec2::new(py / p.aspect_ratio.max(1e-3), py);
     let eye = gt.translation() * METRES;
     let light: Vec3 = suns.iter().next().map_or(sky.sun_dir(), |t| t.back().into());
-    let linear = |t: ColorType| Vec3::from(sky.color_bytes(t).map(|b| (b / 255.0).clamp(0.0, 1.0).powf(2.2)));
+    let ours = crate::vegas_level::ours(sky);
+    let linear = |t: ColorType| Vec3::from(sky.color_bytes(t).map(|b| (b / 255.0).clamp(0.0, 1.0).powf(2.2))) * ours;
     let day = day_factor(&sky.climate, sky.hour);
     let settled = 1.0 - ((look.x - 0.6) / 0.3).clamp(0.0, 1.0);
     let towering = P::CloudTower.v() * settled * settled * (3.0 - 2.0 * settled);

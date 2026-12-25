@@ -113,6 +113,8 @@ pub(crate) struct PhysicalIblState {
     sun_dir: Vec4,
     cam_pos: Vec3,
     outdoors: bool,
+    /// Vegas Shaders' light the cubes were made with, if any.
+    shade: Option<crate::vegas_level::Shade>,
     /// Incremented on every in-place rebuild after initial `Image` asset creation.
     sent: u64,
     /// Incremented on every rebuild including initial creation (drives `base_sky_tex` upload).
@@ -202,6 +204,8 @@ struct CompiledEnvironment {
     dir_color: Vec3,
     dir_to_light: Vec3,
     sky_lut: Option<Box<[[Vec3; 256]; 6]>>,
+    /// Vegas Shaders' light all round in place of all this (vegas_level.rs), and the lightning.
+    vegas: Option<(crate::vegas_level::Shade, Vec3)>,
 }
 
 const OUTDOOR_IBL_SCALE: f32 = 0.62;
@@ -333,6 +337,42 @@ fn sample_cube_lut(lut: &[[Vec3; 256]; 6], dir: Vec3) -> Vec3 {
 }
 
 impl CompiledEnvironment {
+    /// The environment of `params`, or `shade`'s while Vegas Shaders' levels hold.
+    fn with(params: IblParams, shade: Option<crate::vegas_level::Shade>) -> Self {
+        let Some(shade) = shade else { return Self::new(params) };
+        let plain = |outdoors, sun_color, sun_dir, dir_color, dir_to_light, flash| Self {
+            outdoors,
+            horizon: Vec3::ZERO,
+            mid: Vec3::ZERO,
+            zenith: Vec3::ZERO,
+            sky_scale: Vec3::ONE,
+            target_sky: Vec3::ZERO,
+            ground: Vec3::ZERO,
+            sun_color,
+            sun_dir,
+            dir_color,
+            dir_to_light,
+            sky_lut: None,
+            vegas: Some((shade, flash)),
+        };
+        match params {
+            IblParams::Outdoors { sun_color, sun_dir, flash, clearness, .. } => {
+                let mut env = plain(true, sun_color, sun_dir, Vec3::ZERO, Vec3::Y, flash);
+                let mut lut = Box::new([[Vec3::ZERO; 256]; 6]);
+                for face in 0..6u32 {
+                    for y in 0..SKY_LUT_SIZE {
+                        for x in 0..SKY_LUT_SIZE {
+                            lut[face as usize][y * SKY_LUT_SIZE + x] = shade.mirrored(lut_texel_dir(face, x, y), |d| crate::sky::eval_physical_sky(d, sun_dir, clearness)) + flash;
+                        }
+                    }
+                }
+                env.sky_lut = Some(lut);
+                env
+            }
+            IblParams::Indoors { dir_color, dir_to_light, .. } => plain(false, Vec3::ZERO, Vec3::Y, (dir_color * INDOOR_IBL_SCALE).max(Vec3::ZERO), dir_to_light, Vec3::ZERO),
+        }
+    }
+
     fn new(params: IblParams) -> Self {
         match params {
             IblParams::Outdoors { zenith, mid, horizon, ambient, sun_color, sun_dir, flash, clearness, twilight } => {
@@ -421,6 +461,7 @@ impl CompiledEnvironment {
                     dir_color: Vec3::ZERO,
                     dir_to_light: Vec3::Y,
                     sky_lut,
+                    vegas: None,
                 }
             }
             IblParams::Indoors { ambient, dir_color, dir_to_light } => Self {
@@ -436,11 +477,15 @@ impl CompiledEnvironment {
                 dir_color: (dir_color * INDOOR_IBL_SCALE).max(Vec3::ZERO),
                 dir_to_light,
                 sky_lut: None,
+                vegas: None,
             },
         }
     }
 
     fn eval_sky_with_boost(&self, dir: Vec3, lut_boost: f32) -> Vec3 {
+        if let Some((shade, _)) = &self.vegas {
+            return self.sky_lut.as_ref().map_or_else(|| shade.mirrored(dir, |_| Vec3::ZERO), |lut| sample_cube_lut(lut, dir));
+        }
         if !self.outdoors {
             let t = smoothstep(-1.0, 1.0, dir.y);
             let grad = 0.68 + 0.38 * t;
@@ -472,6 +517,9 @@ impl CompiledEnvironment {
     }
 
     fn eval_diffuse_sky(&self, dir: Vec3) -> Vec3 {
+        if let Some((shade, flash)) = &self.vegas {
+            return shade.from(dir) + *flash;
+        }
         self.eval_sky_with_boost(dir, 0.85)
     }
 
@@ -718,12 +766,13 @@ fn cubemap_image(size: u32, mips: u32, data: Vec<u8>, label: &'static str) -> Im
 
 fn write_cubemap_bytes_with_base(
     params: IblParams,
+    shade: Option<crate::vegas_level::Shade>,
     diff_bytes: &mut Vec<u8>,
     spec_bytes: &mut Vec<u8>,
     base_sky_bytes: Option<&mut Vec<u8>>,
     pool: Option<&TaskPool>,
 ) -> (Vec4, Vec4, bool) {
-    let env = CompiledEnvironment::new(params);
+    let env = CompiledEnvironment::with(params, shade);
     let diff_boost = if env.sky_lut.is_some() { 0.85 } else { 1.0 };
 
     if let Some(base_bytes) = base_sky_bytes {
@@ -741,7 +790,7 @@ fn write_cubemap_bytes_with_base(
 
 #[cfg(test)]
 fn write_cubemap_bytes(params: IblParams, diff_bytes: &mut Vec<u8>, spec_bytes: &mut Vec<u8>) {
-    write_cubemap_bytes_with_base(params, diff_bytes, spec_bytes, None, None);
+    write_cubemap_bytes_with_base(params, None, diff_bytes, spec_bytes, None, None);
 }
 
 #[cfg(test)]
@@ -1077,6 +1126,7 @@ struct PhysicalIblUpload {
     sun_dir: Vec4,
     cam_pos: Vec3,
     outdoors: bool,
+    vegas: bool,
     pending: bool,
     base_pending: bool,
 }
@@ -1090,6 +1140,7 @@ impl PhysicalIblUpload {
         self.sun_dir = state.sun_dir;
         self.cam_pos = state.cam_pos;
         self.outdoors = state.outdoors;
+        self.vegas = state.shade.is_some();
         if state.sent != self.seen {
             self.seen = state.sent;
             self.diff_bytes.clone_from(&state.diff_bytes);
@@ -1163,7 +1214,8 @@ fn write_physical_ibl(
 
     let arch_ready = arch_extracted.as_deref().is_some_and(|a| a.active && a.uniform.map_xform.w > 0.002)
         && arch_gpu.as_deref().and_then(|g| g.trace_bind_group()).is_some();
-    let want_gpu = textures_ready && upload.outdoors && gpu.base_ready && arch_ready;
+    // (Vegas Shaders counts no cloud in the sky's light: vegas_level.rs.)
+    let want_gpu = textures_ready && upload.outdoors && gpu.base_ready && arch_ready && !upload.vegas;
 
     if !want_gpu {
         // Restore CPU clear-sky cubemaps if clouds were just disabled while outdoors.
@@ -1383,7 +1435,8 @@ pub(crate) fn preset_scale(
         t.effective_lighting(in_studio, sky.interior.is_some(), sky.sun_elevation())
     });
     // Times what Vegas Shaders' sun, moon and lamps leave of it (1 without them).
-    let balance = sky.light_balance();
+    // (Vegas Shaders' own levels have it in the cubes.)
+    let balance = if crate::vegas_level::on() { 1.0 } else { sky.light_balance() };
     let scale = ibl_preset_scale(slot, sky.interior.is_some());
     if balance == 1.0 { scale } else { scale * balance }
 }
@@ -1453,11 +1506,18 @@ fn update_physical_ibl(
     if let Some(tf) = world.iter().next() {
         state.cam_pos = tf.translation();
     }
-    if params.needs_rebuild(state.last) {
+    let shade = crate::vegas_level::Shade::now(&sky);
+    let shaded_anew = match (&shade, &state.shade) {
+        (Some(now), Some(was)) => now.differs(was),
+        (now, was) => now.is_some() != was.is_some(),
+    };
+    if params.needs_rebuild(state.last) || shaded_anew {
         let state = &mut *state;
+        state.shade = shade;
         let initial = state.diffuse.is_none() || state.specular.is_none();
         let (sun_color, sun_dir, outdoors) = write_cubemap_bytes_with_base(
             params,
+            shade,
             &mut state.diff_bytes,
             &mut state.spec_bytes,
             Some(&mut state.base_sky_bytes),
@@ -1650,7 +1710,7 @@ mod tests {
             // A buffer in use from the last fill, longer or with other bytes, changes nothing.
             let (mut d, mut s, mut b) = (vec![7; 3], vec![9; spec.len() + 8], Vec::new());
             for pool in [None, Some(&pool)] {
-                write_cubemap_bytes_with_base(params, &mut d, &mut s, Some(&mut b), pool);
+                write_cubemap_bytes_with_base(params, None, &mut d, &mut s, Some(&mut b), pool);
                 assert!(d == diff && s == spec && b == base, "{name}, shared {}", pool.is_some());
             }
         }
@@ -2255,6 +2315,7 @@ mod tests {
         let (mut d, mut s, mut base) = (Vec::new(), Vec::new(), Vec::new());
         let (_, sun_dir, outdoors) = write_cubemap_bytes_with_base(
             IblParams::from_sky(&SkyState::default()),
+            None,
             &mut d,
             &mut s,
             Some(&mut base),
@@ -2281,6 +2342,7 @@ mod tests {
             dir_color: Vec3::ZERO,
             dir_to_light: Vec3::Y,
             sky_lut: None,
+            vegas: None,
         }
     }
 

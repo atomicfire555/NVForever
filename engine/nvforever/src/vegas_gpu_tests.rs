@@ -295,6 +295,11 @@ fn vegas_gpu_every_page_of_the_menu_draws() {
 /// A yard at `hour` under a cloudless sky with the engine's own sun, sky light and Physical
 /// lighting: a pillar and its shadow; indoors a wall with a lamp of the model `lamp` before it.
 fn lit(name: &str, on: &[&str], hour: f32, days: f32, lamp: Option<&str>) -> Vec<u8> {
+    lit_by(name, on, hour, days, lamp, false)
+}
+
+/// The same, or with the sky itself and Vegas Shaders' tone mapping and levels (`whole`).
+fn lit_by(name: &str, on: &[&str], hour: f32, days: f32, lamp: Option<&str>, whole: bool) -> Vec<u8> {
     use crate::environment_light as env;
     let mut app = device(on);
     let mut sky = crate::vegas_sun::clear_mojave(hour, days);
@@ -311,6 +316,12 @@ fn lit(name: &str, on: &[&str], hour: f32, days: f32, lamp: Option<&str>) -> Vec
         env::EnvironmentLightPlugin(env::EnvironmentLightRun { lighting: env::Lighting::Physical, rows: env::Rows { reflections: false, authored: false, scene: false }, reflecting_sets: false, gate: || nvf_assets::reflection_cube::GateState::Pending }),
     ))
     .add_systems(Update, crate::sky::update_sky);
+    if whole {
+        app.world_mut().resource_mut::<crate::sky::SkyState>().set_vegas_sun(on.contains(&"vegas-sun"));
+        app.init_resource::<VegasFrame>();
+        app.add_plugins((crate::vegas_settings::VegasSettingsPlugin, crate::vegas_tone::VegasTonePlugin, crate::sky::SkyPlugin, crate::atmo_luts::AtmoLutsPlugin));
+        app.add_systems(Startup, crate::sky::setup_plain_dome);
+    }
     let mut image = Image::new_target_texture(320, 180, TextureFormat::Rgba8UnormSrgb, None);
     image.texture_descriptor.usage |= TextureUsages::COPY_SRC;
     let target = app.world_mut().resource_mut::<Assets<Image>>().add(image);
@@ -385,6 +396,48 @@ fn vegas_gpu_the_sun_moon_and_lamps_light_a_yard_and_a_room() {
     eprintln!("wall under the lamp against over it: {own:.2}, hanging {hung:.2}, sconce {sconce:.2}");
     assert!(wrong.is_empty(), "nothing changed: {wrong:?}");
     assert!(hung > own * 1.1 && sconce > own * 1.02 && sconce < hung);
+}
+
+/// With Vegas Shaders' sky and tone mapping a yard comes out as its own formulas have it: lit grey
+/// ground (0.5 as stored) in the sun, and the sky over it.
+#[test]
+#[ignore = "needs a Vulkan device"]
+fn vegas_gpu_light_is_as_bright_as_in_new_vegas() {
+    use nvf_assets::vegas_values::P;
+    let _alone = alone();
+    nvf_assets::authored::set_physical_pbr(true);
+    let _ = nvf_assets::vegas_materials::set_enabled(true, None);
+    P::MapOn.set(0, 1.0);
+    P::SkyOn.set(0, 1.0);
+    let mut wrong = Vec::new();
+    for (name, hour, days) in [("level-noon", 13.0, 0.0), ("level-afternoon", 16.5, 0.0), ("level-dusk", 19.2, 0.0), ("level-full-moon", 0.5, 0.0), ("level-new-moon", 0.5, 12.0)] {
+        let data = lit_by(name, &["vegas-sun"], hour, days, None, true);
+        let mut sky = crate::vegas_sun::clear_mojave(hour, days);
+        sky.set_vegas_sun(true);
+        let (night, _) = crate::vegas_level::hour(&sky);
+        let luma = |v: Vec3| v.dot(Vec3::new(0.2126, 0.7152, 0.0722));
+        // DICE at its start is 1 - exp(-light), nearly.
+        let shown = |light: Vec3| 255.0 * (1.0 - (-luma(light) * P::MapExposure.at(night, false)).exp()).powf(1.0 / 2.2);
+        let sun = crate::vegas_sun::sunlight(&sky) * crate::vegas_level::decoded(P::LightScale.at(night, false)) * sky.sun_light_dir().y.abs();
+        // The light all round on level ground: by the cosine.
+        let all = crate::vegas_level::Shade::now(&sky).expect("on");
+        let round = (0..512).map(|i| {
+            let (up, turn) = (1.0 - (i as f32 + 0.5) / 512.0, i as f32 * 2.399_963);
+            all.from(Vec3::new((1.0 - up * up).sqrt() * turn.cos(), up, (1.0 - up * up).sqrt() * turn.sin())) * (2.0 * up / 512.0)
+        });
+        let shade = round.sum::<Vec3>() * crate::vegas_level::unit(night, false);
+        let (ground, over) = (shown((sun + shade) * 0.214), shown(crate::vegas_sky::look(&sky).expect("on").shown(Vec3::new(0.0, 0.05, -1.0).normalize()) * crate::vegas_level::unit(night, false)));
+        let (g, s) = (mean(&data, 0..60, 140..180), mean(&data, 0..100, 2..8));
+        eprintln!("{name}: ground {g:.1} (worked out {ground:.1}), sky {s:.1} ({over:.1})");
+        if (g - ground).abs() > 12.0 + ground * 0.12 {
+            wrong.push((name, g, ground));
+        }
+    }
+    let room = lit_by("level-room", &["vegas-lamps"], 13.0, 0.0, Some("lighthanging01.nif"), true);
+    eprintln!("level-room: wall under the lamp {:.1}, away {:.1}", mean(&room, 130..190, 100..125), mean(&room, 0..30, 60..90));
+    P::MapOn.set(0, 0.0);
+    P::SkyOn.set(0, 0.0);
+    assert!(wrong.is_empty(), "{wrong:?}");
 }
 
 /// The darkest 4 by 4 block, which is in shade.

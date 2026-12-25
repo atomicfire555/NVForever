@@ -24,6 +24,8 @@ pub struct ParticleLight {
     eye: Vec3,
     /// Where each lamp is and its reach, and its colour.
     lamps: Vec<(Vec4, Vec3)>,
+    /// What Vegas Shaders' light is times here (vegas_level.rs `ours`).
+    ours: f32,
 }
 
 static LIGHT: RwLock<Option<Arc<ParticleLight>>> = RwLock::new(None);
@@ -49,7 +51,7 @@ impl ParticleLight {
             .sum();
         let lit = self.ambient + lamps + self.sun * (P::PuffSun.v() * phase);
         // Display values, as the game lights: then linear, as the colour is.
-        Vec3::ONE.lerp(lit.clamp(Vec3::ZERO, Vec3::splat(1.5)).powf(2.2), P::PuffMuch.v()).to_array()
+        Vec3::ONE.lerp(lit.clamp(Vec3::ZERO, Vec3::splat(1.5)).powf(2.2) * self.ours, P::PuffMuch.v()).to_array()
     }
 }
 
@@ -82,7 +84,7 @@ fn follow(
                 .collect();
             lamps.sort_by(|a, b| (a.0.truncate().distance(eye) - a.0.w).total_cmp(&(b.0.truncate().distance(eye) - b.0.w)));
             lamps.truncate(LAMPS);
-            Some(Arc::new(ParticleLight { ambient, sun, sun_way: sky.sun_light_dir(), eye, lamps }))
+            Some(Arc::new(ParticleLight { ambient, sun, sun_way: sky.sun_light_dir(), eye, lamps, ours: crate::vegas_level::ours(&sky) }))
         }
         _ => None,
     };
@@ -105,11 +107,11 @@ mod tests {
 
     #[test]
     fn smoke_is_dark_at_night_and_glows_toward_the_sun() {
-        let night = ParticleLight { ambient: Vec3::splat(0.1), sun_way: Vec3::X, ..default() };
+        let night = ParticleLight { ambient: Vec3::splat(0.1), sun_way: Vec3::X, ours: 1.0, ..default() };
         assert!(night.at(Vec3::X)[0] < 0.01);
-        let day = ParticleLight { ambient: Vec3::splat(0.4), sun: Vec3::splat(0.8), sun_way: Vec3::X, ..default() };
+        let day = ParticleLight { ambient: Vec3::splat(0.4), sun: Vec3::splat(0.8), sun_way: Vec3::X, ours: 1.0, ..default() };
         assert!(day.at(Vec3::X)[0] > 2.0 * day.at(Vec3::NEG_X)[0]);
-        let lamp = ParticleLight { lamps: vec![(Vec3::ZERO.extend(100.0), Vec3::X)], ..default() };
+        let lamp = ParticleLight { lamps: vec![(Vec3::ZERO.extend(100.0), Vec3::X)], ours: 1.0, ..default() };
         assert!(lamp.at(Vec3::Y)[0] > 0.9 && lamp.at(Vec3::Y)[1] == 0.0 && lamp.at(Vec3::Y * 200.0)[0] == 0.0);
     }
 }

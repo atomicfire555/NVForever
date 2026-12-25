@@ -34,7 +34,8 @@ struct Screen {
     // Fog. x: its density by the hour, y: the thickening at sunrise and sunset, z: how much of the
     // sky it covers (overcast), w: how much of a day it is for the far tint. No fog: x and y 0.
     fog: vec4<f32>,
-    // Linear light: the fog's colour, and the sky's at the horizon.
+    // Linear light: the fog's colour, and the sky's at the horizon; w what Vegas Shaders' light is
+    // times before its curve (vegas_level.rs `exposed`), 0 while NVForever tone maps.
     fog_colour: vec4<f32>,
     horizon: vec4<f32>,
     // Dust motes. x: the chance a cell holds one (0: none), y: a clock that wraps at 1, z: the
@@ -127,7 +128,8 @@ fn turned(uv: vec2<f32>) -> vec3<f32> {
     var weights = 0.0;
     for (var i = 0; i < 12; i += 1) {
         let f = f32(i);
-        let w = exp((f * f - 121.0) / 180.0);
+        // (GaussianWeight 6: `turn.w` 180.)
+        let w = exp((f * f - 121.0) / s.turn.w);
         let at = s.turn.xy * (f / 24.0);
         sum += (textureSampleLevel(picture, picture_sampler, uv + at, 0.0).rgb + textureSampleLevel(picture, picture_sampler, uv - at, 0.0).rgb) * w;
         weights += 2.0 * w;
@@ -138,6 +140,15 @@ fn turned(uv: vec2<f32>) -> vec3<f32> {
 fn phase(c: f32, g: f32) -> f32 {
     let g2 = g * g;
     return (1.0 - g2) / (4.0 * PI * pow(max(1.0 + g2 - 2.0 * g * c, 1e-4), 1.5));
+}
+
+// Light that Vegas Shaders adds before its tone mapping, as the picture here has it after.
+fn mapped(c: vec3<f32>) -> vec3<f32> {
+    if s.horizon.w <= 0.0 {
+        return c;
+    }
+    let y = max(dot(c, vec3(0.2126, 0.7152, 0.0722)), 1.0e-5);
+    return min(c * ((1.0 - exp(-y * s.horizon.w)) / y), vec3(1.0));
 }
 
 // Fog (`ModernFogTerms`): drifting patches in the air, thicker at sunrise and sunset, bright
@@ -170,17 +181,18 @@ fn fog(colour: vec3<f32>, eye: vec3<f32>, dir: vec3<f32>, far: f32) -> vec3<f32>
     let toward = dot(dir, s.sun.xyz) * 0.5 + 0.5;
     let low = 1.0 - saturate(s.sun.y);
     let glow = s.sun_light.rgb * s.sun.w * (pow(toward, 3.8 + 8.0 * depth) * low * low * 100.0 * val(vv::FOG_SUN)) * select(1.0, 0.0, dome);
-    var tint = s.fog_colour.rgb + glow / (1.0 + max(glow.r, max(glow.g, glow.b)));
+    var tint = s.fog_colour.rgb + glow / select(1.0 + max(glow.r, max(glow.g, glow.b)), 1.0, s.horizon.w > 0.0);
     let grey = dot(tint, vec3(0.2126, 0.7152, 0.0722));
     tint = max(mix(vec3(grey), tint, val(vv::FOG_COLOUR) / (1.0 + density)), vec3(0.0));
     tint *= mix(vec3(val(vv::FOG_NIGHT_RED), val(vv::FOG_NIGHT_GREEN), val(vv::FOG_NIGHT_BLUE)), vec3(1.0), s.fog.w);
+    tint = mapped(tint);
     // Over the sky only under an overcast.
     let amount = val(vv::FOG_AMOUNT) * mix(val(vv::FOG_NIGHT_AMOUNT), 1.0, s.fog.w) * select(1.0, s.fog.z, dome);
     var out = mix(colour, colour * (1.0 - hides) + tint * adds, amount);
     if !dome {
         let away = smoothstep(min(val(vv::FOG_TINT_FROM), 0.999), 1.0, depth) * val(vv::FOG_TINT) * s.fog.w;
         out *= mix(vec3(1.0), saturate(s.ambient.rgb * 2.0), saturate(away * 0.5));
-        out = mix(out, s.horizon.rgb, saturate(sqrt(smoothstep(min(val(vv::FOG_FAR), 0.999), 1.0, depth)) * val(vv::FOG_FAR_BLEND) * saturate(exp(-(eye.y + dir.y * dist) / 24000.0))));
+        out = mix(out, mapped(s.horizon.rgb), saturate(sqrt(smoothstep(min(val(vv::FOG_FAR), 0.999), 1.0, depth)) * val(vv::FOG_FAR_BLEND) * saturate(exp(-(eye.y + dir.y * dist) / 24000.0))));
     }
     return out;
 }
@@ -265,7 +277,7 @@ fn motes(dir: vec3<f32>, far: f32) -> vec3<f32> {
     }
     let along = dot(at, dir);
     let twinkle = 0.55 + 1.2 * pow(0.5 + 0.5 * wave(vec3(s.motes.y * (2.0 + floor(fract(chosen.w * 91.3) * 4.0)) + fract(chosen.x * 53.1))).x, 6.0);
-    return min(light, vec3(2.0)) * (0.5 * val(vv::MOTES_LIGHT) * best * twinkle * smoothstep(24.0, 48.0, along) * (1.0 - smoothstep(0.7 * reach, reach, along)));
+    return min(light, vec3(2.0)) * (select(1.0, s.horizon.w, s.horizon.w > 0.0) * 0.5 * val(vv::MOTES_LIGHT) * best * twinkle * smoothstep(24.0, 48.0, along) * (1.0 - smoothstep(0.7 * reach, reach, along)));
 }
 
 // Gun smoke: each puff a ball of billowing noise, read at three places along the view.
@@ -429,7 +441,10 @@ fn storm(colour: vec3<f32>, eye: vec3<f32>, dir: vec3<f32>, far: f32, pixel: vec
     // Vegas Shaders tone maps after its storm; here the picture is mapped already, so the glow
     // toward the sun rolls off to white by itself.
     let glare = (ambient + sunlit) * val(vv::STORM_LIGHT);
-    let light = glare / (1.0 + 0.85 * max(glare.r, max(glare.g, glare.b)));
+    var light = glare / (1.0 + 0.85 * max(glare.r, max(glare.g, glare.b)));
+    if s.horizon.w > 0.0 {
+        light = mapped(glare);
+    }
     let drift = wind * speed * time + vec3(0.0, -speed * 0.05 * time, 0.0);
     let jitter = fract(52.9829189 * fract(dot(pixel, vec2(0.06711056, 0.00583715))) + time * 7.123);
     let march = min(dist, sight * 1.5);

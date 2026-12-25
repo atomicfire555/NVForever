@@ -19,11 +19,14 @@ to type and a reset, tabs for by day, at night and indoors where a value differs
   bounds and note, and the pages. `P::X.v()` reads one anywhere in the engine. It makes
   `vegas_values.wesl` (`VEGAS_WRITE=1 cargo test -p nvf-assets --lib vegas_values`; the test fails
   while the two differ), so a shader reads `val(vv::X)` from `globals.vegas.values`, already blended
-  between day and night. There is room for 512.
+  between day and night, and between dry weather and rain where Vegas Shaders has values of their own
+  for it. There is room for 512; the values after `SkyLightScale` are the engine's alone and are not
+  sent (`ENGINES`), so there can be more of those.
 - **The file** is `VegasShaders.toml` in NVForever's folder, under Vegas Shaders' own sections and
   keys (`vegas_settings.rs`). Saving changes only the lines that differ; comments and settings the
-  port does not know stay. Numbers whose start differs here (four of them, `file_scale`) are turned
-  as they are read and written.
+  port does not know stay. Every number is Vegas Shaders' own and means what it means there (section
+  19). A file from before its newer defaults is brought up to them as Vegas Shaders does it
+  (`brought_up`).
 - **Switches**: the twelve effects ported first are rows of the Graphics page and are kept with
   NVForever's settings; the rest are `Enabled` values of the table and are in the menu alone.
   Materials and Cloth take effect at the next start; everything else at once.
@@ -85,15 +88,15 @@ An NVForever set (`_orm`) for the same texture wins. A map that does not load, o
 three colour channels, is named once in the log and the shape is drawn without it. The map sits in
 the material's metallic-roughness slot; bits 0-1 of the packed class are 3 on such a shape.
 
-Not ported: `RoughnessScale` (1.07 outdoors), `FadeIn` (maps load with the model here), the memory
+Not ported: `FadeIn` (maps load with the model here), the memory
 budget (a 32-bit problem), `_coat` maps and the micro-shadow.
 
 ### Where it differs from Vegas Shaders on purpose
 
 - **A normal map without an alpha** counts as a middling highlight mask (0.25). Vegas Shaders reads
   fully shiny there; NVForever found that makes beds and vending machines look wet.
-- **The overall light, ambient and roughness scales** (1.15, 0.5, 1.07) start at 1 here: they were
-  tuned for Vegas Shaders' own tone mapping. The menu has them, and the file keeps its own numbers.
+- **The light and ambient scales** (1.15, 0.5) act on the light itself while Vegas Shaders' tone
+  mapping draws (section 19). Without it they count from where they start, on NVForever's own light.
 - **Metal's reflections** are the engine's sky and room light at 0.75 times the class's share, not
   Vegas Shaders' own cube map.
 - `metal=mask` is the guess, as in Vegas Shaders 1.1.8 itself while no mask is bound.
@@ -135,7 +138,10 @@ greyed with the reason; its saved value is kept and acts again afterwards (`vega
 | Heat Haze | Heat haze |
 | Sharpening | Sharpening |
 | Bloom | Bloom |
-| Tone Mapping | the tonemapping preset's curve |
+| Bloom | Glow, Neon glow |
+| Tone Mapping, Exposure | Eye adaptation |
+| Tone Mapping | the visual preset (its curve, lighting, haze and grade) |
+| Ambient Light, Bounce Light | Ray-traced bounce light and its look (left off at the next start) |
 | Flashlight | the flashlight's look (Tweaks) and BetterFlashlightNVSE.ini |
 | Underwater | the under-water fog and the caustics seen from below |
 | Water | the shape and shading of Enhanced water |
@@ -144,7 +150,9 @@ greyed with the reason; its saved value is kept and acts again afterwards (`vega
 | Fog (`vegas-fog`) | Desert haze, Aerial perspective |
 | Rain wetness (`vegas-materials`) | The engine's puddles on level ground (no row of their own) |
 
-A new port that takes over a row adds itself there.
+The launcher greys the same rows: the table is `VEGAS_REPLACES` in `crates/nvf-settings-layout`, which
+reads the effects that are on from `VegasShaders.toml`. The code mod `vegas-shaders-nvf`, where the
+port began, no longer draws, on or off. A new port that takes over a row adds itself to the table.
 
 ## 4. Grass
 
@@ -251,7 +259,8 @@ draws the sky, the twilight and the glow round the moon. Those stay as they are.
   red near the horizon and silver high up, on the world and on the disc. A climate without a moon
   keeps its own night. It takes the place of `MoonlightNVSE.ini`'s phase brightness for the light.
 
-Left out: PhysicalSunStrength's 1.55, since Physical lighting has its own gain on the sun. Where the
+PhysicalSunStrength's 1.55 is there while Vegas Shaders' tone mapping draws (section 19); without it
+Physical lighting's own gain on the sun stands. Where the
 reflection cube is on (Reflections on authored materials with a pack) that view's sky light is never
 scaled, by a preset or by this, so the balance does nothing there.
 
@@ -304,15 +313,16 @@ weather's own cloud textures, the physical sky's light on them, and clouds in th
 
 ## 16. The finish
 
-`vegas_finish.rs` and `vegas_finish.wesl`, up to five passes after the engine's grade and before
+`vegas_finish.rs` and `vegas_finish.wesl`, up to four passes after the engine's grade and before
 section 11's: the air (near fog, heat haze, under water, the flashlight's beam), the sun (rays, glare),
-the lens (depth of field, sharpening, water on the lens, low health), and the grade (exposure, colour
+the lens (depth of field, sharpening, water on the lens, low health), and the grade (colour
 tables, Coloring, Cinema, Image Adjust, sky dither). They took over from the code mod
-`vegas-shaders-nvf`, which is no longer needed; with both on, the effects double.
+`vegas-shaders-nvf`, which is no longer needed and does not draw.
 
 - **Tone Mapping** and **Bloom** (`vegas_tone.rs`) run before the engine's tone mapping and hold it
-  back: Vegas Shaders' twelve curves and its bloom of up to eight levels.
-- **Exposure**: the classic one, measured at 100 places and followed at an eye's pace. The eye
+  back: Vegas Shaders' twelve curves, the weather's own colour, tint, contrast and brightness on the
+  light, and its bloom of up to eight levels, blurred in stored values unless "Blur as light" is on.
+- **Exposure**: the classic one, measured before the curve at 112 places and followed at an eye's pace. The eye
   adaptation mode, white balance and histogram are not ported.
 - **Color Tables** (`vegas_lut.rs`): `.cube` files and strip pictures, by day, by night and indoors,
   from `VegasShaders\LUTs` in NVForever's folder or Vegas Shaders' own folder in Data.
@@ -339,3 +349,47 @@ tables, Coloring, Cinema, Image Adjust, sky dither). They took over from the cod
 - Anti-aliasing and upscaling (TAA, SMAA, FXAA, FSR, DLSS), HDR output, parallax, and the softness of
   shadow edges: the engine's rows do these.
 - Repairs to the original engine, which this one does not need.
+- Of the ported effects' settings: those of drawing speed, shadow maps, ray tracing, debug views and
+  repairs to the original engine; GPU grass, the grass's normal maps; the eye adaptation mode of
+  Exposure; a colour table before the tone mapping; normal-mapped flat clouds; multiple scattering in
+  the air. The original reads some settings and does nothing with them; the menu leaves those out
+  (WeatherModifier, PointLightMultiplier, RayDensity, RayVisibility, SunGlareEnabled, Sharpening's
+  Clamp, Water on the Lens's Time).
+
+## 19. How bright it is
+
+`vegas_level.rs`. While Vegas Shaders' Tone Mapping draws, a scene is as bright as it is in New Vegas
+with the same settings: its numbers are absolute there, so the port works them out from the weather's
+colours every frame rather than leaning on NVForever's own strengths. Vegas Shaders lights with stored
+(gamma) colours and decodes each product, so a scale of 0.5 is 0.22 of the light.
+
+| Light | In Vegas Shaders | Here |
+|---|---|---|
+| Sun and moon | decode(sunlight x PhysicalSun or PhysicalMoon) x decode(LightingScale) | `vegas_sun::sunlight`, through `SkyState::physical_sun_color`, so clouds, water and fog have it too |
+| All round | decode(ambient x balance) x decode(AmbientScale), the same from every side | `Shade` in place of the sky cube's diffuse part (`physical_ibl.rs`) |
+| Sky | the weather's sky with the menu's colours over its cosine x decode(SkylightingScale); none from below, none indoors | the same |
+| Lamps | decode(colour) x decode(LightingScale) | Physical lighting's 1.10, turned by `unit` |
+| Picture | x weather's brightness x Exposure, then the curve | `vegas_tone.rs` |
+
+`unit` turns the picture's light into Vegas Shaders' units before Exposure; what brings its own light
+into the picture (clouds, light in the air, drops, particles) is divided by it (`ours`). Vegas Shaders
+draws its fog, storm, rays and glare before its curve and the port draws them after, so those take the
+curve themselves (`exposed`). The landscape's scales are what they are against the objects' (`land`).
+Clouds do not darken the sky's light, as there. NVForever's eye adaptation rests.
+
+Until 2026-12-25 the port's Exposure was a factor on NVForever's own brightness, about half of this.
+A `VegasShaders.toml` saved by such a build has its Exposure put back once.
+
+Checked by drawing: `vegas_gpu_light_is_as_bright_as_in_new_vegas` compares sunlit ground from noon to
+a new moon with the formulas above.
+
+## 20. The sky
+
+`vegas_sky.rs`, the page Sky, Physical lighting only: SKY.pso.hlsl's gradient of the weather's three
+sky colours, thicker at the horizon and lit on the sun's side, with a sunset's own colour; the air's
+light over it, as bright over the whole sky as the weather's own (`eval_physical_sky`, NVForever's, where
+Vegas Shaders has its table; Haze is turned to NVForever's measure of clear air); then colourfulness,
+the tints by day, by night and at the horizon, and SkyMultiplier. sky.wesl `vegas_sky` draws it and the
+flat cloud layers' own look; the CPU's copy (`Look`) gives fog, water, clouds and reflections the same
+colours. Stars, the moon's disc and the sun's glare follow the page too. The twinkling is NVForever's
+(Night sky detail), at the page's pace.

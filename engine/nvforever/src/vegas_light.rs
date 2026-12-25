@@ -61,17 +61,19 @@ impl VegasLight {
 /// The occlusion's and the bounce's numbers (`Light::shade`, `bounce`, `ambient.w`): Ambient
 /// Light's when it is on, else each page's own.
 fn round_about(night: f32, indoors: bool) -> (Vec4, Vec4, f32) {
+    // The ray-traced bounce light of this run lights the rooms already (vegas_overlap.rs).
+    let traced = if indoors && crate::rt_settings::choice().any() { 0.0 } else { 1.0 };
     if P::AmbientOn.on() {
         let reach = P::AmbientReach.v();
         return (
             Vec4::new(reach, P::AmbientMuch.v(), P::AmbientLeast.v(), P::AmbientLuma.v()),
-            Vec4::new(P::AmbientBounce.v() * 1.5, reach, P::AmbientFar.v(), 1.0),
+            Vec4::new(P::AmbientBounce.v() * 1.5 * traced, reach, P::AmbientFar.v(), 1.0),
             1.0,
         );
     }
     let at = |p: P| p.at(night, indoors);
     let shade = if P::OccludeOn.on() { Vec4::new(at(P::OccludeRange), at(P::OccludeMuch), at(P::OccludeLeast), at(P::OccludeLuma)) } else { Vec4::ZERO };
-    let bounce = if P::BounceOn.on() { P::BounceMuch.v() } else { 0.0 };
+    let bounce = if P::BounceOn.on() { P::BounceMuch.v() * traced } else { 0.0 };
     (shade, Vec4::new(bounce, P::BounceReach.v(), P::BounceFar.v(), 0.0), P::BounceOff.v())
 }
 
@@ -107,7 +109,8 @@ fn follow(
             continue;
         }
         let py = 1.0 / (p.fov * 0.5).tan().max(1e-4);
-        let ambient = sky.as_deref().map_or(Vec3::ZERO, |s| {
+        let ours = sky.as_deref().map_or(1.0, crate::vegas_level::ours);
+        let ambient = ours * sky.as_deref().map_or(Vec3::ZERO, |s| {
             let c = s.interior.as_ref().map_or_else(|| s.color_bytes(ColorType::Ambient), |cell| cell.ambient.map(f32::from));
             Vec3::from(c.map(|b| (b / 255.0).clamp(0.0, 1.0).powf(2.2)))
         });
@@ -126,14 +129,18 @@ fn follow(
         };
         if let Some(sky) = sky.as_deref().filter(|s| s.interior.is_none()) {
             let linear = |t: ColorType| Vec3::from(sky.color_bytes(t).map(|b| (b / 255.0).clamp(0.0, 1.0).powf(2.2)));
-            (now.sky_top, now.sky_low) = (linear(ColorType::SkyUpper).extend(1.0), linear(ColorType::Horizon).extend(0.0));
+            let (top, low) = match crate::vegas_sky::look(sky) {
+                Some(look) => (look.shown(Vec3::Y), look.shown(Vec3::new(-look.sun_dir.z, 0.1, look.sun_dir.x).normalize_or(Vec3::X))),
+                None => (linear(ColorType::SkyUpper) * ours, linear(ColorType::Horizon) * ours),
+            };
+            (now.sky_top, now.sky_low) = (top.extend(1.0), low.extend(0.0));
         }
         if let (true, Some(sky), Some((at, sun))) = (P::ShaftsOn.on(), sky.as_deref(), suns.iter().next()) {
             if sky.interior.is_none() && !under.as_ref().is_some_and(|u| u.0) && sun.shadow_maps_enabled {
                 let day = fnv_world::sky::day_factor(&sky.climate, sky.hour);
                 let (air, gathers) = air(day);
                 let way: Vec3 = at.back().into();
-                let colour = Vec3::from(sky.color_bytes(ColorType::Sunlight).map(|b| (b / 255.0).clamp(0.0, 1.0).powf(2.2)));
+                let colour = Vec3::from(sky.color_bytes(ColorType::Sunlight).map(|b| (b / 255.0).clamp(0.0, 1.0).powf(2.2))) * ours;
                 let rain = if sky.weather.classification & 12 != 0 { P::ShaftsRain.v() } else { 1.0 };
                 // Gone as the light sets.
                 let fade = rain * (way.y / 0.1).clamp(0.0, 1.0);

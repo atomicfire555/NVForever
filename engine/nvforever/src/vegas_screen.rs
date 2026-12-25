@@ -208,8 +208,11 @@ pub(crate) fn follow(
         let t = last - angles;
         Vec2::new((t.x + 180.0).rem_euclid(360.0) - 180.0, t.y)
     });
-    let [blurs, scale, cut, most] =
-        if first_person { [P::BlurFirst, P::BlurFirstScale, P::BlurFirstCut, P::BlurFirstMost] } else { [P::BlurThird, P::BlurThirdScale, P::BlurThirdCut, P::BlurThirdMost] };
+    let [blurs, scale, cut, most, wide] = if first_person {
+        [P::BlurFirst, P::BlurFirstScale, P::BlurFirstCut, P::BlurFirstMost, P::BlurFirstWide]
+    } else {
+        [P::BlurThird, P::BlurThirdScale, P::BlurThirdCut, P::BlurThirdMost, P::BlurThirdWide]
+    };
     turn = if graphics.vegas_motion_blur && blurs.on() { turn_step(turn, dt, cut.v()) } else { Vec2::ZERO };
     let mean = (turn + st.turns[0] + st.turns[1]) / 3.0;
     st.turns = [turn, st.turns[0]];
@@ -231,7 +234,8 @@ pub(crate) fn follow(
     // The fog, outdoors. `day` rises while the sun climbs its first 15 degrees.
     let day = (sun_height * 4.0).clamp(0.0, 1.0);
     let (density, thicker) = if outdoors && graphics.vegas_fog { fog_density(sky.hour, day, sky.fog().map(|(near, far, _)| (near, far))) } else { (0.0, 0.0) };
-    let horizon = linear(sky.color_bytes(ColorType::Horizon));
+    // The sky at the horizon as it is drawn, in Vegas Shaders' units.
+    let horizon = crate::vegas_sky::look(&sky).map_or_else(|| linear(sky.color_bytes(ColorType::Horizon)), |l| l.shown(Vec3::new(-l.sun_dir.z, 0.07, l.sun_dir.x).normalize_or(Vec3::X)) / crate::vegas_level::ours(&sky));
     let overcast = share(&sky, |w| w.rainy || w.classification & (CLOUDY | RAINY) != 0);
     // Dust in the lamps' light: the air moves about 5 units a second, a little upward.
     let (mut lamps, mut lamp_light, mut lit) = ([Vec4::ZERO; LAMPS], [Vec4::ZERO; LAMPS], 0);
@@ -271,7 +275,7 @@ pub(crate) fn follow(
         right: (rotation * Vec3::X).extend(eye.x),
         up: (rotation * Vec3::Y).extend(eye.y),
         back: (rotation * Vec3::Z).extend(eye.z),
-        turn: Vec4::new(blur.x, blur.y, P::StormCalm.v() + (P::StormSpeed.v() - P::StormCalm.v()) * wind.w.clamp(0.0, 1.0), 0.0),
+        turn: Vec4::new(blur.x, blur.y, P::StormCalm.v() + (P::StormSpeed.v() - P::StormCalm.v()) * wind.w.clamp(0.0, 1.0), 5.0 * wide.v() * wide.v()),
         wind: level.extend(0.0),
         sun: sky.sun_dir().normalize_or(Vec3::Y).extend(if outdoors { day } else { 0.0 }),
         sun_light: sunlight.extend(0.0),
@@ -279,7 +283,7 @@ pub(crate) fn follow(
         snow: ambient.max(sunlight).extend(0.0),
         fog: Vec4::new(density, thicker, overcast, day),
         fog_colour: ((fog + horizon) * 0.5).extend(0.0),
-        horizon: horizon.extend(0.0),
+        horizon: horizon.extend(crate::vegas_level::exposed(&sky)),
         motes: Vec4::new(if motes { P::MotesMany.v() } else { 0.0 }, st.clock, lit as f32, 2.0 / (py * size.y)),
         motes_eye: (eye - st.drift).rem_euclid(Vec3::splat(MOTES_WRAP)).extend(0.0),
         smoke: Vec4::new(drawn.len().min(crate::vegas_smoke::MOST) as f32, room, many as f32, 0.0),

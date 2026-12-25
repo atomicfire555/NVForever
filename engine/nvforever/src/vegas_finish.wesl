@@ -43,9 +43,10 @@ struct Finish {
     torch: vec4<f32>,
     torch_way: vec4<f32>,
     torch_light: vec4<f32>,
-    // x: seconds since the last frame; y: 1 while the picture's brightness is measured; z: how
-    // much of the day's colour table shows (the rest the night's); w: 1 indoors.
-    meter: vec4<f32>,
+    // x: how much of the day's colour table shows (the rest the night's); y: 1 indoors; z: what
+    // Vegas Shaders' light is times before its curve (vegas_level.rs `exposed`), 0 while NVForever
+    // tone maps; w: the shape of the picture between black bars (0: none).
+    hour: vec4<f32>,
 }
 
 @group(0) @binding(0) var picture: texture_2d<f32>;
@@ -55,10 +56,9 @@ struct Finish {
 @if(!MULTISAMPLED) @group(0) @binding(3) var depth: texture_depth_2d;
 @group(0) @binding(4) var<uniform> globals: Globals;
 
-// The picture's brightness as the eye has grown used to it (METER), and the two colour tables.
-@if(GRADE || METER) @group(1) @binding(0) var metered: texture_2d<f32>;
-@if(GRADE) @group(1) @binding(1) var night_table: texture_3d<f32>;
-@if(GRADE) @group(1) @binding(2) var day_table: texture_3d<f32>;
+// The two colour tables.
+@if(GRADE) @group(1) @binding(0) var night_table: texture_3d<f32>;
+@if(GRADE) @group(1) @binding(1) var day_table: texture_3d<f32>;
 
 fn val(i: u32) -> f32 {
     return globals.vegas.values[i / 4u][i % 4u];
@@ -256,7 +256,12 @@ fn finish(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
             let wisps = mix(1.0, mix(0.65, 1.35, noise((eye + dir * min(dist, 6000.0)) / 900.0 + drift)), val(vv::NEAR_FOG_NOISE));
             let toward = 0.6975 / pow(max(1.3025 - 1.1 * dot(dir, f.sun.xyz), 0.05), 1.5);
             let lit = f.sun_light.rgb * (0.14 * toward * smoothstep(0.02, 0.25, f.sun.y) * smoothstep(0.1, 0.6, f.sun_light.w) * val(vv::NEAR_FOG_SUN));
-            colour = mix(colour, f.fog.rgb + lit, saturate(f.fog.w * build * low * wisps));
+            var haze = f.fog.rgb + lit;
+            if f.hour.z > 0.0 {
+                let y = max(luma(haze), 1.0e-5);
+                haze = min(haze * ((1.0 - exp(-y * f.hour.z)) / y), vec3(1.0));
+            }
+            colour = mix(colour, haze, saturate(f.fog.w * build * low * wisps));
         }
     } else if f.lens.w > 0.5 && f.sun.w < 1.0 {
         // The picture is tone mapped (Vegas Shaders reads it before): that is roughly undone, so
@@ -264,7 +269,7 @@ fn finish(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         let c = saturate(scene.rgb);
         let sunset = pow(f.sun.w, 8.0);
         let near_sun = pow(max(dot(dir, f.sun.xyz), 0.0), 180.0) * mix(0.1, 8.0, sunset);
-        let lum = luma(c / (1.0 - 0.92 * c) + near_sun * (f.sun_light.rgb + vec3(0.45, 0.10, 0.02) * sunset));
+        let lum = luma(c / (1.0 - 0.92 * c) / select(1.0, f.hour.z, f.hour.z > 0.0) + near_sun * (f.sun_light.rgb + vec3(0.45, 0.10, 0.02) * sunset));
         let least = mix(2.0, 0.0, sunset);
         let bright = smoothstep(least, least + val(vv::RAYS_FROM) * 15.0, lum);
         mask = saturate(bright * lum * 100.0 * val(vv::RAYS_MUCH)) * smoothstep(0.0, 0.01, f.sun.w);
@@ -310,7 +315,7 @@ fn finish(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         let count = min(floor(steps) + 1.0, 40.0) + 1.0;
         let toward = pow(max(dot(sun, normalize(view_ray(uv))), 0.0) * 0.5 + 0.5, 2.5);
         let rays = f.rays.rgb * (sum / count * toward * f.rays.w * ease);
-        hdr += rays * 5.0 * hdr + rays * 0.2;
+        hdr += rays * 5.0 * hdr + rays * (0.2 * select(1.0, f.hour.z, f.hour.z > 0.0));
     }
     if f.glare.w > 0.0 {
         let d = (uv - sun_uv) * vec2(aspect, 1.0);
@@ -341,7 +346,7 @@ fn finish(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         }
         let phase = r / val(vv::GLARE_SPIKE_LONG) * 1.5;
         let rainbow = 1.0 + val(vv::GLARE_RAINBOW) * cos(6.2831853 * (phase + vec3(0.0, 0.33, 0.67))) * min(r / halo_size, 1.0);
-        hdr += f.glare.rgb * (halo + (spikes * val(vv::GLARE_SPIKE) + streak) * rainbow) * (f.glare.w * visible * ease);
+        hdr += f.glare.rgb * (halo + (spikes * val(vv::GLARE_SPIKE) + streak) * rainbow) * (f.glare.w * visible * ease * select(1.0, f.hour.z, f.hour.z > 0.0));
     }
     return vec4(hdr / (1.0 + 0.92 * hdr) + excess, 1.0);
 }
@@ -512,33 +517,13 @@ fn finish(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     return fract((q.x + q.y) * q.z);
 }
 
-// AvgLuma.fx.hlsl: the mean of a hundred places, over a few frames, then followed at the pace of
-// an eye.
-@if(METER) @fragment
-fn finish(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
-    var sum = 0.0;
-    for (var y = 0; y < 10; y += 1) {
-        for (var x = 0; x < 10; x += 1) {
-            sum += clamp(luma(textureSampleLevel(picture, picture_sampler, (vec2(f32(x), f32(y)) + 0.5) / 10.0, 0.0).rgb), 0.0, 100.0);
-        }
-    }
-    let now = sum / 100.0;
-    let was = textureLoad(metered, vec2(0), 0);
-    if was.a < 0.5 {
-        return vec4(now, now, 0.0, 1.0);
-    }
-    let mean = (now + 7.0 * was.r) / 8.0;
-    let t = min(f.meter.x, 0.1);
-    return vec4(mean, was.g + clamp(mean - was.g, -val(vv::METER_DARK) * t, val(vv::METER_LIGHT) * t), 0.0, 1.0);
-}
-
 @if(GRADE) fn tabled(c: vec3<f32>) -> vec3<f32> {
     let a = f32(textureDimensions(night_table).x);
     let b = f32(textureDimensions(day_table).x);
     return mix(
         textureSampleLevel(night_table, picture_sampler, (c * (a - 1.0) + 0.5) / a, 0.0).rgb,
         textureSampleLevel(day_table, picture_sampler, (c * (b - 1.0) + 0.5) / b, 0.0).rgb,
-        f.meter.z,
+        f.hour.x,
     );
 }
 
@@ -552,14 +537,6 @@ fn finish(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         let split = from_middle * val(vv::FILM_FRINGE) / vec2<f32>(textureDimensions(picture));
         c.r = shown(textureSampleLevel(picture, picture_sampler, in.uv - split, 0.0).rgb).r;
         c.b = shown(textureSampleLevel(picture, picture_sampler, in.uv + split, 0.0).rgb).b;
-    }
-    if f.meter.y > 0.5 {
-        // Exposure.frag.
-        let mean = max(textureLoad(metered, vec2(0), 0).g, max(val(vv::METER_FLOOR), 1.0e-6));
-        let middle = max(val(vv::METER_MIDDLE), 1.0e-6);
-        let factor = (max(log(mean / middle), 0.0) + 1.0) / (max(log(middle / mean), 0.0) + 1.0);
-        let lin = light_of(c);
-        c = shown(mix(lin, lin / factor, val(vv::METER_MUCH)));
     }
     if val(vv::LUT_ON) > 0.5 {
         // LUT.frag; what is over-bright keeps by how much.
@@ -589,8 +566,17 @@ fn finish(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         let bright = powers(mix(lin, max(toned * val(vv::ADJUST_LIGHT), vec3(0.0)), much), vec3(1.0 / 2.2));
         c = mix(bright, (bright - 0.5) * val(vv::ADJUST_CONTRAST) + 0.5, much);
     }
-    if val(vv::DITHER_ON) > 0.5 && (val(vv::DITHER_SKY) < 0.5 || depth_at(in.uv) <= 0.0) {
-        let p = floor(in.position.xy) + floor(fract(f.proj.w * 7.0) * 64.0) * vec2(5.588238, 3.235);
+    if f.hour.w > 0.0 {
+        // Letterbox: over what is farther than LetterBoxDepth.
+        let size = vec2<f32>(textureDimensions(picture));
+        let bar = (1.0 - size.x / size.y / f.hour.w) * 0.5;
+        let near = depth_at(in.uv) > 0.0 && f.proj.z / max(depth_at(in.uv), 1.0e-9) <= val(vv::FILM_BARS_FAR);
+        if (in.uv.y < bar || in.uv.y > 1.0 - bar) && !near {
+            return vec4(vec3(0.0), scene.a);
+        }
+    }
+    if val(vv::DITHER_ON) > 0.5 && (val(vv::DITHER_SKY) < 0.5 || val(vv::DITHER_ALL) > 0.5 || depth_at(in.uv) <= 0.0) {
+        let p = floor(in.position.xy) + select(floor(fract(f.proj.w * 7.0) * 64.0), 0.0, val(vv::DITHER_STILL) > 0.5) * vec2(5.588238, 3.235);
         let way = vec2(0.06711056, 0.00583715);
         c += (fract(52.9829189 * fract(dot(p, way))) + fract(52.9829189 * fract(dot(p.yx + vec2(47.0, 17.0), way))) - 1.0) * val(vv::DITHER_MUCH) / 255.0;
     }
