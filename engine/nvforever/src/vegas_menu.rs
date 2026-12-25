@@ -747,6 +747,7 @@ pub struct VegasMenuPlugin;
 impl Plugin for VegasMenuPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<VegasMenu>()
+            .init_resource::<LiveTool>()
             .add_systems(Update, (toggle, carry_out).chain().before(crate::tool_panel::attach))
             .add_systems(First, note_typing)
             .add_systems(EguiPrimaryContextPass, draw.after(crate::tool_panel::draw).run_if(is_open));

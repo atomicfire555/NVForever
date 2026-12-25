@@ -84,6 +84,8 @@ mod codemod_world_builder;
 mod codemod_render_fx;
 #[cfg(test)]
 mod vegas_gpu_tests;
+#[cfg(test)]
+mod vegas_start_tests;
 mod vegas_blades;
 mod vegas_blood;
 mod vegas_cloth;

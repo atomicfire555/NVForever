@@ -559,6 +559,8 @@ pub struct VegasMarksPlugin;
 impl Plugin for VegasMarksPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<VegasFrame>().init_resource::<Steps>();
+        // (The game's own to add; there without a game played too.)
+        app.add_message::<ImpactFx>();
         if nvf_assets::vegas_materials::enabled() {
             app.add_systems(PostUpdate, (walk, stain).chain().in_set(MarksSet).after(TransformSystems::Propagate));
         }

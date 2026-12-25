@@ -421,14 +421,14 @@ fn dress(
 #[allow(clippy::type_complexity)]
 fn sway(
     time: Res<Time<Virtual>>,
-    eye: Query<&GlobalTransform, (With<nvf_play::PlayerCamera>, Without<Coat>)>,
+    eye: Query<Entity, With<nvf_play::PlayerCamera>>,
     sky: Option<Res<crate::sky::SkyState>>,
     frame: Res<VegasFrame>,
     mut coats: Query<&mut Coat>,
     mut globals: ParamSet<(Query<&GlobalTransform>, Query<&mut GlobalTransform>)>,
 ) {
     let dt = time.delta_secs().min(0.1);
-    let from = eye.iter().next().map(|g| g.translation());
+    let from = eye.iter().next().and_then(|e| globals.p0().get(e).ok().map(GlobalTransform::translation));
     let indoors = sky.as_deref().is_some_and(|s| s.interior.is_some());
     let mut put: Vec<(Entity, GlobalTransform)> = Vec::new();
     for mut coat in &mut coats {

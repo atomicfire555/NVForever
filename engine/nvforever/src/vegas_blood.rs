@@ -1180,6 +1180,8 @@ pub struct VegasBloodPlugin;
 impl Plugin for VegasBloodPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<VegasFrame>().init_resource::<Blood>();
+        // (The game's own to add; there without a game played too.)
+        app.add_message::<ImpactFx>().add_message::<Dismembered>();
         if nvf_assets::vegas_materials::enabled() {
             app.add_systems(PostUpdate, (bleed, draw).chain().after(crate::vegas_marks::MarksSet));
         }
