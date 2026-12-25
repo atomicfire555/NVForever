@@ -1419,7 +1419,7 @@ fn nif_fragment(
         let bridge_weight = t * saturate(most_f0 / max(2.0 * a2, 1e-4));
         let own_rough = select(max(max(0.043, 1.0 - mask), min(bridge_rough, 0.4)), mix(rule_smooth, rule_rough, 1.0 - mask), has_range);
         var plain_rough = mix(own_rough, bridge_rough, bridge_weight);
-        @if(NVF_VEGAS_FRAME) plain_rough = clamp(plain_rough * vegas_val(vv::ROUGH_PLAIN), 0.02, 1.0);
+        @if(NVF_VEGAS_FRAME) plain_rough = clamp(plain_rough * vegas_val(vv::ROUGH_PLAIN), min(plain_rough, 0.02), 1.0);
         // Metal: grey colour (of the texture as stored) is metal, partly; the mask makes it
         // fully metal and polished. "31" is metal whatever its colour.
         let stored = pow(max(pbr_input.material.base_color.rgb, vec3(0.0)), vec3(1.0 / 2.2));
@@ -1461,7 +1461,9 @@ fn nif_fragment(
         // blue occlusion of the ambient light, alpha the share of 0.04 a plain surface reflects.
         // On a class that is never metal a half-hearted green is taken for a guess and dropped.
         @if(VERTEX_UVS_A) if mask_source == 3u {
-            map_rough = select(vegas_map.r, rule_rough, has_range && rule_smooth == rule_rough);
+            // (A least roughness of 1 with a most below it is no range but the menu's word for this
+            // texture, `RoughnessOverrides`: that rough, whatever the map says; vegas_materials.rs `told`.)
+            map_rough = select(vegas_map.r, rule_rough, rule_smooth == 1.0 && rule_rough > 0.0 && rule_rough < 1.0);
             @if(NVF_VEGAS_FRAME) metal = select(metal, vegas_map.g * select(0.0, 1.0, metal_by.x > 0.0), vegas_val(vv::MAPS_METAL) > 0.5);
             @if(!NVF_VEGAS_FRAME) metal = vegas_map.g;
             if metal_code == 0u {

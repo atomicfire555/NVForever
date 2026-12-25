@@ -407,14 +407,17 @@ pub fn mapped(rule: f32) -> bool {
 /// `rule` for a shape that has a `_rmaos` map. The `replace` bit means nothing then (the map
 /// stands over the game's highlight data already) and keeps [`Mask::NoHighlight`] for a later swap.
 pub(crate) fn with_map(rule: f32, diffuse: &str) -> f32 {
-    let mut bits = rule as u32;
-    if let Some(rough) = polished(diffuse) {
-        // The same least and most: that rough, whatever the map says.
-        let r = ((rough.clamp(0.0, 1.0) * 63.0).round() as u32).max(1);
-        bits = bits & !(0xfff << 2) | r << 2 | r << 8;
-    }
+    let bits = polished(diffuse).map_or(rule as u32, |rough| told(rule as u32, rough));
     let none = if bits & 3 == Mask::NoHighlight as u32 { REPLACE_BIT } else { 0 };
     (bits & !(3 | REPLACE_BIT) | MAPPED | none) as f32
+}
+
+/// `bits` with a roughness said for the texture itself in place of its class's range: a least of 63
+/// over a most of 1 to 62, which no class has (a range's least is no more than its most, and none is
+/// 63 and 0); nif_material.wesl takes that most whatever the map says.
+fn told(bits: u32, rough: f32) -> u32 {
+    let most = ((rough.clamp(0.0, 1.0) * 63.0).round() as u32).clamp(1, 62);
+    bits & !(0xfff << 2) | 63 << 2 | most << 8
 }
 
 /// Where the `_rmaos` map of a resolved diffuse may lie, best first, as Vegas Shaders looks
@@ -669,5 +672,14 @@ mod tests {
         assert_eq!(told_roughness(words, "nv_ultralux_centertiles01.dds"), Some(0.1));
         assert_eq!((told_roughness(words, "brick.dds"), told_roughness("", "brick.dds")), (None, None));
         assert_eq!(polished(r"textures\x\ul_marbleblack.dds"), None, "without the reflections nothing changes");
+        // No class's own range is taken for such a word, one of a single roughness neither.
+        let range = |bits: u32| (bits >> 2 & 63, bits >> 8 & 63);
+        for class in &table().classes {
+            for mask in [Mask::NormalAlpha, Mask::Missing, Mask::NoHighlight] {
+                let (lo, hi) = range(pack(class, mask) as u32);
+                assert!(lo <= hi || (lo, hi) == (63, 0), "{}: {lo} {hi}", class.name);
+            }
+        }
+        assert_eq!((range(told(0, 0.1)), range(told(0xffffff, 0.0)), range(told(0, 1.0))), ((63, 6), (63, 1), (63, 62)));
     }
 }
