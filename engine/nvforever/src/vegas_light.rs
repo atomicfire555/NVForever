@@ -2,34 +2,64 @@
 //! design/vegas-shaders.md) in place of NVForever's, each with its switch in the Vegas Shaders
 //! menu alone: worked out at half size from the depth and the picture, smoothed, and laid on the
 //! picture's linear light before the bloom and the tone mapping. Under Physical lighting only.
-//! The light in the air reads the sun's (or the moon's) shadow maps along the view. While one is
-//! on, NVForever's Ambient occlusion, Screen-space bounce light or Volumetric light rests
+//! The light in the air reads the sun's (or the moon's) shadow maps along the view; the reflections
+//! read the surfaces' own normals and roughness where the engine keeps them (surface_buffer.rs,
+//! asked for at the start) and its live cube of the surroundings. Each keeps some of the last
+//! frame's result. The light grid (vegas_grid.rs) goes before them. While one is on, NVForever's Ambient occlusion, Screen-space bounce light or Volumetric light rests
 //! (vegas_overlap.rs).
 use crate::fly::FlyCam;
+use bevy::core_pipeline::core_3d::NvfSurfaceBuffer;
 use bevy::core_pipeline::prepass::ViewPrepassTextures;
 use bevy::core_pipeline::{Core3d, Core3dSystems, FullscreenShader};
 use bevy::diagnostic::FrameCount;
 use bevy::pbr::{GpuLights, LightMeta, ShadowSamplers, ViewLightsUniformOffset, ViewShadowBindings};
+use bevy::light::EnvironmentMapLight;
 use bevy::platform::collections::HashMap;
+use bevy::camera::CameraProjection;
 use bevy::prelude::*;
 use bevy::render::extract_component::{ComponentUniforms, DynamicUniformIndex, ExtractComponent, ExtractComponentPlugin, UniformComponentPlugin};
 use bevy::render::globals::{GlobalsBuffer, GlobalsUniform};
-use bevy::render::render_resource::binding_types::{sampler, texture_2d, texture_2d_array, texture_depth_2d, texture_depth_2d_multisampled, uniform_buffer};
+use bevy::render::render_resource::binding_types::{sampler, texture_2d, texture_2d_array, texture_depth_2d, texture_cube, texture_depth_2d_multisampled, uniform_buffer};
 use bevy::render::render_resource::{
     AddressMode, BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, CachedRenderPipelineId, ColorTargetState, ColorWrites, Extent3d,
-    FilterMode, FragmentState, Operations, PipelineCache, RenderPassColorAttachment, RenderPassDescriptor, RenderPipelineDescriptor, Sampler,
+    FilterMode, FragmentState, Operations, PipelineCache, RenderPassColorAttachment, RenderPassDescriptor, RenderPipeline, RenderPipelineDescriptor, Sampler,
     SamplerBindingType, SamplerDescriptor, ShaderStages, ShaderType, TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType, TextureUsages, TextureView,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
 use bevy::render::render_asset::RenderAssets;
-use bevy::render::texture::{CachedTexture, GpuImage, TextureCache};
+use bevy::render::sync_world::RenderEntity;
+use bevy::render::texture::{CachedTexture, FallbackImage, FallbackImageZero, GpuImage, TextureCache};
 use bevy::render::view::ViewTarget;
-use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
+use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderStartup, RenderSystems};
+use crate::vegas_grid::Grid;
 use fnv_world::sky::ColorType;
 use nvf_assets::vegas_values::P;
 
 const LIGHT: TextureFormat = TextureFormat::Rgba16Float;
-const PASSES: [&[&str]; 9] = [&["GATHER"], &["BLUR", "ACROSS"], &["BLUR"], &["APPLY"], &["SHAFTS"], &["SHAFTS", "APPLY"], &["CLOUDS"], &["MIRROR"], &["MIRROR", "APPLY"]];
+const PASSES: [&[&str]; 16] = [
+    &["GATHER"],
+    &["BLUR", "ACROSS"],
+    &["BLUR"],
+    &["KEEP"],
+    &["APPLY"],
+    &["SHAFTS"],
+    &["BLUR", "ACROSS", "SHAFTS"],
+    &["BLUR", "SHAFTS"],
+    &["KEEP", "SHAFTS"],
+    &["SHAFTS", "APPLY"],
+    &["MIRROR"],
+    &["BLUR", "ACROSS", "MIRROR"],
+    &["BLUR", "MIRROR"],
+    &["KEEP", "MIRROR"],
+    &["MIRROR", "APPLY"],
+    &["CLOUDS"],
+];
+/// The first pass of each effect: the surfaces' light, the air's, the reflections'; and the
+/// clouds' shade.
+const SURFACES: usize = 0;
+const AIR: usize = 5;
+const MIRRORS: usize = 10;
+const CLOUDS: usize = 15;
 
 /// The passes' values on a camera (vegas_light.wesl `Light`).
 #[derive(Component, ExtractComponent, Clone, Copy, Default, Debug, ShaderType)]
@@ -48,14 +78,57 @@ pub struct VegasLight {
     pub clouds: Vec4,
     pub sky_top: Vec4,
     pub sky_low: Vec4,
+    pub blur: Vec4,
+    pub kept: Vec4,
+    pub before: Mat4,
+    pub how: Vec4,
+    pub day: Vec4,
+    pub wide: Vec4,
+    pub rays: Vec4,
+    pub pools: Vec4,
+    pub cube: Vec4,
+    pub cube_turn: Vec4,
 }
 
 impl VegasLight {
+    /// Whether an effect keeps its result for the next frame (0 the surfaces' light, 1 the
+    /// reflections, 2 the air), so that there is one to keep from.
+    fn keeps(&self, i: usize) -> bool {
+        match i {
+            0 => (if P::AmbientOn.on() { P::AmbientKeep.on() } else { P::BounceOn.on() && P::BounceKeep.on() }) && self.draws()[0],
+            1 => P::MirrorKeep.v() > 0.0 && self.draws()[3],
+            _ => P::ShaftsKeep.v() > 0.0 && self.draws()[1],
+        }
+    }
+
     /// Whether the occlusion or the bounce draws, whether the light in the air does, and the
     /// clouds' shade, and the reflections.
     fn draws(&self) -> [bool; 4] {
-        [self.shade.x > 0.0 || self.bounce.x > 0.0, self.sun_light.w > 0.001 && self.air.z > 0.0 && (self.air.x > 0.0 || self.air.y > 0.0), self.clouds.w > 0.001, P::MirrorOn.on()]
+        [self.shade.x > 0.0 || self.bounce.x > 0.0 || (P::RoofOn.on() && self.day.w >= 0.0), self.sun_light.w > 0.001 && self.air.z > 0.0 && (self.air.x > 0.0 || self.air.y > 0.0), self.clouds.w > 0.001, self.rays.x > 0.0]
     }
+}
+
+/// How the reflections look for things (`Light::rays`, `pools`): everything's by the page
+/// Reflections, else wet ground's by the page Rain and Wetness; none without either.
+fn rays(wet: bool) -> Option<(Vec4, Vec4)> {
+    if P::MirrorOn.on() {
+        return Some((
+            Vec4::new(P::MirrorFar.v(), P::MirrorSteps.v().max(4.0), P::MirrorSeen.v(), 16.0 * P::MirrorThick.v()),
+            Vec4::new(1.0, P::MirrorRain.v(), 2.0, 1.0 / 12.0),
+        ));
+    }
+    (P::PoolMirrorOn.on() && wet).then(|| {
+        (
+            Vec4::new(P::PoolMirrorFar.v(), P::PoolMirrorSteps.v().max(4.0), P::PoolMirrorSeen.v(), P::PoolMirrorThick.v()),
+            Vec4::new(0.0, P::PoolMirrorMuch.v(), P::PoolMirrorRough.v(), P::PoolMirrorEdge.v().max(0.01)),
+        )
+    })
+}
+
+/// Whether the surfaces' normals and roughness are asked for at the start (surface_buffer.rs):
+/// the reflections read them.
+pub fn wants_surfaces() -> bool {
+    (P::MirrorOn.on() && P::MirrorKnown.v() > 0.5) || P::PoolMirrorOn.on()
 }
 
 /// The occlusion's and the bounce's numbers (`Light::shade`, `bounce`, `ambient.w`): Ambient
@@ -72,14 +145,14 @@ fn round_about(night: f32, indoors: bool) -> (Vec4, Vec4, f32) {
         );
     }
     let at = |p: P| p.at(night, indoors);
-    let shade = if P::OccludeOn.on() { Vec4::new(at(P::OccludeRange), at(P::OccludeMuch), at(P::OccludeLeast), at(P::OccludeLuma)) } else { Vec4::ZERO };
+    let shade = if P::OccludeOn.on() && at(P::OccludeHere) > 0.5 { Vec4::new(at(P::OccludeRange), at(P::OccludeMuch), at(P::OccludeLeast), at(P::OccludeLuma)) } else { Vec4::ZERO };
     let bounce = if P::BounceOn.on() { P::BounceMuch.v() * traced } else { 0.0 };
     (shade, Vec4::new(bounce, P::BounceReach.v(), P::BounceFar.v(), 0.0), P::BounceOff.v())
 }
 
 /// Whether any of them is on.
 pub fn wanted() -> bool {
-    (P::AmbientOn.on() || P::OccludeOn.on() || P::BounceOn.on() || P::ShaftsOn.on() || P::MirrorOn.on() || (P::CloudOn.on() && P::CloudShade.v() > 0.0)) && nvf_assets::authored::physical_pbr()
+    (P::AmbientOn.on() || P::OccludeOn.on() || P::BounceOn.on() || P::ShaftsOn.on() || P::MirrorOn.on() || P::PoolMirrorOn.on() || P::RoofOn.on() || (P::CloudOn.on() && P::CloudShade.v() > 0.0)) && nvf_assets::authored::physical_pbr()
 }
 
 /// The light in the air between the night's values and the day's (VolumetricLight.cpp).
@@ -91,16 +164,62 @@ fn air(day: f32) -> (Vec4, f32) {
     )
 }
 
-#[allow(clippy::type_complexity)]
+/// The wide look of the light in the air (`VolumetricLight.RT` Expanded): the air's numbers and
+/// `Light::wide`. The night scales its density as it does the plain look's.
+fn wide(plain: Vec4, clouds: bool) -> (Vec4, Vec4) {
+    if !P::WideOn.on() {
+        return (plain, Vec4::ZERO);
+    }
+    let by_day = P::ShaftsThick.v() * 0.001;
+    let scale = if by_day > 1.0e-9 { plain.z / by_day } else { 1.0 };
+    let high = P::WideHigh.v();
+    (
+        Vec4::new(plain.x, plain.y, P::WideThick.v() * scale * 0.001, P::WideFar.v()),
+        Vec4::new(if high > 0.0 { 1.0 / high } else { 0.0 }, P::WideGlow.v(), P::WideTight.v(), if clouds && P::WideClouds.on() { 1.0 } else { 0.0 }),
+    )
+}
+
+/// How far apart each smoothing's samples lie, 1 at Vegas Shaders' own settings, and how deep a
+/// gap it smooths across.
+fn smoothing(at: impl Fn(P) -> f32) -> Vec4 {
+    let surfaces = if P::AmbientOn.on() {
+        P::AmbientBlur.v()
+    } else if P::OccludeOn.on() {
+        at(P::OccludeBlur) * 0.5
+    } else {
+        P::BounceBlur.v() / 1.5
+    };
+    let deep = if P::OccludeOn.on() && !P::AmbientOn.on() { at(P::OccludeDrop) / 8.0 } else { 1.0 };
+    Vec4::new(surfaces, P::MirrorBlur.v() / 8.0, P::ShaftsBlur.v() * 0.25, deep)
+}
+
+/// What a camera saw last: its picture's place in clip space for a place relative to its eye, and
+/// the eye.
+#[derive(Default)]
+struct Seen(Option<(u32, Mat4, Vec3)>);
+
+impl Seen {
+    /// From a place relative to this frame's eye to last frame's clip space, if there was one.
+    fn step(&mut self, frame: u32, clip_from_eye: Mat4, eye: Vec3) -> Option<Mat4> {
+        let old = self.0.filter(|(f, _, at)| f.wrapping_add(1) == frame && at.distance(eye) < 2000.0);
+        self.0 = Some((frame, clip_from_eye, eye));
+        old.map(|(_, clip, at)| clip * Mat4::from_translation(eye - at))
+    }
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn follow(
     mut commands: Commands,
+    mut seen: Local<Seen>,
+    frame: Option<Res<bevy::render::globals::VegasFrame>>,
+    images: Res<Assets<Image>>,
     frames: Res<FrameCount>,
     sky: Option<Res<crate::sky::SkyState>>,
     under: Option<Res<crate::underwater::CameraSubmerged>>,
     suns: Query<(&GlobalTransform, &DirectionalLight), With<crate::sky::Sun>>,
-    mut cams: Query<(Entity, &GlobalTransform, &Projection, Option<&mut VegasLight>), With<FlyCam>>,
+    mut cams: Query<(Entity, &GlobalTransform, &Projection, Option<&mut VegasLight>, Option<&EnvironmentMapLight>, Option<&bevy::camera::Exposure>), With<FlyCam>>,
 ) {
-    for (e, gt, projection, light) in &mut cams {
+    for (e, gt, projection, light, surroundings, exposure) in &mut cams {
         let Projection::Perspective(p) = projection else { continue };
         if !wanted() {
             if light.is_some() {
@@ -116,7 +235,26 @@ fn follow(
         });
         let rotation = gt.compute_transform().rotation;
         let eye = gt.translation();
-        let (shade, bounce, off) = round_about(0.0, sky.as_deref().is_some_and(|s| s.interior.is_some()));
+        let indoors = sky.as_deref().is_some_and(|s| s.interior.is_some());
+        let night = sky.as_deref().map_or(0.0, |s| 1.0 - fnv_world::sky::day_factor(&s.climate, s.hour));
+        let (shade, bounce, off) = round_about(night, indoors);
+        let at = |p: P| p.at(night, indoors);
+        let wet = frame.as_deref().is_some_and(|f| f.wet.x > 0.0);
+        let (rays, pools) = rays(wet).unwrap_or_default();
+        let ambient_on = P::AmbientOn.on();
+        let balanced = ambient_on && if indoors { P::AmbientRooms.on() } else { P::AmbientOut.on() };
+        let kind = if ambient_on { 2.0 } else if P::OccludeTrue.on() { 1.0 } else { 0.0 };
+        // Bevy's own way: a place before the eye has a negative z there.
+        let clip_from_eye = p.get_clip_from_view() * Mat4::from_quat(rotation.inverse());
+        let before = seen.step(frames.0, clip_from_eye, eye);
+        let keep = |on: bool, much: f32| if on && before.is_some() { much } else { 0.0 };
+        // The engine's cube of the surroundings, as its own shading reads it.
+        let cube = surroundings.and_then(|light| {
+            let levels = images.get(&light.specular_map)?.texture_descriptor.mip_level_count;
+            let exposure = exposure.map_or_else(|| bevy::camera::Exposure::default().exposure(), |e| e.exposure());
+            Some((Vec4::new(light.intensity * exposure, levels.saturating_sub(1) as f32, 1.0, 0.0), Vec4::from(light.rotation.inverse())))
+        });
+        let (cube, cube_turn) = cube.unwrap_or((Vec4::ZERO, Vec4::W));
         let mut now = VegasLight {
             proj: Vec4::new(py / p.aspect_ratio.max(1e-3), py, p.near, (frames.0 % 1024) as f32),
             ambient: ambient.extend(off),
@@ -125,6 +263,20 @@ fn follow(
             right: (rotation * Vec3::X).extend(eye.x),
             up: (rotation * Vec3::Y).extend(eye.y),
             back: (rotation * Vec3::Z).extend(eye.z),
+            blur: smoothing(at),
+            kept: Vec4::new(
+                keep(if ambient_on { P::AmbientKeep.on() } else { P::BounceOn.on() && P::BounceKeep.on() }, 0.9),
+                keep(true, P::MirrorKeep.v()),
+                keep(true, P::ShaftsKeep.v()),
+                0.0,
+            ),
+            before: before.unwrap_or_default(),
+            how: Vec4::new(at(P::OccludeBias), kind, 0.0, if balanced { 1.0 } else { 0.0 }),
+            day: Vec4::new(0.0, 1.0, 0.0, -1.0),
+            rays,
+            pools,
+            cube,
+            cube_turn,
             ..default()
         };
         if let Some(sky) = sky.as_deref().filter(|s| s.interior.is_none()) {
@@ -134,11 +286,18 @@ fn follow(
                 None => (linear(ColorType::SkyUpper) * ours, linear(ColorType::Horizon) * ours),
             };
             (now.sky_top, now.sky_low) = (top.extend(1.0), low.extend(0.0));
+            if let Some((at, sun)) = suns.iter().next() {
+                let way: Vec3 = at.back().into();
+                let light = linear(ColorType::Sunlight) * ours * (way.y / 0.1).clamp(0.0, 1.0);
+                now.day = way.extend(if sun.illuminance > 0.0 { light.dot(Vec3::new(0.2126, 0.7152, 0.0722)) } else { 0.0 });
+            }
         }
         if let (true, Some(sky), Some((at, sun))) = (P::ShaftsOn.on(), sky.as_deref(), suns.iter().next()) {
             if sky.interior.is_none() && !under.as_ref().is_some_and(|u| u.0) && sun.shadow_maps_enabled {
                 let day = fnv_world::sky::day_factor(&sky.climate, sky.hour);
                 let (air, gathers) = air(day);
+                let (air, look) = wide(air, P::CloudOn.on() && P::CloudShade.v() > 0.0);
+                now.wide = look;
                 let way: Vec3 = at.back().into();
                 let colour = Vec3::from(sky.color_bytes(ColorType::Sunlight).map(|b| (b / 255.0).clamp(0.0, 1.0).powf(2.2))) * ours;
                 let rain = if sky.weather.classification & 12 != 0 { P::ShaftsRain.v() } else { 1.0 };
@@ -152,7 +311,7 @@ fn follow(
                 let day = fnv_world::sky::day_factor(&sky.climate, sky.hour);
                 let way: Vec3 = at.back().into();
                 let high = ((way.y - 0.08) / 0.27).clamp(0.0, 1.0);
-                now.clouds = way.extend(P::CloudShade.v() * (0.3 + 0.7 * day) * high * high * (3.0 - 2.0 * high));
+                now.clouds = way.extend(if P::CloudShadeReal.on() { 1.0 } else { P::CloudShade.v() } * (0.3 + 0.7 * day) * high * high * (3.0 - 2.0 * high));
             }
         }
         match light {
@@ -165,20 +324,30 @@ fn follow(
 }
 
 #[derive(Resource)]
-struct LightPipelines {
+pub(crate) struct LightPipelines {
     layouts: [BindGroupLayoutDescriptor; 2],
     sampler: Sampler,
     base: RenderPipelineDescriptor,
     lights: BindGroupLayoutDescriptor,
     clouds: BindGroupLayoutDescriptor,
-    ids: HashMap<bool, [CachedRenderPipelineId; 9]>,
+    mirrors: BindGroupLayoutDescriptor,
+    ids: HashMap<bool, [CachedRenderPipelineId; 16]>,
+}
+
+impl LightPipelines {
+    /// The passes' first bind group's layout, their shader and its sampler, for the light grid's.
+    pub(crate) fn shared(&self) -> (&[BindGroupLayoutDescriptor; 2], &RenderPipelineDescriptor, &Sampler) {
+        (&self.layouts, &self.base, &self.sampler)
+    }
 }
 
 #[derive(Component)]
-struct LightView {
-    pipelines: [CachedRenderPipelineId; 9],
+pub(crate) struct LightView {
+    pipelines: [CachedRenderPipelineId; 16],
     multi: bool,
     half: [CachedTexture; 2],
+    /// What each effect keeps from frame to frame: last frame's, and this frame's to be.
+    kept: [Option<[CachedTexture; 2]>; 3],
 }
 
 fn init_pipelines(mut commands: Commands, device: Res<RenderDevice>, assets: Res<AssetServer>, fullscreen: Res<FullscreenShader>) {
@@ -219,27 +388,35 @@ fn init_pipelines(mut commands: Commands, device: Res<RenderDevice>, assets: Res
         "vegas_light_lights_layout",
         &BindGroupLayoutEntries::sequential(
             ShaderStages::FRAGMENT,
-            (uniform_buffer::<GpuLights>(true), texture_2d_array(TextureSampleType::Depth), comparison),
+            (uniform_buffer::<GpuLights>(true), texture_2d_array(TextureSampleType::Depth), comparison, picture()),
         ),
     );
     let clouds = BindGroupLayoutDescriptor::new("vegas_light_clouds_layout", &BindGroupLayoutEntries::single(ShaderStages::FRAGMENT, picture()));
-    commands.insert_resource(LightPipelines { layouts, sampler, base, lights, clouds, ids: HashMap::default() });
+    let mirrors = BindGroupLayoutDescriptor::new(
+        "vegas_light_mirrors_layout",
+        &BindGroupLayoutEntries::sequential(
+            ShaderStages::FRAGMENT,
+            (picture(), picture(), texture_cube(TextureSampleType::Float { filterable: true }), picture(), picture(), uniform_buffer::<Grid>(false)),
+        ),
+    );
+    commands.insert_resource(LightPipelines { layouts, sampler, base, lights, clouds, mirrors, ids: HashMap::default() });
 }
 
-#[allow(clippy::type_complexity)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn prepare(
     mut commands: Commands,
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
     mut pipelines: ResMut<LightPipelines>,
     mut textures: ResMut<TextureCache>,
-    views: Query<(Entity, &ViewTarget, &Msaa), With<VegasLight>>,
+    frames: Res<FrameCount>,
+    views: Query<(Entity, &ViewTarget, &Msaa, &VegasLight)>,
     stale: Query<Entity, (With<LightView>, Without<VegasLight>)>,
 ) {
     for e in &stale {
         commands.entity(e).remove::<LightView>();
     }
-    for (entity, target, msaa) in &views {
+    for (entity, target, msaa, light) in &views {
         let multi = msaa.samples() > 1;
         let ids = match pipelines.ids.get(&multi) {
             Some(ids) => *ids,
@@ -250,6 +427,7 @@ fn prepare(
                     match defs {
                         ["SHAFTS"] => d.layout.push(pipelines.lights.clone()),
                         ["CLOUDS"] => d.layout.push(pipelines.clouds.clone()),
+                        ["MIRROR"] | ["MIRROR", "APPLY"] => d.layout.push(pipelines.mirrors.clone()),
                         _ => {}
                     }
                     if let Some(f) = d.fragment.as_mut() {
@@ -265,12 +443,13 @@ fn prepare(
             }
         };
         let full = target.main_texture_other().size();
-        let half = ["vegas_light_a", "vegas_light_b"].map(|label| {
+        let small = if P::FullSize.on() { 1 } else { 2 };
+        let mut half = |label| {
             textures.get(
                 &device,
                 TextureDescriptor {
                     label: Some(label),
-                    size: Extent3d { width: full.width.div_ceil(2), height: full.height.div_ceil(2), depth_or_array_layers: 1 },
+                    size: Extent3d { width: full.width.div_ceil(small), height: full.height.div_ceil(small), depth_or_array_layers: 1 },
                     mip_level_count: 1,
                     sample_count: 1,
                     dimension: TextureDimension::D2,
@@ -279,47 +458,75 @@ fn prepare(
                     view_formats: &[],
                 },
             )
-        });
-        commands.entity(entity).insert(LightView { pipelines: ids, multi, half });
+        };
+        let pictures = ["vegas_light_a", "vegas_light_b"].map(&mut half);
+        let labels = [["vegas_light_kept_a", "vegas_light_kept_b"], ["vegas_mirror_kept_a", "vegas_mirror_kept_b"], ["vegas_air_kept_a", "vegas_air_kept_b"]];
+        let mut kept = [None, None, None];
+        for (i, labels) in labels.into_iter().enumerate() {
+            // (One frame turns to the next: this frame's of the last is last frame's now.)
+            if light.keeps(i) {
+                let [a, b] = labels.map(&mut half);
+                kept[i] = Some(if frames.0 & 1 == 0 { [a, b] } else { [b, a] });
+            }
+        }
+        commands.entity(entity).insert(LightView { pipelines: ids, multi, half: pictures, kept });
     }
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-fn light_pass(
-    view: ViewQuery<(&ViewTarget, &VegasLight, &DynamicUniformIndex<VegasLight>, &LightView, &ViewPrepassTextures, Option<&ViewShadowBindings>, Option<&ViewLightsUniformOffset>)>,
+pub(crate) fn light_pass(
+    view: ViewQuery<(
+        &ViewTarget,
+        &VegasLight,
+        &DynamicUniformIndex<VegasLight>,
+        &LightView,
+        &ViewPrepassTextures,
+        Option<&ViewShadowBindings>,
+        Option<&ViewLightsUniformOffset>,
+        Option<&NvfSurfaceBuffer>,
+        Option<&crate::vegas_grid::GridView>,
+        Option<&Surroundings>,
+    )>,
     (light_meta, samplers): (Res<LightMeta>, Option<Res<ShadowSamplers>>),
-    (clouds, images): (Option<Res<crate::vegas_clouds::VegasCloudPictures>>, Res<RenderAssets<GpuImage>>),
+    (clouds, images, (blank, black)): (Option<Res<crate::vegas_clouds::VegasCloudPictures>>, Res<RenderAssets<GpuImage>>, (Res<FallbackImage>, Res<FallbackImageZero>)),
     pipelines: Res<LightPipelines>,
     cache: Res<PipelineCache>,
-    uniforms: Res<ComponentUniforms<VegasLight>>,
+    (uniforms, grid_uniform): (Res<ComponentUniforms<VegasLight>>, Res<crate::vegas_grid::GridUniform>),
     globals: Res<GlobalsBuffer>,
     device: Res<RenderDevice>,
     mut ctx: RenderContext,
 ) {
-    let (target, light, index, lv, prepass, shadows, offset) = view.into_inner();
+    let (target, light, index, lv, prepass, shadows, offset, surfaces, grid, surroundings) = view.into_inner();
     if target.main_texture_format() != LIGHT || crate::ssao::depth_multisampled(prepass) != Some(lv.multi) {
         return;
     }
     let ready = lv.pipelines.map(|id| cache.get_render_pipeline(id));
-    let [Some(gather), Some(across), Some(down), Some(apply), Some(shafts), Some(shafts_apply), Some(cloud_shade), Some(mirror), Some(mirror_apply)] = ready else { return };
+    if ready.iter().any(|p| p.is_none()) {
+        return;
+    }
+    let ready = ready.map(|p| p.expect("asked just above"));
     let (Some(depth), Some(binding), Some(globals)) = (prepass.depth_only_view(), uniforms.uniforms().binding(), globals.buffer.binding()) else { return };
     let layout = cache.get_bind_group_layout(&pipelines.layouts[lv.multi as usize]);
+    let shade = clouds.and_then(|c| images.get(&c.shade)).map(|i| &i.texture_view);
     // The sun's shadow maps, for the light in the air.
     let lights = match (shadows, offset, samplers.as_deref(), light_meta.view_gpu_lights.binding()) {
         (Some(shadows), Some(offset), Some(samplers), Some(lights)) => Some((
             device.create_bind_group(
                 "vegas_light_lights_bind_group",
                 &cache.get_bind_group_layout(&pipelines.lights),
-                &BindGroupEntries::sequential((lights, &shadows.directional_light_depth_texture_view, &samplers.directional_light_comparison_sampler)),
+                &BindGroupEntries::sequential((
+                    lights,
+                    &shadows.directional_light_depth_texture_view,
+                    &samplers.directional_light_comparison_sampler,
+                    shade.unwrap_or(&blank.d2.texture_view),
+                )),
             ),
             Some(offset.offset),
         )),
         _ => None,
     };
-    let shade = clouds.and_then(|c| images.get(&c.shade)).map(|i| {
-        (device.create_bind_group("vegas_light_clouds_bind_group", &cache.get_bind_group_layout(&pipelines.clouds), &BindGroupEntries::single(&i.texture_view)), None)
-    });
-    let mut draw = |pipeline, picture: &TextureView, gathered: &TextureView, to: &TextureView, with: Option<&(BindGroup, Option<u32>)>| {
+    let shade = shade.map(|view| (device.create_bind_group("vegas_light_clouds_bind_group", &cache.get_bind_group_layout(&pipelines.clouds), &BindGroupEntries::single(view)), None));
+    let mut draw = |pipeline: &RenderPipeline, picture: &TextureView, gathered: &TextureView, to: &TextureView, with: Option<&(BindGroup, Option<u32>)>| {
         let group = device.create_bind_group("vegas_light_bind_group", &layout, &BindGroupEntries::sequential((picture, &pipelines.sampler, gathered, depth, globals.clone(), binding.clone())));
         let mut pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
             label: Some("vegas_light_pass"),
@@ -337,32 +544,63 @@ fn light_pass(
         pass.draw(0..3, 0..1);
     };
     let [a, b] = [&lv.half[0].default_view, &lv.half[1].default_view];
-    // (The first pass of each reads no gathered picture: the other one stands in.)
-    let [surfaces, air, clouds, mirrors] = light.draws();
+    let [on_surfaces, air, clouds, mirrors] = light.draws();
     if let (true, Some(shade)) = (clouds, &shade) {
         let post = target.post_process_write();
-        draw(cloud_shade, post.source, a, post.destination, Some(shade));
+        draw(ready[CLOUDS], post.source, a, post.destination, Some(shade));
     }
-    if surfaces {
+    // An effect's five passes from `first`: worked out, smoothed twice, with last frame's, laid on.
+    // (The first reads no gathered picture but the last frame's, for light that bounces again; the
+    // other half-size one stands in where there is none.)
+    let mut effect = |first: usize, kept: &Option<[CachedTexture; 2]>, with: [Option<&(BindGroup, Option<u32>)>; 2]| {
         let post = target.post_process_write();
-        draw(gather, post.source, b, a, None);
-        draw(across, post.source, a, b, None);
-        draw(down, post.source, b, a, None);
-        draw(apply, post.source, a, post.destination, None);
+        draw(ready[first], post.source, kept.as_ref().map_or(b, |k| &k[0].default_view), a, with[0]);
+        draw(ready[first + 1], post.source, a, b, None);
+        draw(ready[first + 2], post.source, b, a, None);
+        let done = match kept {
+            Some([old, new]) => {
+                draw(ready[first + 3], a, &old.default_view, &new.default_view, None);
+                &new.default_view
+            }
+            None => a,
+        };
+        draw(ready[first + 4], post.source, done, post.destination, with[1]);
+    };
+    if on_surfaces {
+        effect(SURFACES, &lv.kept[0], [None, None]);
     }
-    if mirrors {
-        let post = target.post_process_write();
-        draw(mirror, post.source, b, a, None);
-        draw(across, post.source, a, b, None);
-        draw(down, post.source, b, a, None);
-        draw(mirror_apply, post.source, a, post.destination, None);
+    if let (true, Some(uniform)) = (mirrors, grid_uniform.0.binding()) {
+        let black = &black.texture_view;
+        let kept = surfaces.and_then(|s| Some((s.reader_view(0)?, s.reader_view(1)?)));
+        let cube = surroundings.and_then(|s| images.get(s.0)).map_or(&blank.cube.texture_view, |i| &i.texture_view);
+        let group = device.create_bind_group(
+            "vegas_light_mirrors_bind_group",
+            &cache.get_bind_group_layout(&pipelines.mirrors),
+            &BindGroupEntries::sequential((
+                kept.map_or(black, |k| k.0),
+                kept.map_or(black, |k| k.1),
+                cube,
+                grid.map_or(black, |g| g.light()),
+                grid.map_or(black, |g| g.colour()),
+                uniform,
+            )),
+        );
+        let with = (group, None);
+        effect(MIRRORS, &lv.kept[1], [Some(&with), Some(&with)]);
     }
     if air && lights.is_some() {
-        let post = target.post_process_write();
-        draw(shafts, post.source, b, a, lights.as_ref());
-        draw(across, post.source, a, b, None);
-        draw(down, post.source, b, a, None);
-        draw(shafts_apply, post.source, a, post.destination, None);
+        effect(AIR, &lv.kept[2], [lights.as_ref(), None]);
+    }
+}
+
+/// The engine's cube of the surroundings on the world camera's view.
+#[derive(Component)]
+pub(crate) struct Surroundings(AssetId<Image>);
+
+#[allow(clippy::type_complexity)]
+fn extract_surroundings(mut commands: Commands, cams: Extract<Query<(RenderEntity, &EnvironmentMapLight), (With<FlyCam>, With<VegasLight>)>>) {
+    for (e, light) in &cams {
+        commands.entity(e).insert(Surroundings(light.specular_map.id()));
     }
 }
 
@@ -371,10 +609,12 @@ pub struct VegasLightPlugin;
 impl Plugin for VegasLightPlugin {
     fn build(&self, app: &mut App) {
         bevy::asset::embedded_asset!(app, "vegas_light.wesl");
+        app.add_plugins(crate::vegas_grid::VegasGridPlugin);
         app.add_plugins((ExtractComponentPlugin::<VegasLight>::default(), UniformComponentPlugin::<VegasLight>::default())).add_systems(PostUpdate, follow);
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
         render_app
             .add_systems(RenderStartup, init_pipelines)
+            .add_systems(ExtractSchedule, extract_surroundings)
             .add_systems(Render, prepare.in_set(RenderSystems::PrepareResources))
             .add_systems(Core3d, light_pass.in_set(Core3dSystems::PostProcess).before(bevy::post_process::bloom::bloom).before(bevy::core_pipeline::tonemapping::tonemapping));
     }

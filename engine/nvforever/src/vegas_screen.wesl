@@ -11,6 +11,8 @@ import bevy_render::globals::Globals;
 import nvf_assets::first_person_depth::unsqueeze;
 import nvf_assets::vegas_values as vv;
 
+@if(SUN_SHADOWS) import bevy_pbr::render::mesh_view_types::{Lights, DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT};
+
 struct Screen {
     // x: the storm, y: the rain, z: the snow, each 0..1; w: the near plane.
     amount: vec4<f32>,
@@ -31,8 +33,7 @@ struct Screen {
     sun_light: vec4<f32>,
     ambient: vec4<f32>,
     snow: vec4<f32>,
-    // Fog. x: its density by the hour, y: the thickening at sunrise and sunset, z: how much of the
-    // sky it covers (overcast), w: how much of a day it is for the far tint. No fog: x and y 0.
+    // x: whether there is fog; y: how much of a day it is.
     fog: vec4<f32>,
     // Linear light: the fog's colour, and the sky's at the horizon; w what Vegas Shaders' light is
     // times before its curve (vegas_level.rs `exposed`), 0 while NVForever tone maps.
@@ -41,7 +42,7 @@ struct Screen {
     // Dust motes. x: the chance a cell holds one (0: none), y: a clock that wraps at 1, z: the
     // lamps, w: how much a pixel spans at distance 1.
     motes: vec4<f32>,
-    // The eye among the drifting cells (whole cells wrap at 64).
+    // The eye among the drifting cells (whole cells wrap at 64); w: the lamps a storm has.
     motes_eye: vec4<f32>,
     // Gun smoke. x: puffs, y: smoke in the room, z: sparks; then a ball round the puffs, and the last muzzle flash
     // (w its strength).
@@ -54,6 +55,8 @@ struct Screen {
     gun: vec4<f32>,
     gun_out: vec4<f32>,
     gun_air: vec4<f32>,
+    // The fog (vegas_screen.rs `air` says what stands where).
+    air: array<vec4<f32>, 15>,
     // The nearest lamps, from the eye: w their reach; and their light.
     lamps: array<vec4<f32>, 8>,
     lamp_light: array<vec4<f32>, 8>,
@@ -73,6 +76,10 @@ struct Screen {
 @group(0) @binding(4) var<uniform> globals: Globals;
 
 const PI: f32 = 3.14159265;
+
+@if(SUN_SHADOWS) @group(1) @binding(0) var<uniform> lights: Lights;
+@if(SUN_SHADOWS) @group(1) @binding(1) var shadow_maps: texture_depth_2d_array;
+@if(SUN_SHADOWS) @group(1) @binding(2) var shadow_sampler: sampler_comparison;
 
 fn val(i: u32) -> f32 {
     return globals.vegas.values[i / 4u][i % 4u];
@@ -151,50 +158,233 @@ fn mapped(c: vec3<f32>) -> vec3<f32> {
     return min(c * ((1.0 - exp(-y * s.horizon.w)) / y), vec3(1.0));
 }
 
-// Fog (`ModernFogTerms`): drifting patches in the air, thicker at sunrise and sunset, bright
-// round a low sun, and the horizon softened into the sky. On top of the weather's own fog, which
-// the engine draws.
-fn fog(colour: vec3<f32>, eye: vec3<f32>, dir: vec3<f32>, far: f32) -> vec3<f32> {
+// Vegas Shaders' fog (VolumetricFog.fx.hlsl `ModernFogTerms` and `LegacyFogTerms`): patches that
+// drift, thicker at dawn and dusk, thinner upward, lit toward a low sun, a tint with distance and a
+// softened horizon. `s.air` holds its values for the hour and the place (vegas_screen.rs `air`).
+fn thin_with_height(from_y: f32, to_y: f32, by: f32, ground: f32) -> f32 {
+    // The mean of exp(-by * height) between two heights.
+    let a = clamp(by * (from_y - ground), -4.0, 60.0);
+    let b = clamp(by * (to_y - ground), -4.0, 60.0);
+    return select((exp(-a) - exp(-b)) / (b - a), exp(-a), abs(b - a) < 0.01);
+}
+
+// How much of a layer that ends upward is between two heights, on the average.
+fn layer_share(from_y: f32, to_y: f32) -> f32 {
+    let thin = s.air[3].y;
+    let a = from_y - s.air[3].x;
+    let b = to_y - s.air[3].x;
+    if abs(b - a) < 1.0 {
+        return exp(-max(0.5 * (a + b), 0.0) * thin);
+    }
+    let fa = select(-exp(-a * thin) / thin, a - 1.0 / thin, a <= 0.0);
+    let fb = select(-exp(-b * thin) / thin, b - 1.0 / thin, b <= 0.0);
+    return saturate((fb - fa) / (b - a));
+}
+
+fn desaturated(c: vec3<f32>, colour: f32) -> vec3<f32> {
+    return max(mix(vec3(dot(c, vec3(0.2126, 0.7152, 0.0722))), c, colour), vec3(0.0));
+}
+
+// The haze round the room's lamps (`LampHazeLight`): each lamp's light along the part of the ray
+// within its reach, a bright core dimming outward.
+fn lamp_haze(dir: vec3<f32>, dist: f32) -> vec3<f32> {
+    let g = s.air[10].z;
+    let core = s.air[10].y;
+    var sum = vec3(0.0);
+    for (var i = 0u; i < u32(s.air[10].w); i += 1u) {
+        let lamp = s.lamps[i];
+        let t0 = dot(lamp.xyz, dir);
+        let h2 = max(dot(lamp.xyz, lamp.xyz) - t0 * t0, 0.0);
+        let r2 = lamp.w * lamp.w;
+        if h2 >= r2 {
+            continue;
+        }
+        let chord = sqrt(r2 - h2);
+        let sa = max(t0 - chord, 0.0) - t0;
+        let sb = min(t0 + chord, dist) - t0;
+        if sb <= sa {
+            continue;
+        }
+        let e2 = core * core * r2;
+        let hp = sqrt(h2 + e2);
+        let pa = atan(sa / hp);
+        let pb = atan(sb / hp);
+        let w = e2 / (r2 + e2);
+        let along = max(e2 / hp * (pb - pa) - w * (sb - sa), 0.0) / ((1.0 - w) * sqrt(e2));
+        let middle = hp * tan(0.5 * (pa + pb));
+        sum += s.lamp_light[i].rgb * (along * min(phase(-middle / sqrt(h2 + middle * middle + 1.0e-4), g) * 4.0 * PI, 8.0));
+    }
+    return sum;
+}
+
+fn old_fog(colour: vec3<f32>, eye: vec3<f32>, dir: vec3<f32>, far: f32) -> vec3<f32> {
     let end = s.proj.z;
-    let dome = far >= end;
     let dist = min(far, end);
     let depth = dist / end;
+    let out_there = s.air[9].w;
+    let old = s.air[11];
+    let plain = s.air[12];
+    let high = s.air[13];
+    let look = s.air[14];
+    let power = old.w;
+    let start = s.air[1].z;
+    let reach = max(dist - start, 0.0);
+    let wide = high.w * mix(0.005, 1.0, out_there);
+    let whole = pow(depth, power) * end / wide;
+    let near = pow(reach / end, power) * end / wide;
+    let at_y = eye.y + dir.y * dist;
+    let strength = old.x;
+    let toward = dot(dir, s.sun.xyz) * 0.5 + 0.5;
+    let low = 1.0 - saturate(s.sun.y);
+    let glow = s.sun_light.rgb * s.sun.w * (pow(toward, 2.0 + 8.0 * depth) * low * low * 100.0 * s.air[9].z);
+    let sky = mix(s.air[8].rgb, s.horizon.rgb, out_there);
+    let pure = s.air[8].rgb;
+    let far_share = select(0.0, sqrt(smoothstep(s.air[7].y, 1.0, depth)), out_there > 0.5);
+    let hides = old.z * (1.0 - far_share * s.sun.w);
+    // The plain fog.
+    let plain_colour = desaturated(mix(sky, pure, saturate(pow(strength, plain.z))), plain.w / (1.0 + strength));
+    let thick = strength * exp(-at_y / (80000.0 * plain.x)) * near * 1.0e-4;
+    var out = mix(colour, colour * exp(-thick * hides) + plain_colour * (1.0 - exp(-thick * old.y)), plain.y);
+    let softens = far_share * s.air[7].z * saturate(exp(-at_y / (80000.0 * max(s.air[7].w, 1.0e-3))));
+    out = mix(out, sky, saturate(softens));
+    // The height fog.
+    let high_colour = desaturated(mix(sky, pure, saturate(pow(strength, look.z))) + glow, look.x / (1.0 + strength));
+    let bend = 1.5 / (power * high.y) * 1.0e-4;
+    let lies = strength * high.x * select(1.0, saturate(reach / max(dist, 1.0e-3)), start > 0.0) * whole * thin_with_height(eye.y, at_y, bend, -10000.0 + high.z * 1000.0) * 1.0e-5;
+    out = out * mix(1.0, saturate(1.0 - lies * hides), look.w) + high_colour * (saturate(lies * look.y) * look.w);
+    return max(mix(colour, mapped(out), s.air[4].w), vec3(0.0));
+}
+
+// How much of the air along the view the sun (or the moon) lights, by its shadow maps, beyond
+// which all of it is lit (`ShadowStrength`; VolumetricFog.fx.hlsl `SunVisibility`).
+@if(SUN_SHADOWS) fn sunlit(eye: vec3<f32>, dir: vec3<f32>, dist: f32, pixel: vec2<f32>) -> f32 {
+    var light = -1;
+    var reach = 0.0;
+    for (var i = 0u; i < lights.n_directional_lights; i += 1u) {
+        let n = lights.directional_lights[i].num_cascades;
+        if (lights.directional_lights[i].flags & DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) == 0u || n == 0u {
+            continue;
+        }
+        let far = lights.directional_lights[i].cascades[n - 1u].far_bound;
+        if far > reach {
+            reach = far;
+            light = i32(i);
+        }
+    }
+    if light < 0 {
+        return 1.0;
+    }
+    let l = u32(light);
+    let deep = max(dot(dir, -s.back.xyz), 0.05);
+    let span = min(dist, reach / deep);
+    let turn = fract(52.9829189 * fract(dot(pixel, vec2(0.06711056, 0.00583715))));
+    var seen = 0.0;
+    for (var k = 0; k < 16; k += 1) {
+        let t = (f32(k) + turn) / 16.0 * span;
+        let z = t * deep;
+        var i = 0u;
+        while i < lights.directional_lights[l].num_cascades && z >= lights.directional_lights[l].cascades[i].far_bound {
+            i += 1u;
+        }
+        if i >= lights.directional_lights[l].num_cascades {
+            seen += 1.0;
+            continue;
+        }
+        let at = eye + dir * t + lights.directional_lights[l].shadow_depth_bias * lights.directional_lights[l].direction_to_light;
+        let clip = lights.directional_lights[l].cascades[i].clip_from_world * vec4(at, 1.0);
+        let ndc = clip.xyz / max(clip.w, 1.0e-6);
+        if any(ndc.xy < vec2(-1.0)) || ndc.z < 0.0 || any(ndc > vec3(1.0)) {
+            seen += 1.0;
+            continue;
+        }
+        seen += textureSampleCompareLevel(shadow_maps, shadow_sampler, ndc.xy * vec2(0.5, -0.5) + 0.5, i32(lights.directional_lights[l].depth_texture_base_index + i), ndc.z);
+    }
+    return (seen / 16.0 * span + dist - span) / max(dist, 1.0);
+}
+
+// `edge`: whether the sky shows right beside this bit of land.
+fn fog(colour: vec3<f32>, eye: vec3<f32>, dir: vec3<f32>, far: f32, edge: bool, pixel: vec2<f32>) -> vec3<f32> {
+    let kind = s.air[8].w;
+    if kind > 2.5 {
+        return old_fog(colour, eye, dir, far);
+    }
+    let classic = kind > 1.5;
+    let end = s.proj.z;
+    let dome = far >= end;
+    let outdoors = s.air[9].w > 0.5;
+    let dist = min(far, end);
+    let depth = dist / end;
+    let start = s.air[1].z;
+    let layered = s.air[3].y > 0.0;
     var patches = 0.5;
     if !dome {
         let reach = min(dist, 12000.0);
         let near = min(300.0, reach);
-        let toward = val(vv::FOG_WIND) * (PI / 180.0);
-        let drift = vec3(cos(toward), 0.0, -sin(toward)) * (2.0 * val(vv::FOG_SPEED) * s.proj.w);
-        patches = 0.0;
-        for (var i = 0; i < 4; i += 1) {
-            patches += billows((eye + dir * mix(near, reach, (f32(i) + 0.5) / 4.0) + drift * 20.0) * (val(vv::FOG_SCALE) / 1500.0)) * 0.25;
+        let drift = vec3(s.air[1].x, 0.0, s.air[1].y);
+        if classic {
+            patches = billows((eye + dir * dist + drift) * s.air[0].w);
+        } else {
+            var sum = vec2(0.0);
+            for (var i = 0; i < 4; i += 1) {
+                let p = eye + dir * mix(near, reach, (f32(i) + 0.5) / 4.0);
+                let w = select(1.0, exp(-max(p.y - s.air[3].x, 0.0) * s.air[3].y), layered);
+                sum += vec2(billows((p + drift) * s.air[0].w), 1.0) * w;
+            }
+            patches = select(0.5, sum.x / sum.y, sum.y > 1.0e-6);
         }
         patches = saturate((patches - 0.5) * 1.8 + 0.5);
     }
-    let density = max(s.fog.x * mix(1.0, patches, select(val(vv::FOG_PATCHES), 0.0, dome)), 0.0) + s.fog.y;
-    // The height curve hardly bends over the Mojave (a scale of some 330,000 units).
-    let height = exp(-max(eye.y + dir.y * dist * 0.5 + 7000.0, 0.0) * 3.0e-6);
-    let thick = density * height * max(dist - val(vv::FOG_START), 0.0) * 1.0e-5;
-    let hides = 1.0 - exp(-val(vv::FOG_HIDES) * thick);
-    let adds = 1.0 - exp(-val(vv::FOG_GLOWS) * thick);
-    // Toward a low sun it glows; rolled off, as the picture is tone mapped already.
+    let density = max(s.air[0].x * mix(1.0, patches, select(s.air[0].z, 0.0, dome)) + s.air[0].y, 0.0);
+    // How much air there is: flat, and thinner upward, by what is asked of each.
+    let run = pow(max(dist - start, 0.0) / end, s.air[1].w) * end * density * 1.0e-5;
+    let at_y = eye.y + dir.y * dist;
+    var bent = 0.0;
+    if layered {
+        bent = run * layer_share(eye.y + dir.y * min(dist, start), at_y);
+    } else if s.air[2].x > 0.0 {
+        bent = run * thin_with_height(eye.y, at_y, s.air[2].y, s.air[2].z);
+    }
+    let upward = s.air[2].x;
+    let least = s.air[2].w;
+    let flat_hides = 1.0 - exp(-s.air[3].z * run);
+    let flat_adds = 1.0 - exp(-s.air[3].w * run);
+    let hides = max(mix(flat_hides, 1.0 - exp(-s.air[3].z * bent), upward), flat_hides * least);
+    let adds = max(mix(flat_adds, 1.0 - exp(-s.air[3].w * bent), upward), flat_adds * least);
+    // Toward a low sun it glows; rolled off where the picture is tone mapped already.
     let toward = dot(dir, s.sun.xyz) * 0.5 + 0.5;
     let low = 1.0 - saturate(s.sun.y);
-    let glow = s.sun_light.rgb * s.sun.w * (pow(toward, 3.8 + 8.0 * depth) * low * low * 100.0 * val(vv::FOG_SUN)) * select(1.0, 0.0, dome);
-    var tint = s.fog_colour.rgb + glow / select(1.0 + max(glow.r, max(glow.g, glow.b)), 1.0, s.horizon.w > 0.0);
-    let grey = dot(tint, vec3(0.2126, 0.7152, 0.0722));
-    tint = max(mix(vec3(grey), tint, val(vv::FOG_COLOUR) / (1.0 + density)), vec3(0.0));
-    tint *= mix(vec3(val(vv::FOG_NIGHT_RED), val(vv::FOG_NIGHT_GREEN), val(vv::FOG_NIGHT_BLUE)), vec3(1.0), s.fog.w);
-    tint = mapped(tint);
-    // Over the sky only under an overcast.
-    let amount = val(vv::FOG_AMOUNT) * mix(val(vv::FOG_NIGHT_AMOUNT), 1.0, s.fog.w) * select(1.0, s.fog.z, dome);
-    var out = mix(colour, colour * (1.0 - hides) + tint * adds, amount);
-    if !dome {
-        let away = smoothstep(min(val(vv::FOG_TINT_FROM), 0.999), 1.0, depth) * val(vv::FOG_TINT) * s.fog.w;
-        out *= mix(vec3(1.0), saturate(s.ambient.rgb * 2.0), saturate(away * 0.5));
-        out = mix(out, mapped(s.horizon.rgb), saturate(sqrt(smoothstep(min(val(vv::FOG_FAR), 0.999), 1.0, depth)) * val(vv::FOG_FAR_BLEND) * saturate(exp(-(eye.y + dir.y * dist) / 24000.0))));
+    var glow = s.sun_light.rgb * s.sun.w * (pow(toward, s.air[5].z + 8.0 * depth) * low * low * 100.0 * s.air[9].z) * select(1.0, 0.0, dome && !classic);
+    @if(SUN_SHADOWS) if outdoors && val(vv::FOG_SHADOW) > 0.0 && max(glow.r, max(glow.g, glow.b)) > 1.0e-4 {
+        glow *= mix(1.0, sunlit(eye, dir, dist, pixel), val(vv::FOG_SHADOW));
     }
-    return out;
+    var tint = mix(s.fog_colour.rgb, s.air[8].rgb, saturate(pow(density, 6.0))) + glow / select(1.0 + max(glow.r, max(glow.g, glow.b)), 1.0, s.horizon.w > 0.0);
+    tint = desaturated(tint, s.air[5].x / (1.0 + density)) * s.air[4].rgb;
+    let mask = select(1.0, s.air[5].y, dome);
+    var keeps = mix(1.0, saturate(1.0 - hides), mask);
+    var gives = tint * (saturate(adds) * mask);
+    if s.air[10].x > 0.0 {
+        gives += lamp_haze(dir, dist) * (s.air[10].x * density * s.air[3].w * mask);
+    }
+    // The distance tint, and the horizon softened.
+    if outdoors && !dome {
+        let away = smoothstep(s.air[7].x, 1.0, depth) * s.air[6].w * mask;
+        let scale = mix(vec3(1.0), saturate(s.air[6].rgb), saturate(away));
+        gives *= scale;
+        let kept = keeps * scale;
+        var softens = saturate(sqrt(smoothstep(s.air[7].y, 1.0, depth)) * s.air[7].z * saturate(exp(-at_y / (80000.0 * max(s.air[7].w, 1.0e-3)))));
+        if edge {
+            // The land's edge against the sky (`EdgeAA`).
+            softens = 1.0 - (1.0 - softens) * (1.0 - s.air[5].w * saturate(dot(colour, vec3(0.2126, 0.7152, 0.0722))));
+        }
+        let out = colour * kept * (1.0 - softens) + mapped(mix(gives, s.horizon.rgb, softens));
+        return max(mix(colour, out, s.air[4].w), vec3(0.0));
+    }
+    if classic && dome {
+        let softens = saturate(s.air[7].z * saturate(exp(-at_y / (80000.0 * max(s.air[7].w, 1.0e-3)))));
+        keeps *= 1.0 - softens;
+        gives = mix(gives, s.horizon.rgb, softens);
+    }
+    return max(mix(colour, colour * keeps + mapped(gives), s.air[4].w), vec3(0.0));
 }
 
 fn hash43(q: vec3<f32>) -> vec4<f32> {
@@ -224,6 +414,12 @@ fn motes(dir: vec3<f32>, far: f32) -> vec3<f32> {
             a = min(a, max(along - sqrt(inside), 24.0));
             b = max(b, min(along + sqrt(inside), end));
         }
+    }
+    // The sun is on them everywhere under the open sky (`SunShare`).
+    let sunny = val(vv::MOTES_SUN) * s.sun.w;
+    if sunny > 0.0 {
+        a = min(a, 24.0);
+        b = end;
     }
     if b <= a {
         return vec3(0.0);
@@ -274,6 +470,11 @@ fn motes(dir: vec3<f32>, far: f32) -> vec3<f32> {
         let x = saturate(d / max(s.lamps[i].w, 1.0));
         let c = dot(from_lamp / max(d, 1.0e-3), -dir);
         light += s.lamp_light[i].rgb * ((1.0 - x * x) * min((1.0 - g * g) / pow(max(1.0 + g * g - 2.0 * g * c, 1.0e-4), 1.5), 8.0));
+    }
+    if sunny > 0.0 {
+        let c = dot(dir, s.sun.xyz);
+        let from_sky = open_sky(at + vec3(s.right.w, s.up.w, s.back.w));
+        light += s.sun_light.rgb * (sunny * from_sky * min((1.0 - g * g) / pow(max(1.0 + g * g - 2.0 * g * c, 1.0e-4), 1.5), 8.0));
     }
     let along = dot(at, dir);
     let twinkle = 0.55 + 1.2 * pow(0.5 + 0.5 * wave(vec3(s.motes.y * (2.0 + floor(fract(chosen.w * 91.3) * 4.0)) + fract(chosen.x * 53.1))).x, 6.0);
@@ -393,7 +594,7 @@ fn barrel_glow(at: vec3<f32>, c: vec3<f32>) -> vec3<f32> {
         return vec3(0.0);
     }
     let lengthways = select(1.0 - smoothstep(back * 0.2, back, along), 1.0 - smoothstep(0.0, 7.5, -along), along < 0.0);
-    let metal = select(1.0, 0.0, c.r > c.b * 2.1 + 0.002);
+    let metal = select(1.0, 0.0, c.r > c.b * 2.1 + 0.002 && val(vv::GUN_METAL) > 0.5);
     let zone = mix(0.75, 1.18, 1.0 - smoothstep(0.0, back * 0.55, abs(along - back * 0.14)));
     let hot = saturate(s.gun.w * lengthways * (1.0 - smoothstep(1.0, 5.0, aside)) * metal * zone);
     let red = vec3(0.75, 0.018, 0.002) * smoothstep(0.0, 0.25, hot);
@@ -433,7 +634,12 @@ fn storm(colour: vec3<f32>, eye: vec3<f32>, dir: vec3<f32>, far: f32, pixel: vec
     let time = s.proj.w;
     let wind = s.wind.xyz;
     let speed = s.turn.z;
-    let dist = min(far, sight * 6.0);
+    var dist = min(far, sight * 6.0);
+    // Fire and signs are drawn without a place of their own: what is this bright is taken for near.
+    let bright = max(colour.r, max(colour.g, colour.b)) / select(1.0, max(s.horizon.w, 1.0e-6), s.horizon.w > 0.0);
+    if bright > select(0.97, val(vv::STORM_BRIGHT), s.horizon.w > 0.0) {
+        dist = min(dist, val(vv::STORM_THROUGH));
+    }
     let dust = colour_of(vv::STORM_RED);
     let glow = phase(dot(dir, s.sun.xyz), 0.55) * 4.0 * PI;
     let ambient = dust * s.ambient.rgb;
@@ -450,14 +656,19 @@ fn storm(colour: vec3<f32>, eye: vec3<f32>, dir: vec3<f32>, far: f32, pixel: vec
     let march = min(dist, sight * 1.5);
     var through = 1.0;
     var scattered = vec3(0.0);
-    for (var i = 0; i < 12; i += 1) {
-        let a = (f32(i) + jitter) / 12.0;
-        let b = min(f32(i) + 1.0 + jitter, 12.0) / 12.0;
+    let steps = clamp(val(vv::STORM_STEPS), 4.0, 12.0);
+    let fine = val(vv::STORM_FINE);
+    for (var i = 0; i < i32(steps); i += 1) {
+        let a = (f32(i) + jitter) / steps;
+        let b = min(f32(i) + 1.0 + jitter, steps) / steps;
         let t0 = march * a * a;
         let t1 = march * b * b;
         let p = eye + dir * (0.5 * (t0 + t1));
         let height = exp(-max(p.y - eye.y + 200.0, 0.0) / falloff);
-        let clouds = billows((p - drift) / val(vv::STORM_SCALE));
+        let q = (p - drift) / val(vv::STORM_SCALE);
+        var clouds = value_noise(q) * 0.55 + 0.225;
+        if fine > 1.5 { clouds += (value_noise(q * 2.03 + 17.1) - 0.5) * 0.3; }
+        if fine > 2.5 { clouds += (value_noise(q * 4.01 + 41.7) - 0.5) * 0.15; }
         let absorbed = 1.0 - exp(-density * height * mix(1.0, saturate(clouds * 2.2 - 0.35) * 1.8, val(vv::STORM_BILLOW)) * (t1 - t0));
         scattered += through * absorbed * light * (0.8 + 0.4 * clouds);
         through *= 1.0 - absorbed;
@@ -477,7 +688,27 @@ fn storm(colour: vec3<f32>, eye: vec3<f32>, dir: vec3<f32>, far: f32, pixel: vec
             scattered += grain * light * (s.amount.x * 0.25 * val(vv::STORM_STREAKS));
         }
     }
+    // Lamps, fires and signs glow through the dust, the way the sun does.
+    if s.motes_eye.w > 0.5 && val(vv::STORM_LAMPS) > 0.0 {
+        var lamps = vec3(0.0);
+        for (var i = 0u; i < u32(s.motes_eye.w); i += 1u) {
+            let lamp = s.lamps[i];
+            let t0 = clamp(dot(lamp.xyz, dir), 0.0, dist);
+            let away = length(lamp.xyz - dir * t0);
+            let near = saturate(1.0 - away / max(lamp.w, 1.0));
+            lamps += s.lamp_light[i].rgb * (near * near * exp(-density * t0) * (1.0 - exp(-density * lamp.w)));
+        }
+        lamps *= dust * val(vv::STORM_LAMPS);
+        scattered += lamps / select(1.0 + max(lamps.r, max(lamps.g, lamps.b)), 1.0, s.horizon.w > 0.0) * select(1.0, s.horizon.w, s.horizon.w > 0.0);
+    }
     return colour * through + scattered;
+}
+
+// The muzzle flash on what is near it (`FlashBounce`), warm and gone at once.
+fn flash_bounce(colour: vec3<f32>, at: vec3<f32>) -> vec3<f32> {
+    let d = distance(at, s.flash.xyz) / 60.0;
+    let light = vec3(1.0, 0.62, 0.28) * (s.flash.w * 1.8 / (1.0 + 2.0 * d * d) * (1.0 - smoothstep(6.0, 10.0, d)));
+    return colour * (1.0 + light) + light * 0.015 * select(1.0, s.horizon.w, s.horizon.w > 0.0);
 }
 
 // Rain and snow: layers on cylinders round the eye, each a grid of drops. `count` layers `step`
@@ -540,6 +771,9 @@ fn vegas_screen(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     }
     if held {
         let gun_far = s.amount.w / max(unsqueeze(d), 1.0e-6) * ray_len;
+        if s.flash.w > 0.02 && val(vv::GUN_BOUNCE) > 0.5 {
+            colour = flash_bounce(colour, eye + dir * gun_far);
+        }
         if s.gun.w > 0.004 {
             let glow = barrel_glow(eye + dir * gun_far, src.rgb);
             colour += glow / (1.0 + 0.4 * max(glow.r, max(glow.g, glow.b)));
@@ -549,10 +783,21 @@ fn vegas_screen(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         }
         return vec4(colour, src.a);
     }
-    if s.fog.x + s.fog.y > 0.0 {
-        colour = fog(colour, eye, dir, far);
+    if s.flash.w > 0.02 && val(vv::GUN_BOUNCE) > 0.5 && far < 700.0 {
+        colour = flash_bounce(colour, eye + dir * far);
     }
-    if s.motes.x > 0.0 && s.motes.z > 0.0 {
+    if s.fog.x > 0.0 {
+        var edge = false;
+        if s.air[5].w > 0.0 && far < s.proj.z {
+            let last = vec2<i32>(textureDimensions(depth)) - 1;
+            for (var i = 0; i < 4; i += 1) {
+                let beside = textureLoad(depth, clamp(px + vec2(select(-1, 1, (i & 1) != 0), select(-1, 1, i > 1)), vec2(0), last), 0);
+                edge = edge || s.amount.w * ray_len >= beside * s.proj.z;
+            }
+        }
+        colour = fog(colour, eye, dir, far, edge, floor(in.position.xy));
+    }
+    if s.motes.x > 0.0 && (s.motes.z > 0.0 || val(vv::MOTES_SUN) * s.sun.w > 0.0) {
         colour += motes(dir, far);
     }
     if s.smoke.y > 0.01 {

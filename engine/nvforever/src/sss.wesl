@@ -376,6 +376,8 @@ struct NvfSkinSky {
     out.diffuse_scale = select(vec3(1.0), clamp(irr / max(at_n.irradiance, vec3(1e-6)), vec3(0.0), vec3(4.0)), ok);
     let fab = F_AB(r_oil, max(base.NdotV, 0.0001));
     out.sebum = (0.028 * fab.x + fab.y) * nvf_skin_sebum_weight(oil) * at_n.radiance;
+    // The sky off skin by the menu, outdoors (`SkyReflection`).
+    @if(NVF_VEGAS_FRAME) if vegas_val(vv::SKIN_ON) > 0.5 && view_bindings::globals.vegas.snow.z < 0.5 { out.sebum *= vegas_val(vv::SKIN_SKY); }
     return out;
 }
 
@@ -500,7 +502,9 @@ fn nvf_skin_transmittance_profile(d_mm: f32) -> vec3<f32> {
     let n_v = max(saturate(dot(N, V)), 1.0e-5);
     let n_h = saturate(dot(N, h));
     let lobes = mix(vegas_skin_lobe(clamp(rough * 0.72, 0.04, 1.0), n_h, n_v, n_l), vegas_skin_lobe(clamp(rough * 1.35, 0.04, 1.0), n_h, n_v, n_l), 0.32);
-    let shine = fresnel(vec3(0.028), saturate(dot(L, h))) * (lobes * n_l * PI * vegas_val(vv::SKIN_SHINE) * shadow);
+    // As strong as the game's own highlight, a Blinn-Phong one (`VanillaMatchedHighlights`).
+    let games = 0.35 * pow(n_h, clamp(2.0 / pow(rough, 4.0) - 2.0, 4.0, 128.0)) * saturate(n_l * 4.0);
+    let shine = mix(fresnel(vec3(0.028), saturate(dot(L, h))) * (lobes * n_l * PI), vec3(games), vegas_val(vv::SKIN_GAME)) * (vegas_val(vv::SKIN_SHINE) * shadow);
     nvf_skin_last_diffuse = diffuse * light;
     return (diffuse + shine) * light;
 }
@@ -559,7 +563,14 @@ fn nvf_skin_eval(
 
     @if(NVF_VEGAS_FRAME)
     if physical && vegas_val(vv::SKIN_ON) > 0.5 {
-        return vegas_skin(N, ng, V, L, diffuse_color, perceptual_roughness, curvature_mm, s, light_rad);
+        var lit = vegas_skin(N, ng, V, L, diffuse_color, perceptual_roughness, curvature_mm, s, light_rad);
+        // Light through the thin parts by how thick the shadow map finds them (`Skin.SSS` Transmission).
+        if vegas_val(vv::DISC_THROUGH) > 0.5 && thickness_mm >= 0.0 {
+            let through = diffuse_color * nvf_skin_transmittance_profile(thickness_mm) * (back_wrap * phase_fwd * saturate(macro_vis)) * light_rad;
+            nvf_skin_last_diffuse += through;
+            lit += through;
+        }
+        return lit;
     }
     @if(NVF_PHYSICAL_PBR)
     if physical {
@@ -928,7 +939,9 @@ fn nvf_hair_eval(T_in: vec3<f32>, N: vec3<f32>, V: vec3<f32>, L: vec3<f32>, albe
     let fwd_vl = pow(saturate(dot(V, -L) * 0.5 + 0.5), 3.0);
     let side_lit = saturate((ndl + 0.55) / 1.55);
     let hair_rim = pow(max(albedo, vec3(1e-4)), vec3(0.75)) * (rim_nv * fwd_vl * side_lit * s * 0.35);
-    return diffuse + (spec_r * NVF_HAIR_R_SHARE * shell + spec_trt * shell_trt) * s + hair_rim;
+    var strands = (spec_r * NVF_HAIR_R_SHARE * shell + spec_trt * shell_trt) * s;
+    @if(NVF_VEGAS_FRAME) strands *= vegas_val(vv::HAIR_SHINE);
+    return diffuse + strands + hair_rim;
 }
 
 fn nvf_sss_clustered_hair(

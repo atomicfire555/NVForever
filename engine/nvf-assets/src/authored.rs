@@ -1431,7 +1431,7 @@ pub fn retexture(
             let key = source.resolve(texture);
             let map = key_eligible(&key).then(|| source.vegas_map(&key)).flatten();
             if map.is_some() {
-                material.extension.vegas_rule = crate::vegas_materials::with_map(material.extension.vegas_rule);
+                material.extension.vegas_rule = crate::vegas_materials::with_map(material.extension.vegas_rule, texture);
             }
             material.base.metallic_roughness_texture = map;
         }

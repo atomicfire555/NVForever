@@ -4140,6 +4140,9 @@ fn build_rig(commands: &mut Commands, parent: Entity, world: &ActorWorld, ctx: &
             u.materials = (u.part.shapes.iter().enumerate()).map(|(i, s)| arms_material(&mut ctx.models.materials, u.materials.get(i).unwrap_or(&s.material))).collect();
         }
     }
+    // Vegas Shaders' sleeves, drawn in under the Pip-Boy.
+    let power = a.parts.iter().filter_map(|p| world.actors.armors.get(&p.form)).any(|ar| ar.power_armor);
+    crate::vegas_coats::under_pipboy(&mut uses, view == View::First, power, &mut ctx.models.meshes, &ctx.models.bindposes);
     // The first-person rig hangs under two nodes that can draw it bigger about the eye
     // ([`place_lens`]).
     let lens = (view == View::First).then(|| {

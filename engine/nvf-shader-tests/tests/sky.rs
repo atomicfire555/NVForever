@@ -36,7 +36,7 @@ fn the_sky_shader_compiles_with_the_night_sky_detail() {
         // Vegas Shaders' sky (vegas_sky.rs `LOOK`).
         let (names, span) = sky_light_members(&compiled);
         assert_eq!(names, ["params", "glow", "sun_dir", "sun", "glare", "moon", "night", "disc", "twilight", "twilight_upper", "preset", "look"], "{extra:?}");
-        assert_eq!(span, (11 + 9) * 16, "{extra:?}");
+        assert_eq!(span, (11 + 10) * 16, "{extra:?}");
         // The live per-frame sun direction buffer (group 3, binding 107: sky.rs `SkyDisplay::smooth_sun`).
         assert!(
             compiled

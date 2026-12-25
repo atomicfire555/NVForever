@@ -167,13 +167,36 @@ fn get_metadata(instance_index: u32) -> MeshMetadata {
 // NVForever cloth in the wind (nvf_assets cloth_wind.rs; UNOFFICIAL port of Vegas Shaders'
 // ClothWind.hlsl): how far a corner of still cloth is moved, `loose` 0 where it hangs. `wind`:
 // its way (x, z), how far it moves things, 1 / the billow's length; `phase`: the billow's, the
-// gusts', the flutter's, the ripples' size; `look`: how much it billows out, and flutters.
+// gusts', the flutter's, the ripples' size; `look`: how much it billows out, and flutters,
+// the height plants are stiffer from, and the way (radians) the wind blows them.
 fn nvf_cloth_wave(c: f32) -> f32 {
     let t = abs(fract(c + 0.5) * 2.0 - 1.0);
     return t * t * (3.0 - 2.0 * t);
 }
 
-fn nvf_cloth(p: vec3<f32>, loose: f32, wind: vec4<f32>, phase: vec4<f32>, look: vec4<f32>) -> vec3<f32> {
+// A desert plant in the same gusts as the grass (Vegas Shaders' PlantWind.hlsl `PlantWindMove`):
+// `share` of the way up a plant `tall` units high, which bends and does not stretch. `gusts`:
+// 2 pi / the distance between gusts, their clock (0 to 8 pi), how far one leans a plant's top for
+// each 100 units of it, the quiver's share of that; `stiff`: taller plants bend less.
+fn nvf_plant(p: vec3<f32>, share: f32, tall: f32, way: vec2<f32>, gusts: vec4<f32>, stiff: f32) -> vec3<f32> {
+    let k = way * gusts.x;
+    let along = dot(p.xz, k);
+    let front = 0.5 + 0.5 * sin(gusts.y * 0.25 - along);
+    let patches = 0.75 + 0.25 * sin(gusts.y * 0.25 - 0.5 * (along + p.x * k.y - p.z * k.x));
+    let quiver = 2.0 * gusts.y + dot(p, vec3(0.031, 0.019, -0.023));
+    let high = tall / max(stiff, 1.0);
+    let lean = gusts.z * tall * 0.01 / (1.0 + high * high) * share * share;
+    let on = lean * (front * front * patches + gusts.w * sin(quiver));
+    let across = lean * gusts.w * 0.5 * cos(quiver);
+    let up = max(share * tall, 1.0);
+    return vec3(way.x * on - way.y * across, -min((on * on + across * across) * 0.5 / up, up), way.y * on + way.x * across);
+}
+
+fn nvf_cloth(p: vec3<f32>, held: vec2<f32>, wind: vec4<f32>, phase: vec4<f32>, look: vec4<f32>, gusts: vec4<f32>) -> vec3<f32> {
+    let loose = held.x;
+    if loose >= 2.0 {
+        return nvf_plant(p, loose - 2.0, held.y, vec2(cos(look.w), sin(look.w)), gusts, look.z);
+    }
     let way = vec3(wind.x, 0.0, wind.y);
     let wave = nvf_cloth_wave(dot(p, way) * wind.w - phase.x) * 2.0 - 1.0;
     let gust = 0.7 + 0.3 * nvf_cloth_wave(phase.y + dot(p, vec3(0.0021, 0.0013, 0.0027)));

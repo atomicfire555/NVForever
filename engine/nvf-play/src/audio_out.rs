@@ -157,7 +157,7 @@ use rodio::{DeviceSinkBuilder, MixerDeviceSink, Player, Source};
 /// How often the watcher looks at the default device (and, with none open, tries to open one).
 pub const POLL: Duration = Duration::from_secs(1);
 /// The run-long mixer's format.
-const RATE: u32 = 48_000;
+pub(crate) const RATE: u32 = 48_000;
 const CHANNELS: u16 = 2;
 /// Samples the device tap takes from the mixer per lock (an even number keeps the channels
 /// in step).
@@ -936,6 +936,8 @@ fn measure(peak: &mut f32, over: &mut u64, s: f32) {
 /// its gain as they were.
 pub(crate) struct MixBus {
     source: MixerSource,
+    /// Vegas Shaders' body camera microphone (vegas_mic.rs; off: nothing).
+    mic: crate::vegas_mic::Mic,
     limiter: Limiter,
     /// The right sample of a frame a pull of an odd number of samples stopped inside
     /// (the output pulls whole frames; kept so an odd pull loses nothing).
@@ -944,7 +946,7 @@ pub(crate) struct MixBus {
 
 impl MixBus {
     fn new(source: MixerSource) -> MixBus {
-        MixBus { source, limiter: Limiter::new(), carry: None }
+        MixBus { source, mic: Default::default(), limiter: Limiter::new(), carry: None }
     }
 
     /// `n` samples of the mix as the output gets them, each to `each`, measured into
@@ -961,6 +963,7 @@ impl MixBus {
         while left > 0 {
             let l = self.source.next().unwrap_or(0.0);
             let r = self.source.next().unwrap_or(0.0);
+            let (l, r) = self.mic.process(l, r);
             measure(&mut meter.pre_peak, &mut meter.pre_over, l);
             measure(&mut meter.pre_peak, &mut meter.pre_over, r);
             let (l, r, limited) = self.limiter.process(l, r);

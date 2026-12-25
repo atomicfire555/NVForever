@@ -14,7 +14,7 @@ use bevy::prelude::*;
 use bevy_egui::egui::{self, Color32, RichText};
 use bevy_egui::input::EguiWantsInput;
 use bevy_egui::{EguiContexts, EguiPrimaryContextPass};
-use nvf_assets::vegas_values::{Kind, Page, Turns, P, PAGES};
+use nvf_assets::vegas_values::{said, Kind, Page, Turns, P, PAGES, WORDS};
 use nvf_play::bindings::{Control, ModeInput};
 use nvf_play::live_tool::LiveTool;
 use nvf_play::tool_kit::look::{faint, shade, BRIGHT, DIM, NORMAL};
@@ -35,8 +35,67 @@ struct Row {
     later: bool,
 }
 
+/// NVForever's own Graphics rows that do on this engine what a page's settings did in Vegas
+/// Shaders: shown on the page, under its values. (docs: vegas/SETTINGS.md says which does what.)
+const ENGINE: &[(&str, &[&str])] = &[
+    ("Sun Shadows", &["sun-shadows", "shadow-distance", "shadow-resolution", "shadow-filter", "fine-shadows"]),
+    ("Terrain Shadows", &["terrain-shadows"]),
+    ("Lamps", &["light-shadows", "rt-lamp-shadows"]),
+    ("Ambient Light", &["rt-bounce-light", "rt-bounce-light-outdoors", "rt-bounce-look"]),
+    ("Bounce Light", &["rt-bounce-light", "rt-bounce-light-outdoors", "rt-bounce-look"]),
+    ("Reflections", &["authored-reflections", "screen-space-reflections", "screen-space-reflections-reach"]),
+    ("Ground", &["terrain-parallax", "terrain-parallax-depth", "terrain-parallax-contrast", "terrain-height-blend", "terrain-anti-tiling", "mesh-terrain-blend"]),
+    ("Grass", &["grass-distance"]),
+    ("Water", &["water-reflections", "water-mirror", "water-effects"]),
+    ("Edges and Upscaling", &["anti-aliasing", "upscaler", "upscaler-quality", "dlss-model", "fsr-library", "sharpen", "frame-generation", "frame-generation-frames", "latency-reduction", "hdr-output"]),
+];
+
+fn engine_rows(page: &Page) -> &'static [&'static str] {
+    ENGINE.iter().find(|(name, _)| *name == page.name).map_or(&[], |(_, rows)| rows)
+}
+
+#[cfg(test)]
+pub fn engine_keys() -> impl Iterator<Item = &'static str> {
+    ENGINE.iter().flat_map(|(_, rows)| rows.iter().copied())
+}
+
+/// One of them as it stands: a switch, a slider or a list of names.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Own {
+    key: &'static str,
+    label: &'static str,
+    note: &'static str,
+    value: f32,
+    /// A slider's least and its step (it goes to 1), and what it says there.
+    slider: Option<(f32, f32, String)>,
+    /// The names to choose from and the chosen one.
+    names: Option<(Vec<String>, String)>,
+    why: Option<&'static str>,
+    later: bool,
+}
+
+fn own_row(world: &World, key: &'static str) -> Option<Own> {
+    let s = world.get_resource::<nvf_play::settings::Settings>()?;
+    let i = s.index(key)?;
+    let row = s.list()[i];
+    let value = row.value(world);
+    Some(Own {
+        key,
+        label: row.label,
+        note: row.note,
+        value,
+        slider: row.slider.map(|l| (l.min, l.step, l.text(value))),
+        names: s.choices(i).map(|c| ((c.names)(world), (c.chosen)(world))),
+        why: s.disabled_status(world, i),
+        later: s.applies_at_start(key),
+    })
+}
+
 #[derive(Clone, Debug, PartialEq)]
 enum Ask {
+    /// One of NVForever's own rows: to a value, or to a name of its list.
+    Own(&'static str, f32),
+    Pick(&'static str, String),
     Close,
     Flip(Turns),
     All(bool),
@@ -50,6 +109,7 @@ enum Ask {
     Ship,
     /// A colour table's file: by day, by night, indoors.
     Table(usize, String),
+    Words(usize, String),
 }
 
 #[derive(Resource, Default)]
@@ -61,6 +121,8 @@ pub struct VegasMenu {
     find: String,
     /// The switches, by page, as they were at the start of the frame.
     rows: Vec<Row>,
+    /// The shown page's rows of NVForever's own.
+    own: Vec<Own>,
     asks: Vec<Ask>,
     status: Option<String>,
     /// The switches "All effects" turned off, to turn on again.
@@ -68,12 +130,14 @@ pub struct VegasMenu {
     /// The colour tables' names as they are typed, whether one is being typed, and which of the
     /// files were not found.
     tables: [String; 3],
+    /// The words as they are typed (`vegas_values::WORDS`).
+    words: Vec<String>,
     typing: bool,
     missing: [bool; 3],
 }
 
 /// What is on in Vegas Shaders 1.1.8 as it comes (its defaults file's `Enabled` lines).
-const SHIPS: [Turns; 24] = {
+const SHIPS: [Turns; 26] = {
     use Turns::{Row, Value};
     [
         Row("vegas-sun"),
@@ -92,6 +156,8 @@ const SHIPS: [Turns; 24] = {
         Value(P::WaterOn),
         Value(P::UnderOn),
         Value(P::SkinOn),
+        Value(P::PrintsOn),
+        Value(P::FitOn),
         Value(P::DripOn),
         Value(P::MapOn),
         Value(P::MeterOn),
@@ -124,6 +190,7 @@ fn ship(world: &mut World) -> String {
 fn row_of(world: &World, turns: Turns) -> Row {
     let key = match turns {
         Turns::Value(p) => return Row { on: p.on(), ..default() },
+        Turns::Always => return Row { on: true, ..default() },
         Turns::Row(key) => key,
     };
     let Some(s) = world.get_resource::<nvf_play::settings::Settings>() else { return Row::default() };
@@ -149,6 +216,7 @@ fn flip(world: &mut World, turns: Turns) -> bool {
             world.resource_mut::<VegasSettings>().changes += 1;
             return true;
         }
+        Turns::Always => return false,
         Turns::Row(key) => key,
     };
     let i = world.get_resource::<nvf_play::settings::Settings>().and_then(|s| s.index(key));
@@ -159,7 +227,7 @@ fn flip(world: &mut World, turns: Turns) -> bool {
 fn switches() -> Vec<Turns> {
     let mut out: Vec<Turns> = Vec::new();
     for p in PAGES {
-        if !out.contains(&p.turns) {
+        if p.turns != Turns::Always && !out.contains(&p.turns) {
             out.push(p.turns);
         }
     }
@@ -225,7 +293,10 @@ fn carry_out(world: &mut World) {
         carry_out_one(world, ask);
     }
     let rows = PAGES.iter().map(|p| row_of(world, p.turns)).collect();
-    world.resource_mut::<VegasMenu>().rows = rows;
+    let page = world.resource::<VegasMenu>().page.min(PAGES.len() - 1);
+    let own = engine_rows(&PAGES[page]).iter().filter_map(|key| own_row(world, key)).collect();
+    let mut m = world.resource_mut::<VegasMenu>();
+    (m.rows, m.own) = (rows, own);
 }
 
 fn carry_out_one(world: &mut World, ask: Ask) {
@@ -249,6 +320,21 @@ fn carry_out_one(world: &mut World, ask: Ask) {
                 world.resource_mut::<VegasMenu>().held = change;
             }
         }
+        Ask::Own(key, v) => {
+            use nvf_play::settings;
+            if let Some(i) = world.get_resource::<settings::Settings>().and_then(|s| s.index(key)) {
+                if world.resource::<settings::Settings>().list()[i].slider.is_some() {
+                    settings::set_slider(world, i, v);
+                } else {
+                    settings::flip(world, i);
+                }
+            }
+        }
+        Ask::Pick(key, name) => {
+            if let Some(i) = world.get_resource::<nvf_play::settings::Settings>().and_then(|s| s.index(key)) {
+                nvf_play::settings::pick(world, i, &name);
+            }
+        }
         Ask::Set(p, k, v) => {
             p.set(k, v);
             world.resource_mut::<VegasSettings>().changes += 1;
@@ -260,6 +346,10 @@ fn carry_out_one(world: &mut World, ask: Ask) {
                     (0..start.len()).for_each(|k| p.set(k, start[k]));
                 }
             }
+            for (i, w) in WORDS.iter().enumerate().filter(|(_, w)| PAGES[page].sections.iter().any(|(s, _)| *s == w.section)) {
+                nvf_assets::vegas_values::say(i, w.start);
+            }
+            world.resource_mut::<VegasMenu>().words.clear();
             world.resource_mut::<VegasSettings>().changes += 1;
             said = Some(format!("{} is back as it started.", PAGES[page].name));
         }
@@ -275,6 +365,10 @@ fn carry_out_one(world: &mut World, ask: Ask) {
         }
         Ask::Import => said = Some(import(world)),
         Ask::Ship => said = Some(ship(world)),
+        Ask::Words(i, w) => {
+            nvf_assets::vegas_values::say(i, w.replace(['\n', '\r'], "").trim());
+            world.resource_mut::<VegasSettings>().changes += 1;
+        }
         Ask::Table(i, name) => world.resource_mut::<VegasSettings>().luts[i] = name.trim().to_string(),
     }
     if said.is_some() {
@@ -371,12 +465,50 @@ fn value_line(ui: &mut egui::Ui, p: P, k: usize, asks: &mut Vec<Ask>) {
     });
 }
 
+/// One of NVForever's own rows, as its settings page has it.
+fn own_line(ui: &mut egui::Ui, own: &Own, asks: &mut Vec<Ask>) {
+    let rgb = nvf_play::interface::hud_rgb();
+    let free = own.why.is_none();
+    ui.horizontal(|ui| {
+        let full = ui.available_width();
+        let name = ui.allocate_ui_with_layout(egui::vec2(full * 0.42, 26.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.set_min_width(full * 0.42);
+            ui.add(egui::Label::new(RichText::new(own.label).size(20.0).color(shade(rgb, if free { NORMAL } else { DIM }))).truncate())
+        });
+        let next = if own.later { "\nTakes effect when you next start the game." } else { "" };
+        name.inner.on_hover_text(format!("{}{next}", own.why.unwrap_or(own.note)));
+        ui.add_enabled_ui(free, |ui| {
+            if let Some((names, chosen)) = &own.names {
+                let mut pick = chosen.clone();
+                egui::ComboBox::from_id_salt(("vegas own", own.key)).selected_text(RichText::new(chosen).size(18.0)).width((full * 0.58 - 40.0).max(80.0)).show_ui(ui, |ui| {
+                    for n in names {
+                        ui.selectable_value(&mut pick, n.clone(), RichText::new(n).size(18.0));
+                    }
+                });
+                if pick != *chosen {
+                    asks.push(Ask::Pick(own.key, pick));
+                }
+            } else if let Some((least, step, text)) = &own.slider {
+                let mut v = own.value;
+                ui.spacing_mut().slider_width = (full * 0.58 - 190.0).max(60.0);
+                ui.add(egui::Slider::new(&mut v, *least..=1.0).show_value(false).step_by(f64::from(*step)));
+                ui.label(RichText::new(text).size(18.0).color(shade(rgb, NORMAL)));
+                if (v - own.value).abs() > 1.0e-4 {
+                    asks.push(Ask::Own(own.key, v));
+                }
+            } else if switch(ui, ui.id().with(own.key), own.value > 0.5, free) {
+                asks.push(Ask::Own(own.key, 1.0 - own.value));
+            }
+        });
+    });
+}
+
 /// The effects down the side, each with its switch.
 fn side(ui: &mut egui::Ui, m: &mut VegasMenu, find: &str) {
     let rgb = nvf_play::interface::hud_rgb();
     let mut group = "";
     for (i, page) in PAGES.iter().enumerate() {
-        if !find.is_empty() && !page.values().any(|(_, v)| v.iter().any(|p| found(page, *p, find))) {
+        if !find.is_empty() && !page.values().any(|(_, v)| v.iter().any(|p| found(page, *p, find))) && !(page.sections.is_empty() && page.name.to_lowercase().contains(&find.to_lowercase())) {
             continue;
         }
         if page.group != group {
@@ -412,11 +544,11 @@ fn content(ui: &mut egui::Ui, m: &mut VegasMenu, find: &str) {
     ui.horizontal(|ui| {
         ui.label(RichText::new(page.name).font(bold(26.0)).color(shade(rgb, BRIGHT)));
         ui.add_space(10.0);
-        if switch(ui, ui.id().with(("page", page.name)), row.on, row.why.is_none()) {
+        if page.turns != Turns::Always && switch(ui, ui.id().with(("page", page.name)), row.on, row.why.is_none()) {
             m.asks.push(Ask::Flip(page.turns));
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.add(egui::Button::new(RichText::new("Reset this page").size(18.0))).clicked() {
+            if !page.sections.is_empty() && ui.add(egui::Button::new(RichText::new("Reset this page").size(18.0))).clicked() {
                 m.asks.push(Ask::Reset(i));
             }
         });
@@ -429,10 +561,13 @@ fn content(ui: &mut egui::Ui, m: &mut VegasMenu, find: &str) {
     }
     // The parts of values that differ by the hour or indoors.
     let parts = page.values().flat_map(|(_, v)| v).map(|p| p.get().start.len()).max().unwrap_or(1);
+    let views = page.values().flat_map(|(_, v)| v).any(|p| p.get().by_view());
     let names: &[&str] = match parts {
+        3 if views => &["First person", "Third person", "Vanity camera"],
         5 => &["By day", "At night", "Indoors", "By day in rain", "At night in rain"],
         4 => &["By day", "At night", "By day in rain", "At night in rain"],
         3 => &["By day", "At night", "Indoors"],
+        2 if page.values().any(|(s, _)| s.contains("/Rain")) => &["In dry weather", "In rain"],
         2 => &["Outdoors", "Indoors"],
         _ => &[],
     };
@@ -462,8 +597,30 @@ fn content(ui: &mut egui::Ui, m: &mut VegasMenu, find: &str) {
                 value_line(ui, p, part, &mut m.asks);
             }
         }
+        m.typing = false;
+        if !engine_rows(page).is_empty() && !m.own.is_empty() {
+            if !page.sections.is_empty() {
+                ui.add_space(8.0);
+                ui.label(RichText::new("NVForever's own, that go with these").size(19.0).font(bold(19.0)).color(shade(rgb, BRIGHT)));
+            }
+            for own in &m.own {
+                own_line(ui, own, &mut m.asks);
+            }
+        }
         if page.turns == Turns::Value(P::LutOn) {
             tables(ui, m);
+        }
+        for (k, w) in WORDS.iter().enumerate().filter(|(_, w)| page.sections.iter().any(|(s, _)| *s == w.section)) {
+            ui.add_space(4.0);
+            ui.label(RichText::new(w.label).size(20.0).color(shade(rgb, NORMAL))).on_hover_text(w.note);
+            if m.words.len() < WORDS.len() {
+                m.words = (0..WORDS.len()).map(said).collect();
+            }
+            let edit = ui.add(egui::TextEdit::multiline(&mut m.words[k]).id_salt(("vegas words", k)).desired_rows(1).desired_width(ui.available_width() - 20.0).font(egui::FontId::proportional(17.0)));
+            m.typing |= edit.has_focus();
+            if edit.lost_focus() {
+                m.asks.push(Ask::Words(k, m.words[k].clone()));
+            }
         }
     });
 }
@@ -471,7 +628,6 @@ fn content(ui: &mut egui::Ui, m: &mut VegasMenu, find: &str) {
 /// Which files the colour tables are, to type.
 fn tables(ui: &mut egui::Ui, m: &mut VegasMenu) {
     let rgb = nvf_play::interface::hud_rgb();
-    m.typing = false;
     for (i, label) in ["By day", "At night", "Indoors"].into_iter().enumerate() {
         ui.horizontal(|ui| {
             let wide = ui.available_width() * 0.42;
@@ -574,6 +730,7 @@ fn draw(mut contexts: EguiContexts, tool: Res<ToolPanel>, mut menu: ResMut<Vegas
     }
     if !menu.typing {
         menu.tables = settings.luts.clone();
+        menu.words = (0..WORDS.len()).map(said).collect();
     }
     menu.missing = luts.filter(|_| P::LutOn.on()).map_or([false; 3], |l| l.found.map(|f| !f));
     let dirty = settings.dirty();
@@ -613,11 +770,14 @@ mod tests {
             m.page = i;
             h.settle(|ctx| ui(ctx, &mut m, false));
             let texts = h.texts(|ctx| ui(ctx, &mut m, false));
-            let first = page.values().next().unwrap().1[0].get().label;
-            assert!(texts.iter().any(|t| t == page.about) && texts.iter().any(|t| t == first), "{}: {texts:?}", page.name);
+            assert!(texts.iter().any(|t| t == page.about), "{}: {texts:?}", page.name);
+            match page.values().next() {
+                Some((_, first)) => assert!(texts.iter().any(|t| t == first[0].get().label), "{}: {texts:?}", page.name),
+                None => assert!(!engine_rows(page).is_empty(), "{} has nothing", page.name),
+            }
             assert!(m.asks.is_empty(), "{:?}", m.asks);
         }
-        assert!(PAGES.iter().all(|p| h.texts(|ctx| ui(ctx, &mut m, false)).iter().any(|t| t == p.name) || p.group == "Camera"));
+        assert!(PAGES.iter().all(|p| h.texts(|ctx| ui(ctx, &mut m, false)).iter().any(|t| t == p.name) || ["Camera", "Picture"].contains(&p.group)));
     }
 
     #[test]
@@ -634,7 +794,26 @@ mod tests {
     fn each_switch_is_told_once() {
         let all = switches();
         assert!(all.contains(&Turns::Row("vegas-materials")) && all.len() < PAGES.len());
-        assert!(PAGES.iter().all(|p| all.contains(&p.turns)));
+        assert!(PAGES.iter().all(|p| p.turns == Turns::Always || all.contains(&p.turns)));
+    }
+
+    #[test]
+    fn a_page_shows_the_engines_rows_that_go_with_it() {
+        assert!(ENGINE.iter().all(|(name, rows)| PAGES.iter().any(|p| p.name == *name) && !rows.is_empty()));
+        let h = Headless::new();
+        let mut m = menu();
+        m.page = PAGES.iter().position(|p| p.name == "Edges and Upscaling").unwrap();
+        m.own = vec![
+            Own { key: "a", label: "A list", names: Some((vec!["One".into(), "Two".into()], "One".into())), ..default() },
+            Own { key: "b", label: "A slider", value: 0.5, slider: Some((0.0, 0.5, "Half".into())), ..default() },
+            Own { key: "c", label: "A switch", why: Some("not here"), ..default() },
+        ];
+        h.settle(|ctx| ui(ctx, &mut m, false));
+        let texts = h.texts(|ctx| ui(ctx, &mut m, false));
+        for t in ["A list", "One", "A slider", "Half", "A switch"] {
+            assert!(texts.iter().any(|x| x == t), "{t}: {texts:?}");
+        }
+        assert!(m.asks.is_empty(), "{:?}", m.asks);
     }
 
     /// Draws the menu as it looks to a file: `VEGAS_SHOTS=<folder>`.

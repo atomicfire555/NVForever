@@ -39,7 +39,8 @@ pub fn decoded(scale: f32) -> f32 {
 /// The hour as the menu's values go by it: 0 by day to 1 at night, and whether indoors.
 pub fn hour(sky: &SkyState) -> (f32, bool) {
     let height = crate::sky::sun_height_and_fade(sky).0;
-    (1.0 - (height * 4.0).clamp(0.0, 1.0), sky.interior.is_some())
+    // (`TransitionCurvePower`: more, and the day comes later and goes earlier.)
+    (1.0 - (height * 4.0).clamp(0.0, 1.0).powf(P::DuskPower.v()), sky.interior.is_some())
 }
 
 /// What the picture's light is multiplied by to be in Vegas Shaders' units.
@@ -94,8 +95,15 @@ pub fn before_curve(sky: &SkyState, c: Vec3) -> Vec3 {
 /// The landscape's own light and ambient light against the objects'.
 pub fn land(night: f32, indoors: bool) -> [f32; 2] {
     let of = |land: P, all: P| decoded(land.at(night, indoors)) / decoded(all.at(night, indoors)).max(1.0e-3);
-    [of(P::LandLight, P::LightScale), of(P::LandAmbient, P::AmbientScale)]
+    // The light all round is made for objects ([`Shade`]): the land has shares of its own of the
+    // weather's light and of the sky's.
+    let sky = f32::from_bits(SKY_SHARE.load(std::sync::atomic::Ordering::Relaxed));
+    let whole = |ambient: P, open: P| decoded(ambient.at(night, indoors)) + sky * decoded(open.at(night, indoors));
+    [of(P::LandLight, P::LightScale), whole(P::LandAmbient, P::LandSkyLight) / whole(P::AmbientScale, P::SkyLightScale).max(1.0e-3)]
 }
+
+/// How bright the sky's light is against the weather's ambient light, before the menu's scales.
+static SKY_SHARE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// The light all round, in NVForever's units.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -120,7 +128,12 @@ impl Shade {
         if let Some(room) = sky.interior {
             return Some(Shade { flat: Vec3::from_array(room.ambient.map(srgb_to_linear)) * flat, open: None, shown: None, ground: Vec3::ZERO });
         }
-        let open = (crate::vegas_sky::weathers(sky), decoded(P::SkyLightScale.at(night, false)) * one, P::SkyLightColour.at(night, false));
+        // The weather's own sky, or the sky as it is drawn (`Sky.Physical` LightsObjects).
+        let lights = if P::SkyLights.on() { crate::vegas_sky::look(sky).map(|l| l.lighting()) } else { None }.unwrap_or_else(|| crate::vegas_sky::weathers(sky));
+        let luma = Vec3::new(0.2126, 0.7152, 0.0722);
+        let share = lights.lit(Vec3::new(0.7, 0.714, 0.0), 1.0, 1.0).dot(luma) / (Vec3::from_array(sky.color(ColorType::Ambient)).dot(luma) * decoded(sky.light_balance())).max(1.0e-4);
+        SKY_SHARE.store(share.clamp(0.0, 100.0).to_bits(), std::sync::atomic::Ordering::Relaxed);
+        let open = (lights, decoded(P::SkyLightScale.at(night, false)) * one, P::SkyLightColour.at(night, false));
         let mut shade = Shade { flat: Vec3::from_array(sky.color(ColorType::Ambient)) * flat, open: Some(open), shown: crate::vegas_sky::look(sky), ground: Vec3::ZERO };
         let sun_up = sky.sun_dir().y >= 0.0;
         // Half of the ground in the sun: what stands on it throws shadows.

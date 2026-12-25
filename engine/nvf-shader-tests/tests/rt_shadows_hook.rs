@@ -251,13 +251,16 @@ fn faithful_keeps_its_composed_text() {
     // by `blended_discard.rs`),
     // and for the Vegas Shaders port, whose only change to the composed text is the last line of vendored `shadows.wesl`
     // `fetch_directional_shadow`: `mix(share, 1.0, shadow)` with a share of 0 (so `shadow` itself) unless the port asks for one),
+    // and then for its hooks in `environment_map.wesl` and `pbr_fragment.wesl` (`nvf_sky_way`, `nvf_sky_colour`, `nvf_round_level`,
+    // `nvf_relief`), which without the def NVF_VEGAS_FRAME (none of these sets has it) give back what they are given or 1,
+    // and for the longer arrays of `Globals::vegas`, which these sets do not read,
     // with the four sets of definitions
     // below. Sorting removes cache traversal order. Every mismatch is said at once, with the
     // value the base gives, so a moved base is pinned again in one run.
     let mut wrong = Vec::new();
     for (ao, shadows, baseline) in [
-        (false, false, 0x854d_1186_814b_eb42u64), (true, false, 0x1867_1f11_5b6b_cb3e),
-        (false, true, 0xbcb1_adcb_cad0_0e9e), (true, true, 0x03c8_25bd_cbae_a0a2),
+        (false, false, 0x6398_10dc_fb96_e7c3u64), (true, false, 0x4ff8_3016_7a95_12f7),
+        (false, true, 0x2e80_a487_b8d6_cacf), (true, true, 0x6ce3_c90b_fb47_17d3),
     ] {
         let mut defs = vec!["NVF_RTGI_VOLUME"];
         if ao { defs.push("NVF_AMBIENT_OCCLUSION"); }

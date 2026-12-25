@@ -45,6 +45,8 @@ pub struct VegasOverlap {
     pub shafts: bool,
     /// Its clouds (vegas_clouds.rs; `Graphics::volume`, `flat_shade`).
     pub clouds: bool,
+    /// Its shade from the flat clouds (cloud_shadows.rs `calibration`).
+    pub flat_shade: bool,
 }
 
 impl VegasOverlap {
@@ -53,7 +55,7 @@ impl VegasOverlap {
         g.light_shafts &= !(self.rays || self.shafts);
         g.volumetric_light &= !self.shafts;
         g.volumetric_clouds &= !self.clouds;
-        g.cloud_shadows &= !self.clouds;
+        g.cloud_shadows = (g.cloud_shadows || self.flat_shade) && !self.clouds;
         g.sharpen &= !self.sharpen;
         g.bloom &= !self.bloom;
         g.glow &= !self.bloom;
@@ -130,13 +132,14 @@ pub fn follow(mut overlap: ResMut<VegasOverlap>, graphics: Option<ResMut<Graphic
     let next = VegasOverlap {
         rays: P::RaysOn.on(),
         sharpen: P::SharpOn.on(),
-        bloom: P::BloomOn.on() && crate::vegas_tone::wanted(),
+        bloom: crate::vegas_tone::blooms() && crate::vegas_tone::wanted(),
         occlusion: (P::AmbientOn.on() || P::OccludeOn.on()) && light,
         bounce: (P::AmbientOn.on() || P::BounceOn.on()) && light,
         eye: (P::MapOn.on() || P::MeterOn.on()) && nvf_assets::authored::physical_pbr(),
         heat: P::HeatOn.on(),
         shafts: P::ShaftsOn.on() && light,
         clouds: crate::vegas_clouds::wanted(),
+        flat_shade: P::FlatShadeOn.on(),
     };
     if *overlap != next {
         info!("Vegas Shaders: of NVForever's own set aside now: {next:?}");

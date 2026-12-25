@@ -5,13 +5,14 @@
 // (`globals.vegas.cover`, vegas_weather.rs) it is gone: a splash for a moment, or a flake lying.
 
 import bevy_pbr::render::mesh_view_bindings::{view, globals};
-import nvf_assets::vegas_values as vv;
 
 struct Drops {
     // Their light; w how many of them fall (0 to 1).
     colour: vec4<f32>,
     // x, z: the wind; y: 1 for snow; w: how many there are.
     fall: vec4<f32>,
+    look: vec4<f32>,
+    how: vec4<f32>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> drops: Drops;
@@ -21,10 +22,6 @@ struct Out {
     @location(0) at: vec2<f32>,
     // x: how much it shows; y: 0 a streak, 1 a flake, 2 a ring.
     @location(1) look: vec2<f32>,
-}
-
-fn val(i: u32) -> f32 {
-    return globals.vegas.values[i / 4u][i % 4u];
 }
 
 fn hash(n: f32) -> vec4<f32> {
@@ -46,6 +43,8 @@ fn landing(at: vec2<f32>) -> f32 {
     return select(pair.x, pair.y, (i & 1u) != 0u) * 8192.0 - 4096.0 + globals.vegas.cover_at.z;
 }
 
+// `drops.look`: how far from the eye they are, their size, how solid they are, whether they splash;
+// `drops.how`: their pace, how far gusts carry them.
 @vertex
 fn vertex(@location(0) corner: vec3<f32>) -> Out {
     var out: Out;
@@ -57,15 +56,18 @@ fn vertex(@location(0) corner: vec3<f32>) -> Out {
         return out;
     }
     let snow = drops.fall.y > 0.5;
-    let radius = val(vv::FALL_RADIUS);
+    let radius = drops.look.x;
     let box = vec3(2.0 * radius, 1.5 * radius, 2.0 * radius);
-    let pace = select(650.0, 70.0, snow) * val(vv::FALL_SPEED) * (0.8 + 0.4 * r2.x);
+    let pace = select(650.0, 70.0, snow) * drops.how.x * (0.8 + 0.4 * r2.x);
     let way = vec3(drops.fall.x, -pace, drops.fall.z);
     let eye = view.world_position.xyz;
     let t = globals.time;
     var p = r.xyz * box + way * t;
     if snow {
         p += vec3(sin(t * (0.6 + r2.y) + r.x * 40.0), 0.0, cos(t * (0.5 + r2.z) + r.z * 40.0)) * 14.0;
+        if drops.how.y > 0.0 {
+            p += vec3(drops.fall.x, 0.0, drops.fall.z) * (0.4 * drops.how.y * (sin(t * 0.8 + p.x * 0.004) + 0.5 * sin(t * 2.1 + p.z * 0.01)));
+        }
     }
     // Into the box round the eye.
     let low = eye - vec3(radius, 0.75 * radius, radius);
@@ -73,17 +75,17 @@ fn vertex(@location(0) corner: vec3<f32>) -> Out {
     let far = distance(p, eye);
     let fade = (1.0 - smoothstep(radius * 0.7, radius, far)) * smoothstep(20.0, 60.0, far);
     let ground = landing(p.xz);
-    let size = val(vv::FALL_SIZE);
+    let size = drops.look.y;
     // The smallest width that still shows: thinner, it fades instead.
     let pixel = 2.0 * far / (view.clip_from_view[1][1] * view.viewport.w);
     var where_to = p;
-    var shows = fade * val(vv::FALL_OPACITY);
+    var shows = fade * drops.look.z;
     var kind = 0.0;
     if p.y < ground {
         // Landed: a ring that spreads, or a flake that lies a while.
         let since = (ground - p.y) / pace;
         let lasts = select(0.4, 4.0, snow);
-        if val(vv::FALL_SPLASH) < 0.5 || since > lasts || ground > eye.y + 0.75 * radius {
+        if drops.look.w < 0.5 || since > lasts || ground > eye.y + 0.75 * radius {
             return out;
         }
         let share = since / lasts;

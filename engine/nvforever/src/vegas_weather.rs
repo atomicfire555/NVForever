@@ -139,12 +139,93 @@ impl Cover {
     }
 }
 
+/// How the weather lies on the arms and the gun (GearWeather.h `Step`): wet, frosted, dusty and
+/// muddy, each 0 to 1.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Gear {
+    on: Vec4,
+    moving: f32,
+    feet: Option<Vec3>,
+}
+
+/// What the weather does to them now.
+#[derive(Clone, Copy, Debug, Default)]
+struct Blows {
+    rain: f32,
+    ground: f32,
+    snow: f32,
+    storm: f32,
+    wind: f32,
+    outdoors: bool,
+    under: bool,
+}
+
+impl Gear {
+    /// `dt` seconds: each layer builds up while its weather is on, and goes at a rate of its own.
+    fn step(&mut self, b: Blows, dt: f32, pace: f32) {
+        let t = dt.clamp(0.0, 0.5) * pace.max(0.0);
+        let out = b.outdoors && !b.under;
+        let of = |v: f32| if out { v.clamp(0.0, 1.0) } else { 0.0 };
+        let (rain, snow, storm) = (of(b.rain), of(b.snow), of(b.storm));
+        let dust = if rain <= 0.01 { of((b.wind - 0.5) * 2.0) } else { 0.0 };
+        let splash = of(b.ground) * self.moving;
+        let go = |under: f32, room: f32, rest: f32| if b.under { -1.0 / under } else if !b.outdoors { -1.0 / room } else { -1.0 / rest };
+        let rate = Vec4::new(
+            if b.under { 2.0 } else if rain > 0.01 { rain / 20.0 } else { go(1.0, 90.0, 180.0) },
+            if snow > 0.01 { snow / 60.0 } else { go(5.0, 45.0, if rain > 0.01 { 30.0 } else { 240.0 }) },
+            if storm > 0.01 || dust > 0.01 { storm / 30.0 + dust / 180.0 } else if b.under { -0.2 } else if rain > 0.01 { -1.0 / 40.0 } else { go(5.0, 600.0, 300.0) },
+            if splash > 0.01 { splash / 45.0 } else { go(5.0, 360.0, 600.0) },
+        );
+        self.on = (self.on + rate * t).clamp(Vec4::ZERO, Vec4::ONE);
+    }
+
+    /// How fast you go, a share of 250 units a second.
+    fn walk(&mut self, feet: Vec3, dt: f32) {
+        if let (Some(was), true) = (self.feet, dt > 0.0) {
+            let speed = feet.distance(was) / dt;
+            let to = if speed > 1000.0 { 0.0 } else { (speed / 250.0).min(1.0) };
+            self.moving += (to - self.moving) * (dt * 4.0).min(1.0);
+        }
+        self.feet = Some(feet);
+    }
+
+    /// What the shader gets (vegas_marks.wesl `vegas_gear`): the layers, and a clock with the snow
+    /// and the sand that blow now, and how much bare skin takes.
+    fn shown(&self, b: Blows, clock: f32) -> (Vec4, Vec4) {
+        if !P::GearOn.on() {
+            return (Vec4::ZERO, Vec4::ZERO);
+        }
+        let force = P::GearForce.v() as i32;
+        let on = match force {
+            1..=4 => Vec4::from_array(std::array::from_fn(|i| f32::from(i as i32 == force - 1))),
+            5 => Vec4::splat(0.6),
+            _ => self.on,
+        };
+        let out = b.outdoors && !b.under;
+        let now = match force {
+            2 => (1.0, 0.0),
+            3 => (0.0, 1.0),
+            5 => (0.6, 0.6),
+            1 | 4 => (0.0, 0.0),
+            _ if out => (b.snow, b.storm),
+            _ => (0.0, 0.0),
+        };
+        let all = P::GearMuch.v();
+        let (frost, sand) = (P::GearFrost.v(), P::GearSand.v());
+        let one = |v: f32| v.clamp(0.0, 1.0);
+        let on = on * all * Vec4::new(P::GearWet.v(), frost, sand, P::GearMud.v());
+        (on.clamp(Vec4::ZERO, Vec4::ONE), Vec4::new(clock, one(now.0 * all * frost), one(now.1 * all * sand), P::GearSkin.v()))
+    }
+}
+
 #[derive(Default)]
 struct State {
+    gear: Gear,
     wet: Wet,
     snow: f32,
     hour: Option<f32>,
     cover: Cover,
+    drifts: Drifts,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -155,6 +236,7 @@ fn follow(
     mut phys: Option<ResMut<PhysState>>,
     graphics: Res<crate::graphics::Graphics>,
     code_mods: Res<bevy::render::globals::SurfaceWeather>,
+    under: Option<Res<crate::underwater::CameraSubmerged>>,
     mut st: Local<State>,
     mut out: ResMut<VegasFrame>,
 ) {
@@ -162,6 +244,33 @@ fn follow(
     let Some(sky) = sky.as_deref() else { return };
     let hours = hours_gone(st.hour, sky.hour);
     st.hour = Some(sky.hour);
+    // The weather on the arms and the gun, indoors and out.
+    let classes = sky.weather.classification | sky.look.prev.as_ref().map_or(0, |p| p.classification);
+    let outdoors = sky.interior.is_none();
+    let blows = Blows {
+        rain: f32::from(outdoors && (P::RainForce.on() || sky.rain_on_water())),
+        ground: st.wet.wetness.max(st.wet.level),
+        snow: f32::from(P::SnowForce.on() || classes & 8 != 0),
+        storm: out.air.x,
+        wind: f32::from(sky.weather.wind_speed) / 255.0,
+        outdoors,
+        under: under.is_some_and(|u| u.0),
+    };
+    if let Some(p) = player.as_deref() {
+        st.gear.walk(Vec3::from(p.feet), time.delta_secs());
+    }
+    st.gear.step(blows, time.delta_secs(), P::GearPace.v());
+    (out.marks[450], out.marks[451]) = st.gear.shown(blows, time.elapsed_secs() % 3600.0);
+    // The gamma of the textures (over 2.2, which is how they are read; 0: as they are) and which
+    // way surfaces look for the sky's light (0: all round, else 1 and how far to their own).
+    let night = crate::vegas_level::hour(sky).0;
+    let (day_gamma, night_gamma) = (P::TintGamma.v(), P::TintGammaNight.v());
+    let day_gamma = if day_gamma <= 1.0 { 2.2 } else { day_gamma };
+    let gamma = if night_gamma < 1.0 || !outdoors { day_gamma } else { day_gamma + (night_gamma - day_gamma) * night };
+    let along = if P::SkyAlong.on() { 1.0 + P::SkyAlongBy.at(night, !outdoors).clamp(1.0e-3, 1.0) } else { 0.0 };
+    let land = if P::SkyAlong.on() { 1.0 + P::SkyAlongLand.at(night, false).clamp(1.0e-3, 1.0) } else { 0.0 };
+    let colour = P::LandSkyColour.at(night, false) / P::SkyLightColour.at(night, false).max(1.0e-3) - 1.0;
+    out.marks[449] = Vec4::new(if (gamma - 2.2).abs() > 1.0e-3 { gamma / 2.2 } else { 0.0 }, land, colour, along);
     if sky.interior.is_some() {
         // No weather indoors: the puddles hold, the rest dries (what is drawn there is dry).
         let level = st.wet.level;
@@ -179,12 +288,24 @@ fn follow(
     let (asked, asked_rain) = ((code_mods.0 & 0xffff) as f32 / 65535.0, (code_mods.0 >> 16) as f32 / 65535.0);
     // The falling snow keeps out from under roofs too, with or without the wetness.
     let snowing = (graphics.vegas_snow || P::FallOn.on()) && (P::SnowForce.on() || (sky.weather.classification | sky.look.prev.as_ref().map_or(0, |p| p.classification)) & 8 != 0);
-    let wet = (nvf_assets::vegas_materials::enabled() || P::MirrorOn.on() || P::FallOn.on()) && (!st.wet.dry() || asked > 0.0);
-    let w = st.wet;
+    // Forced, to try it in dry weather (`WetnessEffects.Debug`, `Puddles.Debug`; -1: by the weather).
+    let forced = |p: P, by: f32| if p.v() >= 0.0 { p.v() } else { by };
+    let mut w = st.wet;
+    (w.wetness, w.raining) = (forced(P::ForceWet, w.wetness), forced(P::ForceRain, w.raining));
+    w.objects = forced(P::ForceWet, w.objects);
+    w.level = forced(P::ForcePuddles, forced(P::ForcePools, w.level));
+    let wet = (nvf_assets::vegas_materials::enabled() || P::MirrorOn.on() || P::FallOn.on()) && (!w.dry() || asked > 0.0);
     out.wet = if wet { Vec4::new(w.wetness.max(asked), w.level.max(((asked - 0.25) / 0.75).max(0.0)), w.raining.max(asked_rain), w.objects.max(asked)) } else { Vec4::ZERO };
     st.snow = if graphics.vegas_snow { lying(st.snow, snowing, hours) } else { 0.0 };
     out.snow.x = st.snow;
-    if !(wet || snowing || st.snow > 0.0) {
+    let kept = graphics.vegas_snow && P::SnowKept.on();
+    if !kept {
+        st.drifts = Drifts::default();
+        out.marks[7] = Vec4::ZERO;
+    }
+    // (Vegas Shaders' shade under roofs reads the cover too.)
+    let roofs = P::RoofOn.on();
+    if !(roofs || wet || snowing || st.snow > 0.0 || st.drifts.most > 0.0) {
         return;
     }
     if let (Some(p), Some(phys)) = (player.as_deref(), phys.as_deref_mut()) {
@@ -193,6 +314,119 @@ fn follow(
         let queries = phys.world.queries();
         st.cover.look(at, |x, z| queries.ray([x, -z, at.y + ABOVE], [0.0, 0.0, -1.0], ABOVE + BELOW, &filter).map(|h| h.point[2]));
         st.cover.write(at, &mut out);
+        if kept {
+            let toward = if height > 0.0 { sky.sun_dir().normalize_or(Vec3::Y) } else { Vec3::Y };
+            let light = if height > 0.0 { sun } else { 0.0 };
+            let top = |x: f32, z: f32| queries.ray([x, -z, at.y + ABOVE], [0.0, 0.0, -1.0], ABOVE + BELOW, &filter).map(|h| h.point[2]);
+            // Bevy's way to the sun as the game has it (x east, y north, z up).
+            let lit = |p: Vec3| queries.ray([p.x, -p.z, p.y + 12.0], [toward.x, -toward.z, toward.y], 6000.0, &filter).is_none();
+            st.drifts.look(at, st.snow, top, lit);
+            st.drifts.step(snowing, hours, light);
+            st.drifts.write(st.snow, &mut out);
+            out.snow.x = st.snow.max(st.drifts.most);
+        }
+    }
+}
+
+/// The snow kept spot by spot in a map round the player (SnowAccumulation.cpp `Persistent`): it melts
+/// first where the sun is, and gathers in hollows.
+struct Drifts {
+    /// By the cell's place in the world, so that nothing moves as the map does.
+    cells: Vec<Spot>,
+    /// The cell at the map's corner.
+    corner: IVec2,
+    next: usize,
+    /// The most that lies anywhere in the map.
+    most: f32,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Spot {
+    cell: Option<IVec2>,
+    lies: f32,
+    /// The height of what is there, and whether the sun reaches it.
+    top: Option<f32>,
+    lit: bool,
+    /// 0.5 on level ground, more in a hollow, less on an edge.
+    hollow: f32,
+}
+
+const DRIFTS: i32 = 64;
+
+impl Default for Drifts {
+    fn default() -> Self {
+        Drifts { cells: vec![Spot::default(); (DRIFTS * DRIFTS) as usize], corner: IVec2::MAX, next: 0, most: 0.0 }
+    }
+}
+
+impl Drifts {
+    fn size() -> f32 {
+        P::SnowMapSize.v() / DRIFTS as f32
+    }
+
+    fn slot(cell: IVec2) -> usize {
+        (cell.x.rem_euclid(DRIFTS) + DRIFTS * cell.y.rem_euclid(DRIFTS)) as usize
+    }
+
+    /// Reads a few cells: how high they are and whether the sun is on them. A cell new to the map has
+    /// as much snow as there is all over.
+    fn look(&mut self, at: Vec3, snow: f32, top: impl Fn(f32, f32) -> Option<f32>, lit: impl Fn(Vec3) -> bool) {
+        let size = Self::size();
+        self.corner = (Vec2::new(at.x, at.z) / size).floor().as_ivec2() - DRIFTS / 2;
+        for y in 0..DRIFTS {
+            for x in 0..DRIFTS {
+                let cell = self.corner + IVec2::new(x, y);
+                let spot = &mut self.cells[Self::slot(cell)];
+                if spot.cell != Some(cell) {
+                    *spot = Spot { cell: Some(cell), lies: snow, top: None, lit: true, hollow: 0.5 };
+                }
+            }
+        }
+        for _ in 0..16 {
+            // Nearer ones no oftener: a whole turn takes four seconds or so.
+            self.next = (self.next + 1201) % self.cells.len();
+            let i = self.next;
+            let Some(cell) = self.cells[i].cell else { continue };
+            let mid = (cell.as_vec2() + 0.5) * size;
+            let high = top(mid.x, mid.y);
+            let near = |d: IVec2| self.cells[Self::slot(cell + d)].top.filter(|_| self.cells[Self::slot(cell + d)].cell == Some(cell + d));
+            let round: Vec<f32> = [IVec2::X, IVec2::NEG_X, IVec2::Y, IVec2::NEG_Y].into_iter().filter_map(near).collect();
+            let hollow = high.filter(|_| round.len() > 1).map_or(0.5, |h| {
+                let mean = round.iter().map(|r| r.clamp(h - size, h + size)).sum::<f32>() / round.len() as f32;
+                (0.5 + (mean - h) / size).clamp(0.0, 1.0)
+            });
+            let sunny = high.is_none_or(|h| lit(Vec3::new(mid.x, h, mid.y)));
+            let spot = &mut self.cells[i];
+            (spot.top, spot.lit, spot.hollow) = (high, sunny, hollow);
+        }
+    }
+
+    fn step(&mut self, falling: bool, hours: f32, light: f32) {
+        let drifts = P::SnowDrifts.v();
+        let shade = P::SnowShade.v();
+        self.most = 0.0;
+        for s in &mut self.cells {
+            if falling {
+                s.lies += hours / P::SnowGrow.v() * (1.0 + drifts * (s.hollow - 0.5) * 1.6);
+            } else {
+                let sun = if s.lit { shade + (1.0 - shade) * light } else { shade };
+                s.lies -= hours / P::SnowThaw.v() * sun * (1.0 - drifts * (s.hollow - 0.5) * 0.8);
+            }
+            // A hollow holds more than a ridge.
+            s.lies = s.lies.clamp(0.0, 1.0 - drifts * (0.5 - s.hollow).max(0.0));
+            self.most = self.most.max(s.lies);
+        }
+    }
+
+    /// `marks[7]`: the corner's cell, one over a cell's size, 1 + how much lies beyond the map; the
+    /// cells a byte each from `ink[1280]`.
+    fn write(&self, snow: f32, out: &mut VegasFrame) {
+        out.marks[7] = Vec4::new(self.corner.x as f32, self.corner.y as f32, 1.0 / Self::size(), 1.0 + snow);
+        let byte = |i: i32| {
+            let cell = self.corner + IVec2::new(i % DRIFTS, i / DRIFTS);
+            (self.cells[Self::slot(cell)].lies * 255.0).round() as u8
+        };
+        crate::vegas_marks::ink(out, 1280 * 16, (0..DRIFTS * DRIFTS).map(byte));
     }
 }
 
@@ -207,6 +441,33 @@ impl Plugin for VegasWeatherPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kept_snow_melts_in_the_sun_first_and_fills_hollows() {
+        let mut d = Drifts::default();
+        // A pit in the middle, a wall's shade over the west half.
+        let top = |x: f32, z: f32| Some(if x.abs() < 200.0 && z.abs() < 200.0 { -100.0 } else { 0.0 });
+        let lit = |p: Vec3| p.x > 0.0;
+        for _ in 0..1200 {
+            d.look(Vec3::ZERO, 0.0, top, lit);
+        }
+        for _ in 0..200 {
+            d.step(true, 0.01, 0.0);
+        }
+        let at = |d: &Drifts, x: f32, z: f32| d.cells[Drifts::slot((Vec2::new(x, z) / Drifts::size()).floor().as_ivec2())];
+        assert!(at(&d, 170.0, 100.0).hollow > at(&d, 900.0, 900.0).hollow, "at the pit's side");
+        assert!(at(&d, 900.0, 900.0).lies > 0.1, "{:?}", at(&d, 900.0, 900.0).lies);
+        for _ in 0..60 {
+            d.step(false, 0.01, 1.0);
+        }
+        assert!(at(&d, 900.0, 900.0).lies < at(&d, -900.0, 900.0).lies, "the shade keeps it");
+        let mut out = VegasFrame::default();
+        d.write(0.25, &mut out);
+        assert!((out.marks[7].w - 1.25).abs() < 1e-6 && out.ink[1280..1536].iter().any(|w| *w != UVec4::ZERO));
+        // Far off, the map starts anew.
+        d.look(Vec3::X * 1.0e5, 0.1, top, lit);
+        assert!(d.cells.iter().all(|c| (c.lies - 0.1).abs() < 1e-6));
+    }
 
     #[test]
     fn rain_wets_and_the_sun_dries() {
@@ -265,5 +526,20 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_weather_gathers_on_the_gear_and_goes_again() {
+        let mut g = Gear::default();
+        let rain = Blows { rain: 1.0, ground: 1.0, outdoors: true, ..default() };
+        for i in 0..40 {
+            g.walk(Vec3::X * i as f32 * 125.0, 0.5);
+            g.step(rain, 0.5, 1.0);
+        }
+        assert!(g.on.x > 0.99 && g.on.w > 0.3 && g.on.y == 0.0, "wet in 20 seconds, muddy from walking: {:?}", g.on);
+        let was = g.on;
+        g.step(Blows::default(), 0.5, 1.0);
+        assert!(g.on.x < was.x && g.on.w < was.w);
+        assert_eq!(g.shown(rain, 0.0), (Vec4::ZERO, Vec4::ZERO), "off to start with");
     }
 }

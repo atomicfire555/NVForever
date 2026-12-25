@@ -401,6 +401,13 @@ fn part_nodes(rig: &ActorRig, data: &BodyPartData, location: i32) -> Vec<usize> 
     data.parts.iter().filter(|p| p.location() == location).filter_map(|p| node(rig, p.node.as_deref()?)).flat_map(|n| subtree(rig, n)).collect()
 }
 
+/// Where the part at `location` was cut from (skeleton nodes): the bone that stays, and the
+/// part's own first bone.
+pub(crate) fn stump(combat: &Combat, rig: &ActorRig, limb: Option<&LimbRig>, location: i32) -> Option<(usize, usize)> {
+    let part = part_nodes(rig, body_parts(combat, rig, limb)?, location).into_iter().min_by_key(|n| depth(rig, *n))?;
+    Some((rig.skel.parents[part]?, part))
+}
+
 /// Whether a partition of body part `bp` is drawn, given the exploded and severed
 /// locations: see the module notes.
 pub fn partition_drawn(bp: u16, cap: bool, exploded: &BTreeSet<u16>, severed: &BTreeSet<u16>) -> bool {

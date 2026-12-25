@@ -540,6 +540,12 @@ fn vegas_val(i: u32) -> f32 {
     @if(!NVF_VEGAS_FRAME) return 0.0;
 }
 
+// A value of the water's (`Water.Default`, `.Interiors`), or of a pool's or a basin's where this is
+// placed water (`Water.Placed`: the same nine in the same order).
+fn water_val(i: u32) -> f32 {
+    return vegas_val(i + select(0u, vv::POOL_WAVES - vv::WATER_WIDE, water.above_fog.w > 0.5));
+}
+
 // Three layers of the weather's noise at Vegas Shaders' sizes and drifts (`getWaveTexture`): the
 // surface's slope. Each has the same tilt whatever its size, as the same normal map had there.
 fn vegas_layer(g: vec2<f32>, scale: f32, drift: vec2<f32>, mask: vec4<f32>) -> vec2<f32> {
@@ -554,14 +560,14 @@ fn vegas_layer(g: vec2<f32>, scale: f32, drift: vec2<f32>, mask: vec4<f32>) -> v
 }
 
 fn vegas_waves(g: vec2<f32>, t: f32) -> vec2<f32> {
-    let width = vegas_val(vv::WATER_WIDE) * max(water.layers[0].z, 1.0e-5);
+    let width = water_val(vv::WATER_WIDE) * max(water.layers[0].z, 1.0e-5);
     // The game's clock runs 30 times ours.
-    let pace = t * 0.06 * vegas_val(vv::WATER_SPEED);
+    let pace = t * 0.06 * water_val(vv::WATER_SPEED);
     let fine = vegas_layer(g, 0.5 * width, vec2(0.2425, 0.9701) * pace, vec4(1.0, 0.0, 0.0, 0.0));
     let mid = vegas_layer(g, 2.0 * width, vec2(-0.8321, -0.5547) * pace, vec4(0.0, 1.0, 0.0, 0.0));
     let micro = vegas_layer(g, 4.0 * width, vec2(0.7071, 0.7071) * pace, vec4(0.0, 0.0, 1.0, 0.0));
     // The height's slope as the normal map has it, and `combined.z` over the choppiness.
-    return -(0.5 * fine + mid + 0.3 * micro) * (0.03 / 1.8 * vegas_val(vv::WATER_CHOP));
+    return -(0.5 * fine + mid + 0.3 * micro) * (0.03 / 1.8 * water_val(vv::WATER_CHOP));
 }
 
 // The sun on it (`getSpecular`): a very smooth surface of reflectance 0.08, ten times over; as
@@ -778,7 +784,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let tilt = (view.view_from_world * vec4(N - up, 0.0)).xy;
     let depth_scale = clamp(min(fog_distance, dist) / REFRACTION_DEPTH, 0.0, 1.0);
     let half_pixel = 0.5 / size;
-    let bend = select(REFRACTION_STRENGTH, 5.0 * REFRACTION_STRENGTH * vegas_val(vv::WATER_BEND), vegas);
+    let bend = select(REFRACTION_STRENGTH, 5.0 * REFRACTION_STRENGTH * water_val(vv::WATER_BEND), vegas);
     var uv = clamp(uv0 + vec2(tilt.x, -tilt.y) * bend * depth_scale, half_pixel, 1.0 - half_pixel);
     if above {
         var behind = scene_point(view.main_pass_viewport.xy + uv * size);
@@ -871,10 +877,10 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     if vegas {
         // `getLightTravel`: tinted and lost with the way through the water, never all let through;
         // `getTurbidityFog`: the shallow colour's murk over it.
-        let clarity = pow(saturate(1.0 - vegas_val(vv::WATER_DARK)), 3.0);
+        let clarity = pow(saturate(1.0 - water_val(vv::WATER_DARK)), 3.0);
         let kept = mix(1.0, 0.7, smoothstep(0.0, 0.04, ray01));
         refracted = untinted * mix(vec3(kept), mix(body_colour * clarity, vec3(1.0), clarity), ray01);
-        body_alpha = saturate(ray01 * vegas_val(vv::WATER_MURK) * 0.6);
+        body_alpha = saturate(ray01 * water_val(vv::WATER_MURK) * 0.6);
         if water.above_fog.w > 0.5 {
             body_alpha *= clamp(water.above_fog.z, 0.0, 1.0);
         }
@@ -993,7 +999,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
                 sun_visibility = nvf_sun_visibility(pos, sun.direction_to_light, 1.0, view_z);
             }
             if vegas {
-                sparkle = sun_light * (sun_visibility * vegas_sparkle(N, sun.direction_to_light, V, variance) * min(vegas_val(vv::WATER_MIRROR), 1.0));
+                sparkle = sun_light * (sun_visibility * vegas_sparkle(N, sun.direction_to_light, V, variance) * min(water_val(vv::WATER_MIRROR), 1.0));
             } else {
                 reflected += spec * sun_light * sun_visibility;
             }
@@ -1011,7 +1017,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         // `getFresnel`: Schlick's falloff, and a little where the reflection outshines the water.
         let weights = vec3(0.2126, 0.7152, 0.0722);
         let brighter = saturate(dot(reflected, weights) - dot(refracted, weights));
-        fr = saturate((pow(1.0 - saturate(dot(N, V)), 5.0) * 0.8 + 0.2 * brighter) * vegas_val(vv::WATER_MIRROR));
+        fr = saturate((pow(1.0 - saturate(dot(N, V)), 5.0) * 0.8 + 0.2 * brighter) * water_val(vv::WATER_MIRROR));
     }
     var edge = 1.0;
     if above && water.edge.z > 0.5 {
@@ -1020,13 +1026,18 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let alpha = (fr + (1.0 - fr) * body_alpha) * edge;
     if vegas && fog_distance < 1.0e6 {
         // `getShoreFade`: thinner over the shallows, its line moving.
-        let rate = vegas_val(vv::WATER_WASH) * 3.0;
+        let rate = water_val(vv::WATER_WASH) * 3.0;
         let p = g * (max(water.layers[0].z, 1.0e-5) / 0.07);
         let wash = 0.5 * sin(dot(p, vec2(0.83, 0.56)) + t * rate) + 0.5 * sin(dot(p, vec2(-0.42, 0.91)) - t * rate * 0.73);
-        let span = clamp(vegas_val(vv::WATER_SHORE) * 0.015, 0.005, 0.12) * (0.85 + 0.15 * wash);
+        let span = clamp(water_val(vv::WATER_SHORE) * 0.015, 0.005, 0.12) * (0.85 + 0.15 * wash);
         edge *= smoothstep(0.0, span, depth01);
     }
-    let premultiplied = (fr * reflected + (1.0 - fr) * body_alpha * lit + sparkle) * edge;
+    var premultiplied = (fr * reflected + (1.0 - fr) * body_alpha * lit + sparkle) * edge;
+    // The clouds' and the hills' shade on it (`WaterShadows`), less of it on deep water.
+    @if(NVF_SUN_VISIBILITY) if vegas && above && water_val(vv::FLAT_SHADE_WATER) > 0.5 && water.water_sun.w > 0.0 {
+        let open = nvf_sun_visibility(pos, water.water_sun.xyz, 1.0, 0.0);
+        premultiplied *= 1.0 - (1.0 - open) * 0.55 * mix(1.0, water_val(vv::FLAT_SHADE_DEEP), saturate(depth01));
+    }
     var colour = vec4(premultiplied / max(alpha, 1e-4), alpha);
     // Distance fog and (non-HDR) tonemapping as for the standard material, then over the
     // refracted scene (already fogged and tonemapped: a copy of the opaque pass).

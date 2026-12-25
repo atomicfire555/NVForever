@@ -239,7 +239,7 @@ pub fn underwater_fog(
     fog.color = Color::LinearRgba(LinearRgba::rgb(r, g, b));
     fog.falloff = FogFalloff::Linear { start: near, end: far.max(near + 1.0) };
     // Vegas Shaders' own underwater look tints the distance itself (vegas_finish.rs).
-    if nvf_assets::vegas_values::P::UnderOn.on() {
+    if nvf_assets::vegas_values::P::UnderOn.on() || nvf_assets::vegas_values::P::NoMurk.on() {
         fog.falloff = FogFalloff::Linear { start: 1.0e8, end: 2.0e8 };
     }
 }

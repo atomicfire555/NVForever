@@ -11,6 +11,26 @@ use bevy::prelude::*;
 use fnv_world::sky::{smoothstep, ColorType};
 use nvf_assets::vegas_values::P;
 
+/// What the weathers' colours are times (`WeatherMode`): every light's by night, the fog's and
+/// the sun's always.
+pub fn tint(ty: ColorType, night: impl Fn() -> f32) -> [f32; 3] {
+    use P::*;
+    if !SkyModeOn.on() {
+        return [1.0; 3];
+    }
+    let night = night();
+    let mut out = [SkyModeNightRed, SkyModeNightGreen, SkyModeNightBlue].map(|p| 1.0 + (p.v() - 1.0) * night);
+    let more = match ty {
+        ColorType::Fog => [SkyModeFogRed, SkyModeFogGreen, SkyModeFogBlue],
+        ColorType::Sunlight | ColorType::Sun => [SkyModeSunRed, SkyModeSunGreen, SkyModeSunBlue],
+        _ => return out,
+    };
+    for (o, p) in out.iter_mut().zip(more) {
+        *o *= p.v();
+    }
+    out
+}
+
 const LUMA: Vec3 = Vec3::new(0.2126, 0.7152, 0.0722);
 
 /// Whether the page is on where it can act.
@@ -34,6 +54,10 @@ pub struct Look {
     glow: f32,
     /// How much of the sky is the air's own light, times what, and how much of the weather's hue it keeps.
     air: f32,
+    /// The air's light scattered more than once, in the units of `eval_physical_sky`.
+    many: Vec3,
+    /// Whether what lights the world has the air's own light too.
+    lights: bool,
     air_scale: f32,
     air_hue: f32,
     /// How clear the air is, as `eval_physical_sky` takes it.
@@ -86,7 +110,7 @@ impl Look {
     pub fn color(&self, dir: Vec3, phys: Vec3) -> Vec3 {
         let mut c = self.weather(dir);
         if self.air > 0.0 {
-            let phys = phys * self.air_scale;
+            let phys = (phys + self.many * (1.0 - 0.45 * dir.y.max(0.0))) * self.air_scale;
             let hue = (c / c.dot(LUMA).max(1.0e-4)).min(Vec3::splat(4.0));
             c = c.lerp(phys.lerp(hue * phys.dot(LUMA), self.air_hue), self.air);
         }
@@ -109,12 +133,13 @@ impl Look {
             // has the stars at 1.35 and the moon's disc at 4.5 of their pictures.
             Vec4::new(P::SkyCloudLight.v() * self.gain, 1.0 / P::SkyCloudSeen.v().max(0.05), P::SkyStars.v() * self.one / 1.35, P::SkyMoon.v() * self.one / 4.5),
             Vec4::new(P::SkyTwinkle.v(), 1.0 / P::SkyGlare.v().max(0.1), self.day, 1.0),
+            self.many.extend(f32::from(P::CloudBump.on())),
         ]
     }
 }
 
 /// How many vectors sky.wesl takes; all zero without the page.
-pub const LOOK: usize = 9;
+pub const LOOK: usize = 10;
 
 /// The sky as the menu has it now, outdoors, with the page on.
 pub fn look(sky: &SkyState) -> Option<Look> {
@@ -125,6 +150,13 @@ pub fn look(sky: &SkyState) -> Option<Look> {
     // The air's light comes in as the sun does, so twilight and night stay the weather's.
     let air = if P::SkyAir.on() { smoothstep(-0.105, 0.04, look.sun_dir.y) } else { 0.0 };
     if air > 0.0 {
+        if P::SkyMany.on() {
+            // Light the air scatters more than once, and what the land sends back up: paler than the
+            // sky's own, and strongest low down (Hillaire 2020, after its even average).
+            let mean = dome().fold(Vec3::ZERO, |sum, (dir, share)| sum + crate::sky::eval_physical_sky(dir, look.sun_dir, look.clearness) * share) / std::f32::consts::TAU;
+            let land = P::SkyLand.v() * look.sun_dir.y.max(0.0);
+            look.many = mean.lerp(Vec3::splat(mean.dot(LUMA)), 0.35) * (0.22 + 0.6 * land);
+        }
         look.air_scale = P::SkyAirMuch.v() * matched(&look);
         look.air = air;
     }
@@ -163,6 +195,8 @@ pub fn weathers(sky: &SkyState) -> Look {
         wide: P::SkyWide.v(),
         glow: P::SkySunMuch.v() * (1.0 - height) * smoothstep(0.0, 0.5, day),
         air: 0.0,
+        many: Vec3::ZERO,
+        lights: false,
         air_scale: 1.0,
         air_hue: P::SkyAirWeather.v(),
         clearness: clearness(P::SkyAirHaze.v()),
@@ -188,7 +222,7 @@ fn matched(look: &Look) -> f32 {
     let (mut own, mut phys) = (0.0, 0.0);
     for (dir, share) in dome() {
         own += look.weather(dir).dot(LUMA) * share;
-        phys += crate::sky::eval_physical_sky(dir, look.sun_dir, look.clearness).dot(LUMA) * share;
+        phys += (crate::sky::eval_physical_sky(dir, look.sun_dir, look.clearness) + look.many * (1.0 - 0.45 * dir.y.max(0.0))).dot(LUMA) * share;
     }
     let scale = if phys > 1.0e-4 { (own / phys).clamp(0.0, 32.0) } else { 0.0 };
     *kept = Some((key, scale));
@@ -198,9 +232,14 @@ fn matched(look: &Look) -> f32 {
 impl Look {
     /// The same, `much` times as bright and `colour` times as colourful, toward `dir`.
     pub fn lit(&self, dir: Vec3, much: f32, colour: f32) -> Vec3 {
-        let c = self.color(dir, Vec3::ZERO);
+        let c = if self.lights { self.shown(dir) } else { self.color(dir, Vec3::ZERO) };
         let grey = Vec3::splat(c.dot(LUMA));
         (grey + (c - grey) * colour).max(Vec3::ZERO) * much
+    }
+
+    /// This sky as what lights the world, the air's light with it, in the weather's own units.
+    pub fn lighting(self) -> Look {
+        Look { lights: true, gain: 1.0, ..self }
     }
 
     /// The sky toward `dir` with the air's own light.
@@ -223,6 +262,8 @@ mod tests {
             sun: Vec3::ONE,
             sun_dir: Vec3::Y,
             thick: 2.0,
+            many: Vec3::ZERO,
+            lights: false,
             wide: 1.0,
             glow: 0.0,
             air: 0.0,

@@ -51,9 +51,11 @@ use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery
 use bevy::render::texture::{CachedTexture, TextureCache};
 use bevy::render::view::{ExtractedView, ViewTarget};
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
+use nvf_assets::vegas_values::P;
 
 /// Share of this frame in the blend where the camera stands still [engineering choice:
 /// about ten frames of history, the usual figure].
+#[cfg(test)]
 const BLEND: f32 = 0.1;
 /// Share of this frame where the picture moves by [`FAST`] pixels or more a frame
 /// [engineering choice: less history while moving, less blur].
@@ -64,7 +66,17 @@ const FAST: f32 = 16.0;
 pub const CAMERA_LOCKED: f32 = 48.0;
 /// Texture detail bias while the picture is jittered [engineering choice: a little sharper
 /// than without, the jitter averages the extra detail out; Bevy's TAA uses -1].
+#[cfg(test)]
 const MIP_BIAS: f32 = -0.5;
+
+/// The blend as the shader has it: the shares of this frame, still and moving, and what counts as
+/// moving; w how far the history may stray. Vegas Shaders' menu may ask for more or less than the
+/// numbers above (`TAA.Main`, which starts at them).
+fn blend() -> Vec4 {
+    let still = 1.0 - P::EdgeKeep.v();
+    Vec4::new(still, BLEND_MOVING.max(still), FAST, P::EdgeClip.v())
+}
+
 /// The camera jumping further than this in a frame (game units) starts the history over
 /// (doors, MoveTo, `--pos` test aids).
 const CUT_DISTANCE: f64 = 400.0;
@@ -142,7 +154,7 @@ fn clip_from_world(gt: &GlobalTransform, proj: &Projection) -> DMat4 {
 /// [design, #5771]).
 #[allow(clippy::type_complexity)]
 fn follow_camera(
-    mut cams: Query<(&GlobalTransform, &Projection, &Camera, Mut<TemporalAa>, Option<&mut TemporalJitter>), With<FlyCam>>,
+    mut cams: Query<(&GlobalTransform, &Projection, &Camera, Mut<TemporalAa>, Option<&mut TemporalJitter>, Option<&mut MipBias>), With<FlyCam>>,
     swaps: Option<Res<nvf_play::seamless::SwapCount>>,
     mut last: Local<Option<(DMat4, DVec3, UVec2)>>,
     mut step: Local<u32>,
@@ -150,7 +162,7 @@ fn follow_camera(
 ) {
     let swaps = swaps.map_or(0, |s| s.0);
     let crossed = std::mem::replace(&mut *swaps_seen, swaps) != swaps;
-    let Ok((gt, proj, camera, mut taa, jitter)) = cams.single_mut() else {
+    let Ok((gt, proj, camera, mut taa, jitter, mip)) = cams.single_mut() else {
         *last = None;
         return;
     };
@@ -158,6 +170,9 @@ fn follow_camera(
     *step = *step % 8 + 1;
     if let Some(mut j) = jitter {
         j.offset = halton(*step) - Vec2::splat(0.5);
+    }
+    if let Some(mut mip) = mip {
+        mip.0 = P::EdgeMip.v();
     }
     let now = clip_from_world(gt, proj);
     let pos = gt.translation().as_dvec3();
@@ -168,13 +183,13 @@ fn follow_camera(
     };
     *last = Some((now, pos, size));
     taa.reproject = reproject;
-    taa.params = Vec4::new(p.near, CAMERA_LOCKED, reset, 0.0);
+    taa.params = Vec4::new(p.near, CAMERA_LOCKED, reset, P::EdgeHeld.v());
 }
 
 /// The components that turn temporal anti-aliasing on for a camera (with `Msaa::Off`,
 /// which `graphics.rs` sets).
 pub fn components() -> (TemporalAa, TemporalJitter, MipBias) {
-    (TemporalAa { params: Vec4::new(5.0, CAMERA_LOCKED, 1.0, 0.0), ..default() }, TemporalJitter::default(), MipBias(MIP_BIAS))
+    (TemporalAa { params: Vec4::new(5.0, CAMERA_LOCKED, 1.0, 0.0), ..default() }, TemporalJitter::default(), MipBias(P::EdgeMip.v()))
 }
 
 #[derive(Resource)]
@@ -328,7 +343,7 @@ fn prepare(
         let mut uniform = UniformBuffer::from(TaaUniform {
             reproject: taa.reproject,
             params: taa.params.with_z(if reset { 1.0 } else { 0.0 }),
-            blend: Vec4::new(BLEND, BLEND_MOVING, FAST, 0.0),
+            blend: blend(),
         });
         uniform.write_buffer(&device, &queue);
         commands.entity(entity).insert(TaaView { pipeline, format, read, write, uniform });
@@ -416,6 +431,11 @@ pub(crate) fn taa_pass(
 mod tests {
     use super::*;
     use bevy::ecs::system::RunSystemOnce;
+
+    #[test]
+    fn the_vegas_shaders_menu_starts_at_the_engines_own_blend() {
+        assert!((blend() - Vec4::new(BLEND, BLEND_MOVING, FAST, 1.25)).abs().max_element() < 1.0e-6 && P::EdgeMip.v() == MIP_BIAS);
+    }
 
     #[test]
     fn halton_steps_cover_the_pixel() {
@@ -632,7 +652,7 @@ mod tests {
             },
             CameraMainTextureUsages::default(),
             Msaa::Off,
-            TemporalAa { reproject: Mat4::IDENTITY, params: Vec4::new(5.0, CAMERA_LOCKED, 0.0, 0.0) },
+            TemporalAa { reproject: Mat4::IDENTITY, params: Vec4::new(5.0, CAMERA_LOCKED, 0.0, 1.0) },
             ViewPrepassTextures {
                 depth: Some(DepthStencilAttachment::new(depth, None, Some(0.0), None)),
                 normal: None, motion_vectors: None, deferred: None, deferred_lighting_pass_id: None, size,

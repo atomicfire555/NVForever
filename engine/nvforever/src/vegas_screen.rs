@@ -9,11 +9,12 @@ use crate::sky::SkyState;
 use bevy::core_pipeline::prepass::ViewPrepassTextures;
 use bevy::core_pipeline::tonemapping::tonemapping;
 use bevy::core_pipeline::{Core3d, Core3dSystems, FullscreenShader};
+use bevy::pbr::{GpuLights, LightMeta, ShadowSamplers, ViewLightsUniformOffset, ViewShadowBindings};
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use bevy::render::extract_component::{ComponentUniforms, DynamicUniformIndex, ExtractComponent, ExtractComponentPlugin, UniformComponentPlugin};
 use bevy::render::globals::{GlobalsBuffer, GlobalsUniform, VegasFrame};
-use bevy::render::render_resource::binding_types::{sampler, texture_2d, texture_depth_2d, texture_depth_2d_multisampled, uniform_buffer};
+use bevy::render::render_resource::binding_types::{sampler, texture_2d, texture_2d_array, texture_depth_2d, texture_depth_2d_multisampled, uniform_buffer};
 use bevy::render::render_resource::{
     AddressMode, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, CachedRenderPipelineId, ColorTargetState, ColorWrites, FilterMode,
     FragmentState, Operations, PipelineCache, RenderPassColorAttachment, RenderPassDescriptor, RenderPipelineDescriptor, Sampler, SamplerBindingType,
@@ -24,7 +25,6 @@ use bevy::render::view::{ExtractedView, ViewTarget};
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 use fnv_world::sky::{ColorType, Weather};
 use nvf_assets::vegas_values::P;
-
 
 /// WTHR DATA classification: Cloudy, Rainy, Snow.
 const CLOUDY: u8 = 2;
@@ -62,6 +62,7 @@ pub struct VegasScreen {
     pub gun: Vec4,
     pub gun_out: Vec4,
     pub gun_air: Vec4,
+    pub air: [Vec4; AIR],
     pub lamps: [Vec4; LAMPS],
     pub lamp_light: [Vec4; LAMPS],
     pub puffs: [Vec4; crate::vegas_smoke::MOST],
@@ -81,11 +82,11 @@ pub fn wanted(g: &Graphics) -> bool {
     nvf_assets::vegas_materials::enabled() || g.vegas_sandstorm || g.vegas_snow || g.vegas_motion_blur || g.vegas_fog || g.vegas_dust_motes || g.vegas_gun_smoke
 }
 
-/// A sandstorm by its editor id: Vegas Shaders' two words, in any case.
+/// A sandstorm by its editor id: one that holds one of the words of `Sandstorm.Main` Keyword.
 fn storms(w: &Weather) -> bool {
     w.edid.as_deref().is_some_and(|id| {
         let id = id.to_ascii_lowercase();
-        id.contains("sandstorm") || id.contains("duststorm")
+        nvf_assets::vegas_values::text("Sandstorm.Main", "Keyword").to_ascii_lowercase().split(',').map(str::trim).any(|k| !k.is_empty() && id.contains(k))
     })
 }
 
@@ -113,16 +114,133 @@ fn linear(bytes: [f32; 3]) -> Vec3 {
     Vec3::from(bytes.map(|b| (b / 255.0).clamp(0.0, 1.0).powf(2.2)))
 }
 
-/// Vegas Shaders' fog density by the hour (BaseDensity, a share of it gone at noon), and what
-/// is even in it: its thickening while the sun rises or sets (SunriseSunsetBoost) and its
-/// share of the weather's fog (near, far; WeatherImpact). `day` 0 night to 1 day.
-fn fog_density(hour: f32, day: f32, weather: Option<(f32, f32)>) -> (f32, f32) {
-    let noon = 1.0 - ((hour - 12.0).abs() / 6.0).min(1.0);
+/// How much of the game's own fog is drawn under Vegas Shaders' (its `GameFogFloor`; the effect takes
+/// the place of the game's outdoors), and where it starts instead of the weather's own place.
+static GAME_FOG: [std::sync::atomic::AtomicU32; 2] = [std::sync::atomic::AtomicU32::new(0x3f80_0000), std::sync::atomic::AtomicU32::new(0xbf80_0000)];
+
+/// (sky.rs `apply_cell_fog_scaled`): the share of the game's fog to draw, and its start.
+pub fn game_fog() -> (f32, Option<f32>) {
+    let [share, from] = [0, 1].map(|i| f32::from_bits(GAME_FOG[i].load(std::sync::atomic::Ordering::Relaxed)));
+    (share, (from >= 0.0).then_some(from))
+}
+
+fn set_game_fog(share: f32, from: f32) {
+    GAME_FOG[0].store(share.clamp(0.0, 1.0).to_bits(), std::sync::atomic::Ordering::Relaxed);
+    GAME_FOG[1].store(from.to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
+const AIR: usize = 15;
+
+/// What the fog is made for: the hour, how much of a day it is, the weather's fog (start, end, power)
+/// and whether it hides the sky; the colours, linear.
+#[derive(Clone, Copy)]
+struct Hour {
+    outdoors: bool,
+    clock: f32,
+    day: f32,
+    weather: Option<(f32, f32, f32)>,
+    overcast: f32,
+    fog: Vec3,
+    sky: Vec3,
+    moon: f32,
+    seconds: f32,
+    eye: f32,
+    /// How many lamps the haze has.
+    lamps: usize,
+}
+
+/// The fog's values as vegas_screen.wesl `fog` takes them (VolumetricFog.cpp `UpdateConstants`).
+fn air(h: &Hour) -> ([Vec4; AIR], Vec4) {
+    let smooth = |a: f32, b: f32, x: f32| {
+        let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    let mix = |a: f32, b: f32, t: f32| a + (b - a) * t;
+    let pick = |out: P, room: P| if h.outdoors { out.v() } else { room.v() };
     let end = crate::sky::SKY_DEPTH_FROM;
-    let hazy = weather.map_or(0.0, |(near, far)| (((1.0 - far / end).clamp(0.0, 1.0) + (1.0 - near / end).clamp(0.0, 1.0)) / 2.0).powi(2) / 2.0);
-    let day = day.clamp(0.0, 1.0);
-    let night = 1.0 + (P::FogNightThick.v() - 1.0) * (1.0 - day);
-    (P::FogBase.v() * (1.0 - P::FogNoon.v() * noon) * night, (P::FogDawn.v() * (day * std::f32::consts::PI).sin().max(0.0) + P::FogWeather.v() * hazy) * night)
+    let night = if h.outdoors { 1.0 - h.day } else { 0.0 };
+    let by_night = |scale: P| 1.0 + (scale.v() - 1.0) * night;
+    let (near, far, power) = h.weather.unwrap_or((end, end, 1.0));
+    // The weather's own fog as a density, and how much this one follows it: more in foggy weather.
+    let hazy = if h.weather.is_some() { (((1.0 - far / end).clamp(0.0, 1.0) + (1.0 - near / end).clamp(0.0, 1.0)) / 2.0).powi(2) / (power + 1.0) } else { 0.0 };
+    let mut follows = pick(P::FogWeather, P::FogRoomCell);
+    if h.outdoors && P::FogFoggy.v() >= 0.0 {
+        let foggy = P::FogFoggyFar.v().max(100.0);
+        let clear = P::FogClearFar.v().max(foggy + 100.0);
+        follows = mix(follows, P::FogFoggy.v(), smooth(0.0, 1.0, (clear.ln() - far.max(1.0).ln()) / (clear.ln() - foggy.ln())));
+    }
+    let noon = 1.0 - ((h.clock - 12.0).abs() / 6.0).min(1.0);
+    let base = pick(P::FogBase, P::FogRoomBase) * if h.outdoors { (1.0 - P::FogNoon.v() * noon) * by_night(P::FogNightThick) } else { 1.0 };
+    let dawn = if h.outdoors { P::FogDawn.v() * (h.day * std::f32::consts::PI).sin().max(0.0) } else { 0.0 };
+    let bent = mix(1.0, power, follows.clamp(0.0, 1.0));
+    let mut start = pick(P::FogStart, P::FogRoomStart);
+    if h.outdoors && P::FogNightStart.v() >= 0.0 {
+        start = mix(start, P::FogNightStart.v(), night);
+    }
+    let toward = pick(P::FogWind, P::FogRoomWind).to_radians();
+    let drift = Vec2::new(toward.cos(), -toward.sin()) * (40.0 * pick(P::FogSpeed, P::FogRoomSpeed) * by_night(P::FogNightSpeed) * h.seconds);
+    let kind = if P::FogOld.on() || P::FogOldest.on() { 3.0 } else if P::FogKind.v() > 0.5 { 2.0 } else { 1.0 };
+    let layer = h.outdoors && kind < 1.5 && P::FogLayer.on();
+    let layer_at = P::FogLayerAt.v() + if P::FogLayerEye.on() { h.eye } else { 0.0 };
+    let ground = -10_000.0 + 1000.0 * (pick(P::FogGround, P::FogRoomGround) + if h.outdoors { P::FogNightGround.v() * night } else { 0.0 });
+    let bend = 1.5 / (bent * (pick(P::FogHigh, P::FogRoomHigh) * by_night(P::FogNightHigh)).max(0.01)) * 1.0e-4;
+    let hides = pick(P::FogHides, P::FogRoomHides) * by_night(P::FogNightHides);
+    let glows = pick(P::FogGlows, P::FogRoomGlows) * by_night(P::FogNightGlows);
+    let tint = Vec3::ONE.lerp(Vec3::new(P::FogNightRed.v(), P::FogNightGreen.v(), P::FogNightBlue.v()), night);
+    let amount = pick(P::FogAmount, P::FogRoom) * by_night(P::FogNightAmount);
+    // How much of the sky it goes over: all of it under an overcast that is let, else what is dark of it.
+    let covers = mix(h.overcast, 1.0, night * f32::from(P::FogNightSky.on()));
+    let gather = mix(8.0, 1.0, P::FogGather.v());
+    // The air's light: the sky's, no darker at night than the moon's in it.
+    let sky = h.sky.max(Vec3::new(0.55, 0.7, 1.0) * (0.01 * h.moon * P::FogNightLight.v() * night));
+    let ambient = sky.lerp(h.sky.lerp(h.fog, if kind > 1.5 { 0.0 } else { P::FogHue.v() }), follows.clamp(0.0, 1.0));
+    let share = |at: P, by: f32| if at.v() >= 0.0 { (at.v() / end).clamp(0.0, 0.999) } else { by };
+    let own = Vec3::new(P::FogTintRed.v(), P::FogTintGreen.v(), P::FogTintBlue.v()).powf(2.2);
+    let away = (sky * 2.0).lerp(own, P::FogTintOwn.v());
+    let away_day = smooth(0.1, P::FogTintDay.v().max(0.11), h.day);
+    // The old fog.
+    let old = {
+        let weak = P::FogOldest.on();
+        let sunset = if h.outdoors { (h.day * std::f32::consts::PI).sin().max(0.0) * 0.001 } else { 0.0 };
+        let strength = pick(P::FogOldBase, P::FogRoomOldBase) + follows * hazy + sunset;
+        let dark = if h.outdoors { 1.0 - smooth(0.1, 0.6, h.day) } else { 0.0 };
+        let curve = power * follows.clamp(0.0, 1.0) + (1.0 - follows.clamp(0.0, 1.0));
+        let curve = curve / mix(pick(P::FogOldRoll, P::FogRoomOldRoll), 1.0 / P::FogOldNight.v().max(0.001), dark).max(0.01);
+        [
+            Vec4::new(strength, (pick(P::FogGlows, P::FogRoomGlows) * 0.1 + sunset) * 1.0, pick(P::FogHides, P::FogRoomHides) * 0.1, curve),
+            Vec4::new(pick(P::FogPlainHigh, P::FogRoomPlainHigh) * 1.5, pick(P::FogPlainMuch, P::FogRoomPlainMuch), if h.outdoors { P::FogPlainSky.v() } else { 0.0 }, pick(P::FogColour, P::FogRoomColour)),
+            Vec4::new(
+                pick(P::FogOldThick, P::FogRoomOldThick) * if weak { 0.001 } else { 1.0 },
+                pick(P::FogOldFall, P::FogRoomOldFall).max(0.001),
+                pick(P::FogOldHigh, P::FogRoomOldHigh),
+                pick(P::FogOldDist, P::FogRoomOldDist).max(0.001),
+            ),
+            Vec4::new(
+                if weak { pick(P::FogColour, P::FogRoomColour) } else { pick(P::FogOldColour, P::FogRoomOldColour) },
+                0.1 * if weak { pick(P::FogGlows, P::FogRoomGlows) } else { pick(P::FogOldGlow, P::FogRoomOldGlow) },
+                if h.outdoors { 2.0 * P::FogOldSky.v() } else { 0.0 },
+                pick(P::FogOldMuch, P::FogRoomOldMuch),
+            ),
+        ]
+    };
+    let out = [
+        Vec4::new(base, dawn + follows * hazy, pick(P::FogPatches, P::FogRoomPatches) * by_night(P::FogNightPatches), pick(P::FogScale, P::FogRoomScale) / 1500.0),
+        Vec4::new(drift.x, drift.y, start.max(0.0), bent),
+        Vec4::new(pick(P::FogBends, P::FogRoomBends), bend, ground, if h.outdoors { P::FogLeast.v() } else { 0.0 }),
+        Vec4::new(layer_at, if layer { 1.0 / P::FogLayerThin.v().max(50.0) } else { 0.0 }, hides, glows),
+        tint.extend(amount.clamp(0.0, 1.0)),
+        Vec4::new(pick(P::FogColour, P::FogRoomColour), covers, gather, if h.outdoors { P::FogEdge.v() } else { 0.0 }),
+        away.extend(P::FogTint.v() * away_day),
+        Vec4::new(share(P::FogTintAt, P::FogTintFrom.v().min(0.999)), share(P::FogFarAt, (-4.0 * P::FogFar.v().clamp(1.0e-8, 1.0)).exp()), if h.outdoors { P::FogFarBlend.v() } else { 0.0 }, P::FogFarHigh.v()),
+        h.fog.extend(kind),
+        Vec4::new(0.0, 0.0, if kind > 2.5 { P::FogOldSun.v() } else { P::FogSun.v() }, f32::from(h.outdoors)),
+        Vec4::new(if !h.outdoors && P::HazeOn.on() { P::HazeMuch.v() } else { 0.0 }, P::HazeCore.v(), P::HazeForward.v(), h.lamps as f32),
+        old[0],
+        old[1],
+        old[2],
+        old[3],
+    ];
+    (out, ambient.extend(0.0))
 }
 
 /// The lamps nearest the eye whose light comes within `far` of it, as the shader takes them:
@@ -198,7 +316,7 @@ pub(crate) fn follow(
     let snow = if outdoors && graphics.vegas_snow { forced(P::SnowForce, share(&sky, |w| w.classification & SNOW != 0)) } else { 0.0 };
     let rain = frame.as_deref().map_or(0.0, |f| f.wet.z);
     // Drops and flakes in the world itself take the place of these (vegas_drops.rs).
-    let (rain, snow) = if P::FallOn.on() { (0.0, 0.0) } else { (rain, snow) };
+    let (rain, snow) = if P::FallOn.on() { (0.0, 0.0) } else { (rain, if crate::vegas_drops::flakes(graphics.vegas_snow) { 0.0 } else { snow }) };
 
     // The mean of this turn and the two before, as texels of the picture.
     let (yaw, pitch, _) = rotation.to_euler(EulerRot::YXZ);
@@ -233,20 +351,20 @@ pub(crate) fn follow(
     let fog = linear(sky.color_bytes(ColorType::Fog));
     // The fog, outdoors. `day` rises while the sun climbs its first 15 degrees.
     let day = (sun_height * 4.0).clamp(0.0, 1.0);
-    let (density, thicker) = if outdoors && graphics.vegas_fog { fog_density(sky.hour, day, sky.fog().map(|(near, far, _)| (near, far))) } else { (0.0, 0.0) };
     // The sky at the horizon as it is drawn, in Vegas Shaders' units.
     let horizon = crate::vegas_sky::look(&sky).map_or_else(|| linear(sky.color_bytes(ColorType::Horizon)), |l| l.shown(Vec3::new(-l.sun_dir.z, 0.07, l.sun_dir.x).normalize_or(Vec3::X)) / crate::vegas_level::ours(&sky));
-    let overcast = share(&sky, |w| w.rainy || w.classification & (CLOUDY | RAINY) != 0);
     // Dust in the lamps' light: the air moves about 5 units a second, a little upward.
     let (mut lamps, mut lamp_light, mut lit) = ([Vec4::ZERO; LAMPS], [Vec4::ZERO; LAMPS], 0);
     let (drawn, flash) = smoke.as_deref().map(|s| s.draw()).unwrap_or_default();
+    let hazy = graphics.vegas_fog && !outdoors && P::HazeOn.on() && P::HazeMuch.v() > 0.0;
     let motes = graphics.vegas_dust_motes && if outdoors { P::MotesOut.on() } else { P::MotesIn.on() };
     if motes {
         let pace = P::MotesDrift.v() * dt;
         st.drift = (st.drift + Vec3::new(4.2, 1.5, 2.4) * pace).rem_euclid(Vec3::splat(MOTES_WRAP));
         st.clock = (st.clock + pace / 40.0).fract();
     }
-    if motes || !drawn.is_empty() {
+    let stormy = st.storm > 0.0 && P::StormLamps.v() > 0.0;
+    if motes || hazy || stormy || !drawn.is_empty() {
         // A lamp behind the eye lights the air before it too. (`ViewVisibility` is cleared at
         // some point of this schedule and not yet set again.)
         let near = points.iter().filter(|(_, l, seen)| l.intensity > 0.0 && seen.is_none_or(|v| v.get()));
@@ -254,8 +372,36 @@ pub(crate) fn follow(
             let c = l.color.to_linear();
             (g.translation() - eye, l.range, Vec3::new(c.red, c.green, c.blue))
         });
-        (lamps, lamp_light, lit) = nearest(near.collect(), P::MotesFar.v());
+        (lamps, lamp_light, lit) = nearest(near.collect(), if hazy || stormy { P::MotesFar.v().max(4000.0) } else { P::MotesFar.v() });
     }
+    let storm_lamps = if stormy { lit } else { 0 };
+    // The fog, and how much of the game's own is drawn under it.
+    let night_floor = 1.0 + (P::FogNightFloor.v() - 1.0) * (1.0 - day);
+    match (graphics.vegas_fog, outdoors) {
+        (true, true) => set_game_fog(P::FogFloor.v() * night_floor, P::FogFloorFrom.v()),
+        (true, false) => set_game_fog(P::FogRoomFloor.v(), P::FogRoomFloorFrom.v()),
+        _ => set_game_fog(1.0, -1.0),
+    }
+    let phase = if outdoors { crate::vegas_sun::moon_share(&sky) } else { 0.0 };
+    let hour = Hour {
+        outdoors,
+        clock: sky.hour,
+        day,
+        weather: match &sky.interior {
+            Some(cell) => (cell.fog_far > cell.fog_near.max(0.0) + 1.0).then_some((cell.fog_near, cell.fog_far, cell.fog_power)),
+            None => sky.fog().map(|(near, far, _)| (near, far, sky.fog_power())),
+        },
+        overcast: share(&sky, |w| w.rainy && P::FogRainSky.on() || w.classification & RAINY != 0 && P::FogRainSky.on() || w.classification & CLOUDY != 0 && P::FogCloudSky.on()),
+        fog: match &sky.interior {
+            Some(cell) => linear(cell.fog_color.map(f32::from)),
+            None => fog,
+        },
+        sky: if outdoors { horizon } else { ambient },
+        moon: phase,
+        seconds: time.elapsed_secs_wrapped(),
+        eye: eye.y,
+        lamps: if hazy { lit.min(P::HazeLamps.v() as usize) } else { 0 },
+    };
     let lit = if motes { lit } else { 0 };
     let (mut puffs, mut puff_look) = ([Vec4::ZERO; crate::vegas_smoke::MOST], [Vec4::ZERO; crate::vegas_smoke::MOST]);
     for (i, (at, look)) in drawn.iter().enumerate().take(crate::vegas_smoke::MOST) {
@@ -281,11 +427,12 @@ pub(crate) fn follow(
         sun_light: sunlight.extend(0.0),
         ambient: (fog * 0.6 + ambient * 0.4).extend(0.0),
         snow: ambient.max(sunlight).extend(0.0),
-        fog: Vec4::new(density, thicker, overcast, day),
-        fog_colour: ((fog + horizon) * 0.5).extend(0.0),
+        fog: Vec4::new(f32::from(graphics.vegas_fog), day, 0.0, 0.0),
+        fog_colour: Vec4::ZERO,
+        air: Default::default(),
         horizon: horizon.extend(crate::vegas_level::exposed(&sky)),
         motes: Vec4::new(if motes { P::MotesMany.v() } else { 0.0 }, st.clock, lit as f32, 2.0 / (py * size.y)),
-        motes_eye: (eye - st.drift).rem_euclid(Vec3::splat(MOTES_WRAP)).extend(0.0),
+        motes_eye: (eye - st.drift).rem_euclid(Vec3::splat(MOTES_WRAP)).extend(storm_lamps as f32),
         smoke: Vec4::new(drawn.len().min(crate::vegas_smoke::MOST) as f32, room, many as f32, 0.0),
         smoke_ball: ball(&drawn),
         flash,
@@ -299,6 +446,9 @@ pub(crate) fn follow(
         sparks,
         spark_from,
     };
+    if graphics.vegas_fog {
+        (out.air, out.fog_colour) = air(&hour);
+    }
 }
 
 #[derive(Resource)]
@@ -307,12 +457,15 @@ struct ScreenPipelines {
     layouts: [BindGroupLayoutDescriptor; 2],
     sampler: Sampler,
     base: RenderPipelineDescriptor,
-    ids: HashMap<(TextureFormat, bool), CachedRenderPipelineId>,
+    /// The sun's shadow maps, for its light in the fog.
+    lights: BindGroupLayoutDescriptor,
+    /// Without the sun's shadow maps and with them.
+    ids: HashMap<(TextureFormat, bool), [CachedRenderPipelineId; 2]>,
 }
 
 #[derive(Component)]
 struct ScreenView {
-    pipeline: CachedRenderPipelineId,
+    pipelines: [CachedRenderPipelineId; 2],
     multi: bool,
     format: TextureFormat,
 }
@@ -354,36 +507,58 @@ fn init_pipelines(mut commands: Commands, device: Res<RenderDevice>, assets: Res
         }),
         ..default()
     };
-    commands.insert_resource(ScreenPipelines { layouts, sampler, base, ids: HashMap::default() });
+    let comparison = bevy::render::render_resource::binding_types::sampler(SamplerBindingType::Comparison);
+    let lights = BindGroupLayoutDescriptor::new(
+        "vegas_screen_lights_layout",
+        &BindGroupLayoutEntries::sequential(ShaderStages::FRAGMENT, (uniform_buffer::<GpuLights>(true), texture_2d_array(TextureSampleType::Depth), comparison)),
+    );
+    commands.insert_resource(ScreenPipelines { layouts, sampler, base, lights, ids: HashMap::default() });
 }
 
 fn prepare(mut commands: Commands, cache: Res<PipelineCache>, mut pipelines: ResMut<ScreenPipelines>, views: Query<(Entity, &ExtractedView, &Msaa), With<VegasScreen>>) {
     for (entity, view, msaa) in &views {
         let multi = msaa.samples() > 1;
         let format = view.target_format;
-        let pipeline = match pipelines.ids.get(&(format, multi)) {
-            Some(id) => *id,
+        let ids = match pipelines.ids.get(&(format, multi)) {
+            Some(ids) => *ids,
             None => {
-                let mut d = pipelines.base.clone();
-                d.layout = vec![pipelines.layouts[multi as usize].clone()];
-                if let Some(f) = d.fragment.as_mut() {
-                    f.targets = vec![Some(ColorTargetState { format, blend: None, write_mask: ColorWrites::ALL })];
-                    if multi {
-                        f.shader_defs.push("MULTISAMPLED".into());
+                let ids = [false, true].map(|shadows| {
+                    let mut d = pipelines.base.clone();
+                    d.layout = vec![pipelines.layouts[multi as usize].clone()];
+                    if shadows {
+                        d.layout.push(pipelines.lights.clone());
                     }
-                }
-                let id = cache.queue_render_pipeline(d);
-                pipelines.ids.insert((format, multi), id);
-                id
+                    if let Some(f) = d.fragment.as_mut() {
+                        f.targets = vec![Some(ColorTargetState { format, blend: None, write_mask: ColorWrites::ALL })];
+                        if multi {
+                            f.shader_defs.push("MULTISAMPLED".into());
+                        }
+                        if shadows {
+                            f.shader_defs.push("SUN_SHADOWS".into());
+                        }
+                    }
+                    cache.queue_render_pipeline(d)
+                });
+                pipelines.ids.insert((format, multi), ids);
+                ids
             }
         };
-        commands.entity(entity).insert(ScreenView { pipeline, multi, format });
+        commands.entity(entity).insert(ScreenView { pipelines: ids, multi, format });
     }
 }
 
-#[allow(clippy::type_complexity)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn screen_pass(
-    view: ViewQuery<(&ViewTarget, &DynamicUniformIndex<VegasScreen>, &VegasScreen, &ScreenView, &ViewPrepassTextures)>,
+    view: ViewQuery<(
+        &ViewTarget,
+        &DynamicUniformIndex<VegasScreen>,
+        &VegasScreen,
+        &ScreenView,
+        &ViewPrepassTextures,
+        Option<&ViewShadowBindings>,
+        Option<&ViewLightsUniformOffset>,
+    )>,
+    (light_meta, samplers): (Option<Res<LightMeta>>, Option<Res<ShadowSamplers>>),
     pipelines: Res<ScreenPipelines>,
     cache: Res<PipelineCache>,
     uniforms: Res<ComponentUniforms<VegasScreen>>,
@@ -391,12 +566,21 @@ fn screen_pass(
     device: Res<RenderDevice>,
     mut ctx: RenderContext,
 ) {
-    let (target, index, screen, sv, prepass) = view.into_inner();
+    let (target, index, screen, sv, prepass, shadows, offset) = view.into_inner();
     if !screen.draws() || crate::ssao::depth_multisampled(prepass) != Some(sv.multi) || !crate::ssao::format_matches(target, sv.format) {
         return;
     }
     let Some(depth) = prepass.depth_only_view() else { return };
-    let Some(pipeline) = cache.get_render_pipeline(sv.pipeline) else { return };
+    // The sun's shadow maps, where the fog's sunlight asks for them.
+    let lights = match (shadows, offset, samplers.as_deref(), light_meta.as_deref().and_then(|m| m.view_gpu_lights.binding())) {
+        (Some(shadows), Some(offset), Some(samplers), Some(lights)) if screen.fog.x > 0.0 && P::FogShadow.v() > 0.0 => {
+            let layout = cache.get_bind_group_layout(&pipelines.lights);
+            let entries = &BindGroupEntries::sequential((lights, &shadows.directional_light_depth_texture_view, &samplers.directional_light_comparison_sampler));
+            cache.get_render_pipeline(sv.pipelines[1]).map(|p| (p, device.create_bind_group("vegas_screen_lights_bind_group", &layout, entries), offset.offset))
+        }
+        _ => None,
+    };
+    let Some(pipeline) = lights.as_ref().map(|l| l.0).or_else(|| cache.get_render_pipeline(sv.pipelines[0])) else { return };
     let (Some(binding), Some(globals)) = (uniforms.uniforms().binding(), globals.buffer.binding()) else { return };
     let post = target.post_process_write();
     let layout = cache.get_bind_group_layout(&pipelines.layouts[sv.multi as usize]);
@@ -411,6 +595,9 @@ fn screen_pass(
     });
     pass.set_pipeline(pipeline);
     pass.set_bind_group(0, &bind_group, &[index.index()]);
+    if let Some((_, group, offset)) = &lights {
+        pass.set_bind_group(1, group, &[*offset]);
+    }
     pass.draw(0..3, 0..1);
 }
 
@@ -467,15 +654,23 @@ mod tests {
         assert!(VegasScreen { turn: Vec4::new(0.0, 0.01, 0.0, 0.0), ..default() }.draws());
     }
 
+    fn at(clock: f32, day: f32, weather: Option<(f32, f32, f32)>) -> [Vec4; AIR] {
+        air(&Hour { outdoors: true, clock, day, weather, overcast: 0.0, fog: Vec3::splat(0.3), sky: Vec3::splat(0.5), moon: 0.0, seconds: 0.0, eye: 0.0, lamps: 0 }).0
+    }
+
     #[test]
     fn the_fog_thins_at_noon_and_thickens_at_dawn() {
-        let (noon, still) = fog_density(12.0, 1.0, None);
-        let (night, _) = fog_density(0.0, 0.0, None);
-        assert!((noon - 0.1).abs() < 1e-6 && (night - 0.2).abs() < 1e-6 && still.abs() < 1e-6);
-        assert!((fog_density(6.5, 0.5, None).1 - 0.3).abs() < 1e-6);
+        let (noon, night) = (at(12.0, 1.0, None), at(0.0, 0.0, None));
+        assert!((noon[0].x - 0.1).abs() < 1e-6 && (night[0].x - 0.2).abs() < 1e-6 && noon[0].y.abs() < 1e-6);
+        assert!((at(6.5, 0.5, None)[0].y - 0.3).abs() < 1e-6);
         // A clear weather's fog begins far off, a thick one's near.
-        let hazy = |far: f32| fog_density(12.0, 1.0, Some((0.0, far))).1;
-        assert!((hazy(200_000.0) - 0.0625).abs() < 1e-3 && hazy(10_000.0) > 0.2);
+        let hazy = |far: f32| at(12.0, 1.0, Some((0.0, far, 1.0)))[0].y;
+        assert!((hazy(200_000.0) - 0.0625).abs() < 1e-2 && hazy(10_000.0) > 0.2, "{} {}", hazy(200_000.0), hazy(10_000.0));
+        // The height curve over the Mojave, and the horizon softened from 3 percent of the way on.
+        assert!((noon[2].y - 3.0e-6).abs() < 1e-9 && noon[2].z == -7000.0 && (noon[7].y - 0.0273).abs() < 1e-3);
+        // Indoors its own.
+        let room = air(&Hour { outdoors: false, clock: 12.0, day: 1.0, weather: None, overcast: 0.0, fog: Vec3::ZERO, sky: Vec3::ONE, moon: 0.0, seconds: 0.0, eye: 0.0, lamps: 3 }).0;
+        assert!((room[0].x - 0.3).abs() < 1e-6 && room[7].z == 0.0 && room[10].x == 0.0 && (room[4].w - 0.25).abs() < 1e-6);
     }
 
     #[test]

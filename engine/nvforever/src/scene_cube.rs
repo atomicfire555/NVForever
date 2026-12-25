@@ -430,6 +430,17 @@ pub struct Due {
     pub since_last: f64,
 }
 
+/// How far to walk and how long to wait before the next capture: Vegas Shaders' own numbers while
+/// its reflections read the cube (vegas_light.rs; 0 seconds: never for the light's sake).
+fn pace() -> (f32, f64) {
+    use nvf_assets::vegas_values::P;
+    if !(P::MirrorOn.on() && P::MirrorCube.on()) {
+        return (MOVE_REFRESH, LIGHT_INTERVAL_SECS);
+    }
+    let aged = f64::from(P::CubeAges.v());
+    (P::CubeMoves.v(), if aged > 0.0 { aged } else { f64::INFINITY })
+}
+
 /// Whether to start a capture now (module notes, "When"): a room first, then the settle, then
 /// the retake of a capture drawn while pipelines compiled, then back to back under `always`;
 /// then, [`MIN_GAP_SECS`] after the last capture started, a new room box indoors or a move
@@ -453,10 +464,11 @@ pub fn refresh_reason(mode: Mode, due: Due) -> Option<Reason> {
     if due.indoors && due.box_moved {
         return Some(Reason::Box);
     }
-    if !due.indoors && due.moved > MOVE_REFRESH {
+    let (moved, aged) = pace();
+    if !due.indoors && due.moved > moved {
         return Some(Reason::Moved);
     }
-    (due.light_moved && due.since_last >= LIGHT_INTERVAL_SECS).then_some(Reason::Light)
+    (due.light_moved && due.since_last >= aged).then_some(Reason::Light)
 }
 
 /// Whether the light `now` differs from the light at the last capture past [`LIGHT_STEP`] or

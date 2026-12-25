@@ -30,6 +30,19 @@ import package::render::forward_io::VertexOutput;
 
 @if(BINDLESS)
 import package::render::pbr_bindings::material_indices;
+@if(NVF_VEGAS_FRAME && !PREPASS_PIPELINE) import package::render::mesh_view_bindings as nvf_relief_view;
+@if(NVF_VEGAS_FRAME && !PREPASS_PIPELINE) import nvf_assets::vegas_values as nvf_relief_values;
+
+// NVForever, Vegas Shaders' menu (`POM.Main` HeightMapScale, 0.4 as the map has it): how deep
+// the bumps of things are.
+@if(NVF_VEGAS_FRAME && !PREPASS_PIPELINE)
+fn nvf_relief() -> f32 {
+    return nvf_relief_view::globals.vegas.values[nvf_relief_values::RELIEF_MUCH / 4u][nvf_relief_values::RELIEF_MUCH % 4u] / 0.4;
+}
+@else
+fn nvf_relief() -> f32 {
+    return 1.0;
+}
 
 // NVForever parallax Jacobian precision (#8261): the fragment's position relative to the
 // camera, on world axes, rebuilt from its frag coord and depth. `in.world_position` is
@@ -196,9 +209,9 @@ pbr_input.material.uv_transform = uv_transform;
     if ((flags & pbr_types::STANDARD_MATERIAL_FLAGS_DEPTH_MAP_BIT) != 0u) {
         let V = pbr_input.V;
         @if(BINDLESS)
-        let parallax_depth_scale = pbr_bindings::material_array[material_indices[slot].material].parallax_depth_scale;
+        let parallax_depth_scale = nvf_relief() * pbr_bindings::material_array[material_indices[slot].material].parallax_depth_scale;
         @else
-        let parallax_depth_scale = pbr_bindings::material.parallax_depth_scale;
+        let parallax_depth_scale = nvf_relief() * pbr_bindings::material.parallax_depth_scale;
         @if(BINDLESS)
         let max_parallax_layer_count = pbr_bindings::material_array[material_indices[slot].material].max_parallax_layer_count;
         @else

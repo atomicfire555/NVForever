@@ -17,6 +17,7 @@ import bevy_pbr::{
 };
 import nvf_assets::tone_input::to_tonemap_input;
 import nvf_assets::tone_input::is_tone_clipped;
+@if(!BINDLESS) import bevy_pbr::render::pbr_bindings;
 
 // sky.rs SkyLight: daylight on the sky's colours, and the sun.
 struct SkyLight {
@@ -50,7 +51,7 @@ struct SkyLight {
     // y sky saturation multiplier (1 unchanged).
     preset: vec4<f32>,
     // Vegas Shaders' sky (vegas_sky.rs `Look::packed`); look[8].w 1 while it draws.
-    look: array<vec4<f32>, 9>,
+    look: array<vec4<f32>, 10>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> sky: SkyLight;
@@ -426,7 +427,7 @@ fn vegas_sky(dir: vec3<f32>, sd: vec3<f32>) -> vec3<f32> {
     var c = mix(mix(sky.look[3].rgb, sky.look[2].rgb, up), sky.look[4].rgb, clamp(air * (0.5 + side * 0.5), 0.0, 1.0));
     c += sky.look[5].rgb * (side * air * sky.look[6].y);
     if sky.look[4].w > 0.0 {
-        let phys = eval_physical_sky(dir, sd, sky.look[6].w) * sky.look[2].w;
+        let phys = (eval_physical_sky(dir, sd, sky.look[6].w) + sky.look[9].rgb * (1.0 - 0.45 * max(dir.y, 0.0))) * sky.look[2].w;
         let hue = min(c / max(dot(c, k), 1.0e-4), vec3(4.0));
         c = mix(c, mix(phys, hue * dot(phys, k), sky.look[3].w), sky.look[4].w);
     }
@@ -447,6 +448,27 @@ fn vegas_cloud(c: vec4<f32>, dir: vec3<f32>, sd: vec3<f32>) -> vec4<f32> {
     let through = pow(side, 20.0) * smoothstep(0.5, 1.0, 1.0 - c.a) * sun;
     let lit = max(c.rgb * mix(vec3(1.0), tint, low) + through * (4.0 * low), vec3(0.0));
     return vec4(lit * sky.look[7].x, pow(clamp(c.a, 0.0, 1.0), sky.look[7].y));
+}
+
+// Clouds lit by their shape (`UseNormals`): textures made for it hold which way a cloud faces in
+// red and green and how light it is in blue.
+@if(!BINDLESS) fn vegas_cloud_shaped(c: vec4<f32>, dir: vec3<f32>, sd: vec3<f32>) -> vec4<f32> {
+    let raw = pow(max(c.rgb / max(pbr_bindings::material.base_color.rgb, vec3(1.0e-3)), vec3(0.0)), vec3(1.0 / 2.2));
+    let flat_n = raw.xy * 2.0 - 1.0;
+    let bent = normalize(vec3(flat_n, sqrt(1.0 - saturate(dot(flat_n, flat_n)))));
+    let toward_eye = -dir;
+    let side = normalize(vec3(-toward_eye.z, 0.0, toward_eye.x) + vec3(1.0e-5, 0.0, 0.0));
+    let n = normalize(side * bent.x + cross(toward_eye, side) * bent.y + toward_eye * bent.z);
+    let toward = saturate(dot(dir, sd) * 0.5 + 0.5);
+    let sun = sky.look[5].rgb;
+    let upper = sky.look[2].rgb;
+    let round_about = upper * mix(saturate(sky.look[7].x), 1.0, raw.z) * mix(0.5, 0.7, toward);
+    let luma = dot(round_about, vec3(0.2126, 0.7152, 0.0722));
+    var lit = round_about + (dot(n, sd) * 0.5 + 0.5) * sun * (max(1.0 - luma, 0.0) * mix(0.8, 1.0, toward));
+    let away = saturate(toward * 2.0 - 1.0);
+    lit += pow(1.0 - saturate(dot(toward_eye, n)), 4.0) * away * away * saturate(n.y) * (sun + upper) * 0.2;
+    lit += pow(pow(toward, sky.look[6].z), 20.0) * smoothstep(0.5, 1.0, 1.0 - c.a) * sun;
+    return vec4(lit * pbr_bindings::material.base_color.rgb * sky.look[7].x, pow(saturate(c.a), sky.look[7].y));
 }
 
 @fragment
@@ -524,7 +546,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             // by the cloud's alpha), as in the display-value path.
             cloud_rad += night_moon_part(in.instance_index, pbr_input.material.base_color.rgb * sky.params.x, dir);
             if sky.look[8].w > 0.5 {
-                let own = vegas_cloud(vec4(base_rgb, c.a), dir, sd);
+                var own = vegas_cloud(vec4(base_rgb, c.a), dir, sd);
+                @if(!BINDLESS) if sky.look[9].w > 0.5 {
+                    own = vegas_cloud_shaped(vec4(base_rgb, c.a), dir, sd);
+                }
                 out.color = vec4(own.rgb + sky.glow.rgb + sky.glare.rgb * glare_tex * sky.look[8].y + night_moon_part(in.instance_index, base_rgb * sky.params.x, dir), own.a);
             } else {
                 out.color = vec4(cloud_rad, cloud_alpha);

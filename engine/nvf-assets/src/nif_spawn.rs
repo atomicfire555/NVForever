@@ -1858,6 +1858,14 @@ fn shape_material_inner(props: &Props, mesh: &mut Mesh, textures: &mut impl Text
         && !props.skin
         && !mesh.contains_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT)
         && diffuse.is_some_and(|t| crate::cloth_wind::is_cloth(t) && crate::cloth_wind::bake(mesh, t));
+    // Bushes, yuccas and Joshua trees too.
+    let cloth = cloth
+        || (crate::cloth_wind::plants()
+            && drawn_mesh
+            && !props.skin
+            && !mesh.contains_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT)
+            && diffuse.is_some_and(|t| crate::cloth_wind::is_plant(t))
+            && crate::cloth_wind::bake_plant(mesh));
     // Physical lighting: an eye's and skin's roughness held to their ranges, hair's to the
     // strand range under subsurface scattering; shapes without the specular flag (or hair)
     // are rough, at least 0.86, so the sky's image-based light does not gloss them [design,
@@ -1869,7 +1877,7 @@ fn shape_material_inner(props: &Props, mesh: &mut Mesh, textures: &mut impl Text
         .map(|t| textures.resolve(t))
         .filter(|k| crate::authored::key_eligible(k))
         .and_then(|k| textures.vegas_map(&k));
-    let vegas_rule = if vegas_map.is_some() { crate::vegas_materials::with_map(vegas_rule) } else { vegas_rule };
+    let vegas_rule = if vegas_map.is_some() { crate::vegas_materials::with_map(vegas_rule, diffuse.map_or("", String::as_str)) } else { vegas_rule };
     let perceptual_roughness = if vegas_rule > 0.0 {
         // The shader uses the original gloss, so skip the desert classification for these shapes.
         gloss_roughness(gloss)

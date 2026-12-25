@@ -47,6 +47,16 @@ struct Finish {
     // Vegas Shaders' light is times before its curve (vegas_level.rs `exposed`), 0 while NVForever
     // tone maps; w: the shape of the picture between black bars (0: none).
     hour: vec4<f32>,
+    // Depth of field in this view: sharp beyond, blur, bright spots, nothing nearer.
+    focus: vec4<f32>,
+    // Where the far blur starts and is full, how wide it is; w: 1 when there is any.
+    focus_far: vec4<f32>,
+    // The highlights' shape: sides, threshold, brightness, size (0: none).
+    bokeh: vec4<f32>,
+    // x: drops of blood on the lens; y: the highlights' turn, z: the most of them.
+    blood: vec4<f32>,
+    // The body camera's soft foreground: how much, nearer than what.
+    near: vec4<f32>,
 }
 
 @group(0) @binding(0) var picture: texture_2d<f32>;
@@ -330,6 +340,17 @@ fn finish(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
             let a = f32(i) * 2.39996;
             open += textureSampleLevel(picture, picture_sampler, sun_uv + vec2(cos(a), sin(a)) * (val(vv::GLARE_SUN) * sqrt((f32(i) + 0.5) / 8.0)) / vec2(aspect, 1.0), 0.0).a;
         }
+        // Behind a cloud its patch is no brighter than the sky round it (`CloudContrastLow`, `High`).
+        var disc = 0.0;
+        var ring = 0.0;
+        for (var i = 0; i < 8; i += 1) {
+            let a = f32(i) * 0.785398;
+            let way = vec2(cos(a), sin(a)) / vec2(aspect, 1.0);
+            disc += luma(textureSampleLevel(picture, picture_sampler, sun_uv + way * 0.4 * val(vv::GLARE_SUN), 0.0).rgb);
+            ring += luma(textureSampleLevel(picture, picture_sampler, sun_uv + way * (6.0 * val(vv::GLARE_SUN) + 0.05), 0.0).rgb);
+        }
+        let stands_out = disc / max(ring, 1.0e-4);
+        open *= mix(1.0, smoothstep(val(vv::GLARE_CLOUD), max(val(vv::GLARE_CLEAR), val(vv::GLARE_CLOUD) + 0.01), stands_out), select(0.0, 1.0, f.hour.z > 0.0));
         // Off the picture it cannot be measured: the glare fades as the sun leaves.
         let border = min(sun_uv, 1.0 - sun_uv);
         let visible = open / 8.0 * saturate(min(border.x, border.y) / 0.04 + 1.0);
@@ -407,6 +428,92 @@ fn finish(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     return centre + (centre - average) * (saturate(contrast * much * 2.0) * fade);
 }
 
+// How much of the body camera's soft foreground is here, 0 to 1.
+@if(LENS) fn soft_near(uv: vec2<f32>) -> f32 {
+    let d = depth_at(uv);
+    return select(0.0, 1.0 - smoothstep(f.near.y * 0.35, f.near.y, f.proj.z / max(d, 1.0e-9)), d > 0.0);
+}
+
+// How far out of focus a distance is, 0 to 1, as below.
+@if(LENS) fn out_of_focus(dist: f32, hyper: f32, focus: f32, much: f32) -> f32 {
+    let near_cut = max(min(hyper, f.focus.w), 1.0);
+    let near_plane = focus * hyper / (hyper + focus);
+    let far_plane = focus * hyper / max(hyper - focus, 0.001);
+    let near_blur = saturate((near_plane - dist) / max(near_plane, 1.0)) * saturate((dist - near_cut * 0.5) / (near_cut * 0.5));
+    let distant = saturate((dist - f.focus_far.x) / max(f.focus_far.y - f.focus_far.x, 1.0)) * min(much, 1.0);
+    return max(max(near_blur, saturate((dist - far_plane) / max(far_plane, 1.0)) * 0.8), distant);
+}
+
+// Bright lights out of focus in the shape of the lens's opening (Bokeh.comp draws a sprite for
+// each; here each place gathers the lights whose shape reaches it).
+@if(LENS) fn highlights(uv: vec2<f32>, px: vec2<f32>, size: vec2<f32>, hyper: f32, focus: f32, much: f32) -> vec3<f32> {
+    let wide = f.bokeh.w * size.y / 1080.0;
+    let taps = i32(clamp(sqrt(f.blood.z) * 1.5 * size.y / 1080.0, 32.0, 220.0));
+    let sides = f.bokeh.x;
+    let wedge = 6.2831853 / max(sides, 3.0);
+    var sum = vec3(0.0);
+    for (var k = 0; k < taps; k += 1) {
+        let a = f32(k) * 2.3999632;
+        let r = sqrt((f32(k) + 0.5) / f32(taps));
+        let at = uv + px * wide * r * vec2(cos(a), sin(a));
+        let s = show(at);
+        let lum = max(s.r, max(s.g, s.b));
+        if lum <= f.bokeh.y {
+            continue;
+        }
+        var edge = 1.0;
+        if sides >= 3.0 {
+            let w = a + f.blood.y;
+            edge = cos(wedge * 0.5) / cos(w - wedge * floor(w / wedge) - wedge * 0.5);
+        }
+        let blur = out_of_focus(far_at(at), hyper, focus, much);
+        // It stands out of what is round it, and its own shape reaches here.
+        let round_it = luma(show(at + px * vec2(5.0, 3.0)) + show(at + px * vec2(-5.0, -3.0))) * 0.5;
+        let reach = blur * edge;
+        sum += s * (smoothstep(f.bokeh.y, min(f.bokeh.y + 0.15, 1.0), lum) * smoothstep(0.02, 0.15, lum - round_it) * (1.0 - smoothstep(reach - 0.08, reach, r)) * step(0.05, blur) * (0.7 + 0.5 * r));
+    }
+    return sum * (f.bokeh.z * 6.0 / f32(taps));
+}
+
+// Drops of blood on the camera (BloodJets.comp's lens pass): each clings, runs a little, thins
+// and dries; the picture bends in it and shows through at its rim. nvforever vegas_marks.rs `LENS`.
+@if(LENS) fn splashed(seen: vec3<f32>, uv: vec2<f32>, size: vec2<f32>) -> vec3<f32> {
+    let aspect = size.x / size.y;
+    var colour = seen;
+    for (var i = 0u; i < u32(f.blood.x); i += 1u) {
+        let at = globals.vegas.marks[401u + 2u * i];
+        let how = globals.vegas.marks[402u + 2u * i];
+        let age = saturate(how.x);
+        // It runs fast at first and then hangs.
+        let run = how.y * (1.0 - exp(-age * 3.5));
+        let d = vec2((uv.x - at.x) * aspect, uv.y - at.y);
+        let wander = 0.0012 * sin(uv.y * 160.0 + at.w * 9.0);
+        let along = clamp(d.y, 0.0, run);
+        let thin = mix(1.0, 0.42, saturate(1.0 - along / max(run, 1.0e-4)) * step(1.0e-4, run));
+        let ragged = 1.0 + 0.12 * sin(atan2(d.y - run, d.x) * 3.0 + at.w * 7.0);
+        let body = length(vec2(d.x - wander, d.y - run)) / (at.z * ragged);
+        let trail = length(vec2(d.x - wander, d.y - along)) / (at.z * thin * 0.8);
+        let r = min(body, trail);
+        if r > 1.15 {
+            continue;
+        }
+        let gone = 1.0 - smoothstep(0.65, 1.0, age);
+        let cover = (1.0 - smoothstep(0.86, 1.08, r)) * gone;
+        let n = how.z;
+        let blood = shown(vec3(f32(u32(n) & 255u), f32((u32(n) >> 8u) & 255u), f32((u32(n) >> 16u) & 255u)) * (0.25 / 255.0));
+        // The middle is thick; the rim lets the bent picture through, reddened.
+        let bent = show(uv - vec2(d.x / aspect, d.y - run) * 0.9);
+        let thick = saturate(1.25 - r * r * 0.75) * mix(0.93, 0.70, age);
+        let red = bent * normalize(blood + 0.02) * 0.9;
+        var drop = mix(red, blood * (0.75 + 0.35 * (1.0 - r)), thick);
+        // A glint high on it while it is wet.
+        let shine = length((vec2(d.x, d.y - run) / at.z) - vec2(-0.32, -0.38));
+        drop += vec3(0.55, 0.45, 0.45) * (1.0 - smoothstep(0.05, 0.22, shine)) * (1.0 - age) * step(body, 1.0);
+        colour = mix(colour, drop, cover);
+    }
+    return colour;
+}
+
 @if(LENS) @fragment
 fn finish(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let size = vec2<f32>(textureDimensions(picture));
@@ -429,19 +536,19 @@ fn finish(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     if val(vv::SHARP_ON) > 0.5 && dist < reach {
         colour = sharpened(centre, uv, px, pow(saturate((reach - dist) / reach), 4.0));
     }
-    if val(vv::FOCUS_ON) > 0.5 {
-        let hyper = max(val(vv::FOCUS_REACH) * 1000.0, 1.0);
+    if f.focus_far.w > 0.5 {
+        let hyper = max(f.focus.x, 1.0);
         let focus = select(min(far_at(vec2(0.5)), hyper), f.lens.y, f.lens.y > 0.0);
-        let near_cut = max(min(hyper, val(vv::FOCUS_NEAR)), 1.0);
+        let near_cut = max(min(hyper, f.focus.w), 1.0);
         let near_plane = focus * hyper / (hyper + focus);
         let far_plane = focus * hyper / max(hyper - focus, 0.001);
         let near_blur = saturate((near_plane - dist) / max(near_plane, 1.0)) * saturate((dist - near_cut * 0.5) / (near_cut * 0.5));
         let focused = max(near_blur, saturate((dist - far_plane) / max(far_plane, 1.0)) * 0.8);
         let much = f.lens.z;
-        let distant = saturate((dist - val(vv::FOCUS_FAR_FROM)) / max(val(vv::FOCUS_FAR_TO) - val(vv::FOCUS_FAR_FROM), 1.0)) * min(much, 1.0);
+        let distant = saturate((dist - f.focus_far.x) / max(f.focus_far.y - f.focus_far.x, 1.0)) * min(much, 1.0);
         let amount = saturate(max(focused, distant));
         if amount > 0.0 {
-            let radius = max(focused * val(vv::FOCUS_MUCH) * 6.0, distant * val(vv::FOCUS_FAR_WIDE) * max(much, 1.0) * 1.5) * size.y / 1080.0;
+            let radius = max(focused * f.focus.y * 6.0, distant * f.focus_far.z * max(much, 1.0) * 1.5) * size.y / 1080.0;
             var sum = centre;
             var bright = centre;
             var weight = 1.0;
@@ -456,7 +563,10 @@ fn finish(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
                 bright = select(bright, s, ahead > 0.5 && luma(s) > luma(bright));
             }
             sum /= weight;
-            colour = mix(colour, mix(sum, bright, select(0.0, 0.6 * focused, luma(bright) > val(vv::FOCUS_BRIGHT))), amount);
+            colour = mix(colour, mix(sum, bright, select(0.0, 0.6 * focused, luma(bright) > f.focus.z)), amount);
+        }
+        if f.bokeh.w > 0.0 {
+            colour += highlights(uv, px, size, hyper, focus, much);
         }
     }
     if any(f.hurt.xyz > vec3(0.0)) {
@@ -469,6 +579,25 @@ fn finish(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
             let q = in.uv - 0.5;
             colour *= saturate(pow(1.0 - dot(q, q), f.hurt.z) + f.hurt.w);
         }
+    }
+    // The body camera is focused far off: hands and gun are soft (`NearBlur`). (`depth_at`
+    // gives what is held its own distance back.)
+    if f.near.x > 0.0 {
+        let own = soft_near(in.uv);
+        if own > 0.01 {
+            let wide = own * f.near.x * 5.0 * size.y / 1080.0;
+            var sum = vec4(colour, 1.0);
+            for (var i = 0; i < 10; i += 1) {
+                let a = f32(i) * 2.39996;
+                let at = in.uv + vec2(cos(a), sin(a)) * (wide * sqrt((f32(i) + 0.5) / 10.0)) * px;
+                let w = soft_near(at) + 0.05;
+                sum += vec4(show(at) * w, w);
+            }
+            colour = mix(colour, sum.rgb / sum.w, saturate(own * 2.0));
+        }
+    }
+    if f.blood.x > 0.0 {
+        colour = splashed(colour, in.uv, size);
     }
     colour = max(colour + glint * vec3(0.85, 0.85, 1.0), vec3(0.0));
     return vec4(light_of(colour), textureSampleLevel(picture, picture_sampler, in.uv, 0.0).a);
@@ -527,6 +656,37 @@ fn finish(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     );
 }
 
+// Stepped edges blended along themselves and lone pixels brought to what is round them
+// (DitherBuster.fx.hlsl).
+@if(GRADE) fn steadied(c: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
+    let px = 1.0 / vec2<f32>(textureDimensions(picture));
+    let up = shown(textureSampleLevel(picture, picture_sampler, uv - vec2(0.0, px.y), 0.0).rgb);
+    let down = shown(textureSampleLevel(picture, picture_sampler, uv + vec2(0.0, px.y), 0.0).rgb);
+    let left = shown(textureSampleLevel(picture, picture_sampler, uv - vec2(px.x, 0.0), 0.0).rgb);
+    let right = shown(textureSampleLevel(picture, picture_sampler, uv + vec2(px.x, 0.0), 0.0).rgb);
+    let round = vec4(luma(up), luma(down), luma(left), luma(right));
+    let own = luma(c);
+    let slope = vec2(round.w - round.z, round.y - round.x);
+    let steep = length(slope);
+    var out = c;
+    let least = pow(0.002, val(vv::STEADY_MASK));
+    if steep > least {
+        let along = vec2(-slope.y, slope.x) / steep * px * val(vv::STEADY_WIDE);
+        let near = shown(textureSampleLevel(picture, picture_sampler, uv + along * 0.5, 0.0).rgb) + shown(textureSampleLevel(picture, picture_sampler, uv - along * 0.5, 0.0).rgb);
+        let far = shown(textureSampleLevel(picture, picture_sampler, uv + along, 0.0).rgb) + shown(textureSampleLevel(picture, picture_sampler, uv - along, 0.0).rgb);
+        out = mix(c, (c + near + far * 0.5) / 4.0, saturate((steep - least) / max(least * 2.0, 1.0e-3)));
+    }
+    let threshold = val(vv::STEADY_DOTS);
+    if threshold > 0.0 {
+        let above = min(min(own - round.x, own - round.y), min(own - round.z, own - round.w));
+        let below = min(min(round.x - own, round.y - own), min(round.z - own, round.w - own));
+        let lone = max(above, below);
+        let soft = val(vv::STEADY_SOFT) * threshold;
+        out = mix(out, (up + down + left + right) * 0.25, smoothstep(threshold - soft - 1.0e-4, threshold + soft, lone));
+    }
+    return mix(c, out, val(vv::STEADY_MUCH));
+}
+
 @if(GRADE) @fragment
 fn finish(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let scene = textureLoad(picture, vec2<i32>(in.position.xy), 0);
@@ -538,7 +698,10 @@ fn finish(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         c.r = shown(textureSampleLevel(picture, picture_sampler, in.uv - split, 0.0).rgb).r;
         c.b = shown(textureSampleLevel(picture, picture_sampler, in.uv + split, 0.0).rgb).b;
     }
-    if val(vv::LUT_ON) > 0.5 {
+    if val(vv::STEADY_ON) > 0.5 {
+        c = steadied(c, in.uv);
+    }
+    if val(vv::LUT_ON) > 0.5 && val(vv::LUT_BEFORE) < 0.5 {
         // LUT.frag; what is over-bright keeps by how much.
         let over = select(1.0, max(1.0, max(c.r, max(c.g, c.b))), val(vv::LUT_BRIGHT) > 0.5);
         c = mix(c, tabled(saturate(c / over)) * over, val(vv::LUT_MUCH));

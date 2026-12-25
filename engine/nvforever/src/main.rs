@@ -84,16 +84,21 @@ mod codemod_world_builder;
 mod codemod_render_fx;
 #[cfg(test)]
 mod vegas_gpu_tests;
+mod vegas_blades;
+mod vegas_blood;
 mod vegas_cloth;
 mod vegas_clouds;
+mod vegas_coats;
 mod vegas_drops;
 mod vegas_finish;
 mod vegas_grass;
+mod vegas_grid;
 mod vegas_lamps;
 mod vegas_level;
 mod vegas_light;
 mod vegas_look;
 mod vegas_lut;
+mod vegas_marks;
 mod vegas_menu;
 mod vegas_overlap;
 mod vegas_particles;
@@ -2967,7 +2972,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         clusters.gpu_clustering = None;
         info!("lights: clustered on the CPU (GPU clustering made new buffers every frame)");
     })
-    .add_plugins((vegas_settings::VegasSettingsPlugin, vegas_cloth::VegasClothPlugin, vegas_grass::VegasGrassPlugin, vegas_weather::VegasWeatherPlugin))
+    .add_plugins((vegas_settings::VegasSettingsPlugin, vegas_cloth::VegasClothPlugin, vegas_grass::VegasGrassPlugin, vegas_weather::VegasWeatherPlugin, vegas_marks::VegasMarksPlugin, vegas_blood::VegasBloodPlugin, vegas_coats::VegasCoatsPlugin))
     .add_plugins(grass::GrassPlugin(grass::GrassConfig {
         enabled: !args.no_grass,
         fade_start: args.grass_distance.max(0.0),

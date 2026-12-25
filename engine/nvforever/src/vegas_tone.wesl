@@ -26,11 +26,23 @@ struct Tone {
     // x: the brightness its contrast turns about; y: where GlowBoost starts, in the picture's
     // light; z: the exposure.
     look: vec4<f32>,
+    // The eye (`Exposure.Main` Mode 1): the light the weather sends, as XYZ by its weights; w: how
+    // bright the sky is (a power of two).
+    lights: vec4<f32>,
+    // x: the brightness past which it does not adapt (a power of two); y: how much the sky counts;
+    // z: how much of the exposure, w: of the light's colour.
+    eye: vec4<f32>,
+    // x: the light's tint off white's own line; y: the day's share of the colour tables.
+    tables: vec4<f32>,
 }
 @group(0) @binding(4) var<uniform> tone: Tone;
 @group(0) @binding(5) var<uniform> view: View;
 // The picture's brightness as the eye has grown used to it.
 @group(0) @binding(6) var metered: texture_2d<f32>;
+
+// The colour tables, while they come before the curve.
+@if(TABLES) @group(1) @binding(0) var night_table: texture_3d<f32>;
+@if(TABLES) @group(1) @binding(1) var day_table: texture_3d<f32>;
 
 fn val(i: u32) -> f32 {
     return globals.vegas.values[i / 4u][i % 4u];
@@ -51,21 +63,104 @@ fn tap(uv: vec2<f32>) -> vec3<f32> {
     vec2(0.962340, -0.194983), vec2(0.473434, -0.480026), vec2(0.519456, 0.767022), vec2(0.185461, -0.893124),
     vec2(0.507431, 0.064425), vec2(0.896420, 0.412458), vec2(-0.321940, -0.932615), vec2(-0.791559, -0.597710),
 );
-@if(METER) @fragment
-fn tone_pass(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
-    var sum = vec3(0.0);
-    for (var y = 0; y < 10; y += 1) {
-        for (var x = 0; x < 10; x += 1) {
-            sum += tap((vec2(f32(x), f32(y)) + 0.5) / 10.0);
+// The mean of the picture without its darkest and brightest places.
+@if(METER) fn kept() -> f32 {
+    const SIDE: i32 = 14;
+    var lum = array<f32, 196>();
+    for (var i = 0; i < SIDE * SIDE; i += 1) {
+        lum[i] = luma(tap((vec2(f32(i % SIDE), f32(i / SIDE)) + 0.5) / f32(SIDE)));
+    }
+    let n = f32(SIDE * SIDE);
+    let low = n * val(vv::METER_CUT_LOW) / 100.0;
+    let high = max(n * (1.0 - val(vv::METER_CUT_HIGH) / 100.0), low + 1.0);
+    var sum = 0.0;
+    var count = 0.0;
+    for (var i = 0; i < SIDE * SIDE; i += 1) {
+        var under = 0.0;
+        for (var k = 0; k < SIDE * SIDE; k += 1) {
+            under += select(0.0, 1.0, lum[k] < lum[i] || (lum[k] == lum[i] && k < i));
+        }
+        if under >= low && under < high {
+            sum += lum[i];
+            count += 1.0;
         }
     }
-    var round = ROUND;
-    for (var i = 0; i < 12; i += 1) {
-        sum += tap(0.5 + round[i]);
+    return sum / max(count, 1.0);
+}
+
+@if(METER) fn xyz(c: vec3<f32>) -> vec3<f32> {
+    return vec3(dot(c, vec3(0.4124564, 0.3575761, 0.1804375)), dot(c, vec3(0.2126729, 0.7151522, 0.0721750)), dot(c, vec3(0.0193339, 0.1191920, 0.9503041)));
+}
+
+// GT7Adaptation.hlsl: a quick stage (the pupil) within a slow one (the eye's own chemistry), and
+// the colour temperature of the light. `was`: quick, slow, unused, temperature (a million over
+// kelvin; under 50 nothing yet).
+@if(METER) fn eye(was: vec4<f32>) -> vec4<f32> {
+    let limit = tone.eye.x;
+    var places = array<vec3<f32>, 100>();
+    var total = 0.0;
+    for (var i = 0; i < 100; i += 1) {
+        places[i] = tap((vec2(f32(i % 10), f32(i / 10)) + 0.5) / 10.0) * tone.levels.z;
+        total += log2(max(luma(places[i]), 1.0e-4));
     }
-    let now = min(luma(sum) / 112.0 * tone.levels.z, 1000.0);
+    let mean = total / 100.0;
+    var measured = 0.0;
+    var colour = vec3(0.0);
+    for (var i = 0; i < 100; i += 1) {
+        // What stands far off the rest counts no more than so.
+        let y = max(luma(places[i]), 1.0e-4);
+        let held = clamp(log2(y), mean - 3.0, mean + 1.5);
+        measured += held / 100.0;
+        colour += xyz(places[i] * (exp2(held) / y)) / 100.0;
+    }
+    measured = mix(measured, min(tone.lights.w, limit + 3.5) - 1.1, tone.eye.y);
+    let dt = clamp(globals.delta_time, 0.0, 0.25);
+    let dark = limit - 3.0;
+    let begun = was.a > 50.0;
+    let slow_to = clamp(measured, dark, limit);
+    var slow = select(slow_to, was.g, begun);
+    slow += (slow_to - slow) * (1.0 - exp(-dt / select(600.0, 90.0, slow_to > slow)));
+    let quick_to = clamp(measured, max(slow - 2.0, dark), min(slow + 2.0, limit));
+    var quick = select(slow, was.r, begun);
+    quick += (quick_to - quick) * (1.0 - exp(-dt / select(1.5, 0.4, quick_to > quick)));
+    let white = vec3(0.95045, 1.0, 1.08905) * 0.02;
+    let sum = colour * 0.25 + tone.lights.xyz + white;
+    let xy = mix(sum.xy / max(sum.x + sum.y + sum.z, 1.0e-6), vec2(0.31271, 0.32902), 0.30);
+    let n = (xy.x - 0.3320) / (0.1858 - xy.y);
+    let to = 1.0e6 / clamp(((449.0 * n + 3525.0) * n + 6823.3) * n + 5520.33, 2500.0, 10000.0);
+    var warm = select(to, was.a, begun);
+    warm += (to - warm) * (1.0 - exp(-dt / 3.0));
+    // Steps finer than the picture's numbers still add up: rounded up or down by chance.
+    let chance = fract(sin(vec4(0.0, 1.7, 0.0, 3.1) * 12.9898 + (globals.time + 0.37) * 78.233) * 43758.5453);
+    let state = vec4(quick, slow, 0.0, warm);
+    let grain = exp2(floor(log2(max(abs(state), vec4(6.104e-5)))) - 10.0);
+    return floor(state / grain + chance) * grain;
+}
+
+@if(METER) @fragment
+fn tone_pass(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let was = textureLoad(metered, vec2(0), 0);
-    if was.a < 0.5 {
+    if val(vv::METER_MODE) > 0.5 {
+        return eye(was);
+    }
+    var now = 0.0;
+    if val(vv::METER_COUNT) > 0.5 {
+        now = min(kept() * tone.levels.z, 1000.0);
+    } else {
+        var sum = vec3(0.0);
+        for (var y = 0; y < 10; y += 1) {
+            for (var x = 0; x < 10; x += 1) {
+                sum += tap((vec2(f32(x), f32(y)) + 0.5) / 10.0);
+            }
+        }
+        var round = ROUND;
+        for (var i = 0; i < 12; i += 1) {
+            sum += tap(0.5 + round[i]);
+        }
+        now = min(luma(sum) / 112.0 * tone.levels.z, 1000.0);
+    }
+    // (Past 50 the eye wrote it.)
+    if was.a < 0.5 || was.a > 50.0 {
         return vec4(now, now, 0.0, 1.0);
     }
     let mean = (now + 7.0 * was.r) / 8.0;
@@ -81,6 +176,13 @@ fn tone_pass(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
 // Bright lights count more (GlowBoost).
 @if(FIRST) fn bright(uv: vec2<f32>) -> vec3<f32> {
     let c = tap(uv);
+    if val(vv::BLOOM_ON) < 0.5 {
+        // The older one's bright pass, on the picture as it is stored (BloomLegacy.fx.hlsl).
+        var old = pow(max(c * tone.levels.z, vec3(0.0)), vec3(1.0 / 2.2)) * val(vv::OLD_BLOOM_MIDDLE) / (val(vv::OLD_BLOOM_LUMA) + 0.001);
+        let white = max(val(vv::OLD_BLOOM_WHITE), 0.01);
+        old = old * (1.0 + old / (white * white)) - 5.0;
+        return max(old / (10.0 + max(old, vec3(0.0))), vec3(0.0));
+    }
     let boost = val(vv::BLOOM_BOOST);
     if boost <= 0.0 {
         return stored(c);
@@ -133,7 +235,8 @@ fn tone_pass(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let o = 0.75 / vec2<f32>(textureDimensions(picture));
     let wide = (tap(in.uv + vec2(-o.x, o.y)) + tap(in.uv + o) + tap(in.uv - o) + tap(in.uv + vec2(o.x, -o.y))) * 0.25;
     let here = textureSampleLevel(other, picture_sampler, in.uv, 0.0).rgb;
-    let share = val(vv::BLOOM_MIX);
+    // (The older one is one narrow blur.)
+    let share = select(0.35, val(vv::BLOOM_MIX), val(vv::BLOOM_ON) > 0.5);
     return vec4(select(wide * tone.levels.x + here, mix(here, wide, share), share > 0.0), 1.0);
 }
 
@@ -323,10 +426,62 @@ fn tone_pass(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     if val(vv::METER_ON) < 0.5 {
         return 1.0;
     }
+    if val(vv::METER_MODE) > 0.5 {
+        let state = textureLoad(metered, vec2(0), 0);
+        return select(1.0, exp2(max(tone.eye.x - state.r, 0.0) * tone.eye.z), state.a > 50.0);
+    }
     let mean = max(textureLoad(metered, vec2(0), 0).g, max(val(vv::METER_FLOOR), 1.0e-6));
     let middle = max(val(vv::METER_MIDDLE), 1.0e-6);
     let factor = (max(log(mean / middle), 0.0) + 1.0) / (max(log(middle / mean), 0.0) + 1.0);
     return mix(1.0, 1.0 / factor, val(vv::METER_MUCH));
+}
+
+// The light's own colour taken for white (GT7Adaptation.hlsl `GT7WhiteBalance`): from its
+// temperature and its tint to daylight's, as the eye's three cones see them.
+@if(TONE) fn planck(t: f32) -> vec2<f32> {
+    return vec2(
+        (0.860117757 + 1.54118254e-4 * t + 1.28641212e-7 * t * t) / (1.0 + 8.42420235e-4 * t + 7.08145163e-7 * t * t),
+        (0.317398726 + 4.22806245e-5 * t + 4.20481691e-8 * t * t) / (1.0 - 2.89741816e-5 * t + 1.61456053e-7 * t * t),
+    );
+}
+
+@if(TONE) fn cones(xy: vec2<f32>) -> vec3<f32> {
+    let c = vec3(xy.x / xy.y, 1.0, (1.0 - xy.x - xy.y) / xy.y);
+    return vec3(dot(c, vec3(0.8951, 0.2664, -0.1614)), dot(c, vec3(-0.7502, 1.7135, 0.0367)), dot(c, vec3(0.0389, -0.0685, 1.0296)));
+}
+
+@if(TONE) fn balanced(c: vec3<f32>) -> vec3<f32> {
+    let much = tone.eye.w;
+    if val(vv::METER_ON) < 0.5 || val(vv::METER_MODE) < 0.5 || much <= 0.0 {
+        return c;
+    }
+    let warm = textureLoad(metered, vec2(0), 0).a;
+    if warm <= 50.0 {
+        return c;
+    }
+    let t = 1.0e6 / warm;
+    let along = planck(t * 1.01) - planck(t * 0.99);
+    var off = normalize(vec2(-along.y, along.x));
+    off = select(off, -off, off.y < 0.0);
+    let uv = planck(t) + tone.tables.x * off;
+    let d = 2.0 * uv.x - 8.0 * uv.y + 4.0;
+    let day = vec2(0.31271, 0.32902);
+    let ratio = cones(day) / cones(mix(day, vec2(3.0 * uv.x, 2.0 * uv.y) / d, much));
+    let from_rgb = mat3x3(vec3(0.4124564, 0.2126729, 0.0193339), vec3(0.3575761, 0.7151522, 0.1191920), vec3(0.1804375, 0.0721750, 0.9503041));
+    let to_rgb = mat3x3(vec3(3.2404542, -0.9692660, 0.0556434), vec3(-1.5371385, 1.8760108, -0.2040259), vec3(-0.4985314, 0.0415560, 1.0572252));
+    let to_cones = mat3x3(vec3(0.8951, -0.7502, 0.0389), vec3(0.2664, 1.7135, -0.0685), vec3(-0.1614, 0.0367, 1.0296));
+    let from_cones = mat3x3(vec3(0.9869929, 0.4323053, -0.0085287), vec3(-0.1470543, 0.5183603, 0.0400428), vec3(0.1599627, 0.0492912, 0.9684867));
+    return max(to_rgb * (from_cones * ((to_cones * (from_rgb * c)) * ratio)), vec3(0.0));
+}
+
+@if(TABLES) fn tabled(c: vec3<f32>) -> vec3<f32> {
+    let a = f32(textureDimensions(night_table).x);
+    let b = f32(textureDimensions(day_table).x);
+    return mix(
+        textureSampleLevel(night_table, picture_sampler, (c * (a - 1.0) + 0.5) / a, 0.0).rgb,
+        textureSampleLevel(day_table, picture_sampler, (c * (b - 1.0) + 0.5) / b, 0.0).rgb,
+        tone.tables.y,
+    );
 }
 
 @if(TONE) @fragment
@@ -336,7 +491,13 @@ fn tone_pass(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     // In Vegas Shaders' units while its curve is on.
     let unit = adapted() * select(1.0, tone.levels.z, mapping);
     let deeper = val(vv::MAP_IN) / 2.2;
-    var c = clamp(scene.rgb * unit, vec3(0.0), vec3(65000.0));
+    var c = clamp(balanced(scene.rgb) * unit, vec3(0.0), vec3(65000.0));
+    @if(TABLES) if val(vv::LUT_ON) > 0.5 && val(vv::LUT_BEFORE) > 0.5 {
+        // LUT.fx.hlsl on the light itself, in display values as the game's picture holds it.
+        let seen = pow(c, vec3(1.0 / 2.2));
+        let over = select(1.0, max(1.0, max(seen.r, max(seen.g, seen.b))), val(vv::LUT_BRIGHT) > 0.5);
+        c = pow(mix(seen, tabled(saturate(seen / over)) * over, val(vv::LUT_MUCH)), vec3(2.2));
+    }
     if mapping {
         // Linearization, then the weather's own colour and tint.
         if deeper != 1.0 {
@@ -351,6 +512,15 @@ fn tone_pass(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
             bloom = pow(bloom, vec3(2.2));
         }
         c = mix(c, bloom * unit * val(vv::BLOOM_MUCH), saturate(val(vv::BLOOM_BLEND)));
+    }
+    if val(vv::BLOOM_ON) < 0.5 && val(vv::OLD_BLOOM_ON) > 0.5 {
+        let glow = saturate(textureSampleLevel(other, picture_sampler, in.uv, 0.0).rgb);
+        let lit = max(mix(vec3(luma(glow)), glow, val(vv::OLD_BLOOM_COLOUR)), vec3(0.0)) * val(vv::OLD_BLOOM_MUCH);
+        let stored = pow(c, vec3(1.0 / 2.2));
+        var under = max(mix(vec3(luma(stored)), stored, val(vv::OLD_BLOOM_SCENE_COLOUR)), vec3(0.0)) * val(vv::OLD_BLOOM_SCENE);
+        // Darker where it glows, against the brightest there is.
+        under *= max(max(under, vec3(1.0)) - lit, vec3(0.0));
+        c = pow(under + lit, vec3(2.2));
     }
     if !mapping {
         return vec4(c, scene.a);

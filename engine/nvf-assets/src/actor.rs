@@ -1804,6 +1804,8 @@ pub struct LimbShape {
     /// Its own inverse bind poses (skinned shapes), one per bone: a cut shape is given
     /// these and its anchored copies (`sever_mesh`'s `anchors`).
     pub binds: Option<Handle<SkinnedMeshInverseBindposes>>,
+    /// Its colour texture, as the model names it (nvforever vegas_coats.rs).
+    pub texture: Option<String>,
 }
 
 pub fn spawn_parts(commands: &mut Commands, skel: &PreparedSkeleton, parts: &[PartUse], out: &mut SpawnedActor) {
@@ -1832,7 +1834,7 @@ pub fn spawn_parts(commands: &mut Commands, skel: &PreparedSkeleton, parts: &[Pa
                 Some((_, names)) => names.clone(),
                 None => vec![u.part.attach_bone().to_string()],
             };
-            let limb = LimbShape { cap: s.cap, partitions: s.partitions.clone(), cpu: s.cpu.clone(), bones, binds: s.skin.as_ref().map(|(b, _)| b.clone()) };
+            let limb = LimbShape { cap: s.cap, partitions: s.partitions.clone(), cpu: s.cpu.clone(), bones, binds: s.skin.as_ref().map(|(b, _)| b.clone()), texture: s.props.textures.first().cloned() };
             let mesh = u.meshes.get(i).cloned().flatten().unwrap_or_else(|| s.mesh.clone());
             let material = u.materials.get(i).cloned().unwrap_or_else(|| s.material.clone());
             if matches!((&s.skin, &joints), (Some(_), None)) {

@@ -20,6 +20,7 @@ import package::{
     ssr::raymarch,
 };
 import package::render::mesh_view_bindings::globals;
+@if(NVF_VEGAS_FRAME) import nvf_assets::vegas_values as nvf_shade_values;
 import package::render::view_transformations::{position_world_to_ndc};
 import bevy_render::maths::{E, powsafe};
 // NVForever light loop hooks (#6219; engine/vendor/README.md, bevy_pbr "Light loop hooks"):
@@ -497,6 +498,15 @@ fn apply_pbr_lighting(
     return nvf_apply_pbr_lighting(in, vec2(1.0));
 }
 
+// How much of the lamps' light a surface takes, set before the call (grass).
+@if(NVF_VEGAS_FRAME) var<private> nvf_lamp_share: f32 = 1.0;
+
+// NVForever, Vegas Shaders' menu (`ShadowsInteriors.Forward` Strength): how dark lamps' shadows are.
+@if(NVF_VEGAS_FRAME) fn nvf_vegas_shade(shadow: f32) -> f32 {
+    let much = view_bindings::globals.vegas.values[nvf_shade_values::LAMP_SHADE_MUCH / 4u][nvf_shade_values::LAMP_SHADE_MUCH % 4u];
+    return select(mix(1.0, max(shadow, 0.0), much), shadow, much >= 1.0);
+}
+
 // NVForever: Bevy's apply_pbr_lighting with the game's hooks, and the display-value sum's
 // weights of the ambient and the direct light (x, y; nvforever grass, the one caller with
 // others).
@@ -720,6 +730,7 @@ fn nvf_apply_pbr_lighting(
     @if(NVF_LIGHTS_RT_SHADOWS && NVF_RT_SHADOWS && FIRST_PERSON_DEPTH)
     let nvf_rt_vis = vec4<f32>(1.0);
 
+    @if(NVF_VEGAS_FRAME) let nvf_before_lamps = direct_light;
     // Point lights (direct)
     for (var i: u32 = clusterable_object_index_ranges.first_point_light_index_offset;
             i < clusterable_object_index_ranges.first_spot_light_index_offset;
@@ -758,6 +769,7 @@ fn nvf_apply_pbr_lighting(
                 // NVForever held light shadow maps: by its weight, under 0 past a weight of
                 // 1 (shadows.wesl `nvf_weigh_shadow`); the sums below take it as they need.
                 shadow = shadows::nvf_fetch_point_shadow_weighed(light_id, in.world_position, in.world_normal, in.frag_coord.xy);
+                @if(NVF_VEGAS_FRAME) shadow = nvf_vegas_shade(shadow);
             }
         }
         // NVForever RT lamp shadows (nvforever rt_shadows.rs): a slotted lamp's ray-traced
@@ -954,6 +966,7 @@ fn nvf_apply_pbr_lighting(
                     view_bindings::clustered_lights.data[light_id].shadow_map_near_z,
                     in.frag_coord.xy,
                 );
+                @if(NVF_VEGAS_FRAME) shadow = nvf_vegas_shade(shadow);
             }
         }
         // NVForever RT lamp shadows (nvforever rt_shadows.rs): a slotted lamp's ray-traced
@@ -1111,6 +1124,9 @@ fn nvf_apply_pbr_lighting(
         transmitted_light += transmitted_light_contrib * transmitted_shadow;
 }
     }
+
+    // Vegas Shaders' `[Shaders.Grass.Lights]` (nvforever grass.wesl): the lamps' share.
+    @if(NVF_VEGAS_FRAME) direct_light = nvf_before_lamps + (direct_light - nvf_before_lamps) * nvf_lamp_share;
 
     // NVForever sun visibility: what the debug view shows (nvforever sun_visibility.rs).
     @if(NVF_SUN_VISIBILITY)

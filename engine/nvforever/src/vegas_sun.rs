@@ -17,13 +17,22 @@ const LUMA: Vec3 = Vec3::new(0.2126, 0.7152, 0.0722);
 pub fn direction(c: &Climate, hour: f32) -> [f32; 3] {
     let [east, _, height] = sun_direction(c, hour, 0.0);
     let (up, south) = P::SunNoon.v().to_radians().sin_cos();
-    [east, -height * south, height * up]
+    let (sin, cos) = P::SunTurn.v().to_radians().sin_cos();
+    let north = -height * south;
+    [east * cos + north * sin, north * cos - east * sin, height * up]
+}
+
+/// Whether the sun goes that way: with the row `on` and its arc (`PhysicalSunArc`), or always
+/// (`RealSunPath`).
+pub fn arcs(on: bool) -> bool {
+    (on && P::SunArc.on()) || P::SunPath.on()
 }
 
 /// The line the sun turns about (game space), for the shadow maps (`sky::aim_sun`).
 pub fn axis() -> Vec3 {
     let (up, south) = P::SunNoon.v().to_radians().sin_cos();
-    Vec3::new(0.0, up, south)
+    let (sin, cos) = P::SunTurn.v().to_radians().sin_cos();
+    Vec3::new(up * sin, up * cos, south)
 }
 
 /// How overcast a weather is and whether it is a dust storm (`SampleSkyWeatherFactors`).
@@ -41,6 +50,9 @@ fn cover(w: &Weather) -> (f32, f32) {
 
 /// The weather now, across its fade: overcast and dust, 0 to 1. Thick fog counts as overcast.
 fn weather(sky: &SkyState) -> (f32, f32) {
+    if !P::SunClouded.on() {
+        return (0.0, 0.0);
+    }
     let (now, fade) = (cover(&sky.weather), sky.look.fade);
     let (overcast, dust) = match &sky.look.prev {
         Some(p) => {
@@ -55,6 +67,7 @@ fn weather(sky: &SkyState) -> (f32, f32) {
 
 /// How clear it is: what the cloud leaves of the direct light's effects.
 fn clear(overcast: f32, raining: bool) -> f32 {
+    let raining = raining && P::SunClouded.on();
     (1.0 - (overcast * 0.72).max(if raining { 0.85 } else { 0.0 })).clamp(0.15, 1.0)
 }
 
@@ -93,7 +106,7 @@ pub fn sunlight(sky: &SkyState) -> Vec3 {
     }
     let night = smoothstep(0.0, 1.0, (0.48 - day) / 0.36);
     // (A night without a moon keeps the light its weather gives.)
-    if night > 0.0 && sky.climate.has_moon() {
+    if night > 0.0 && sky.climate.has_moon() && P::MoonOn.on() {
         let moon = moon_now(sky);
         let scale = 1.0 + (moon.scale - 1.0) * night;
         out = out.dot(LUMA) * scale * hue.lerp(moon.hue, moon.lean);
@@ -141,10 +154,15 @@ fn moon(y: f32, lit: f32, day: f32, overcast: f32, dust: f32, raining: bool) -> 
     Moon { strength: by_day + (strength * P::MoonStrength.v() - by_day) * night, hue, lean: 0.65 * night * risen, scale, seen: seen * night, disc: disc / disc.dot(LUMA).max(1e-4) }
 }
 
+/// How much moonlight there is now, 0 to 1.
+pub fn moon_share(sky: &SkyState) -> f32 {
+    moon_now(sky).seen
+}
+
 /// The moon over `sky` now.
 pub fn moon_now(sky: &SkyState) -> Moon {
     // A night without a moon keeps the light its weather gives (Vegas Shaders leaves 0.08 of it).
-    if !sky.climate.has_moon() {
+    if !sky.climate.has_moon() || !P::MoonOn.on() {
         let night = smoothstep(0.0, 1.0, (0.48 - day_factor(&sky.climate, sky.sun_light_hour())) / 0.36);
         return Moon { strength: P::SunStrength.v() + (P::MoonStrength.v() - P::SunStrength.v()) * night, hue: Vec3::ONE, lean: 0.0, scale: 1.0, seen: 0.0, disc: Vec3::ONE };
     }

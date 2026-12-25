@@ -15,7 +15,7 @@
 //!   effect's `Status` in an old file is told by [`switches`] when it is brought in.
 use bevy::prelude::*;
 use bevy::render::globals::{VegasFrame, VEGAS_FOURS};
-use nvf_assets::vegas_values::{Kind, P, ALL, ENGINES, FOURS, PARTS};
+use nvf_assets::vegas_values::{said, say, Kind, P, ALL, ENGINES, FOURS, PARTS, WORDS};
 #[cfg(test)]
 use nvf_assets::vegas_values::{Turns, PAGES};
 use std::path::{Path, PathBuf};
@@ -37,6 +37,8 @@ pub struct VegasSettings {
     /// The colour tables' files (vegas_lut.rs): by day, by night, indoors.
     pub luts: [String; 3],
     kept_luts: [String; 3],
+    /// The words (`vegas_values::WORDS`) as last read or written.
+    kept_words: Vec<String>,
     /// Counts the menu's changes: the values are looked at again only then.
     pub changes: u32,
 }
@@ -49,10 +51,15 @@ fn now() -> Vec<[f32; PARTS]> {
     ALL.iter().map(|p| std::array::from_fn(|k| p.part(k))).collect()
 }
 
+/// The words now.
+fn words() -> Vec<String> {
+    (0..WORDS.len()).map(said).collect()
+}
+
 impl VegasSettings {
     /// Whether something differs from the file.
     pub fn dirty(&self) -> bool {
-        !self.kept.is_empty() && (self.kept != now() || self.luts != self.kept_luts)
+        !self.kept.is_empty() && (self.kept != now() || self.luts != self.kept_luts || self.kept_words != words())
     }
 
     /// Back to what the file has.
@@ -61,6 +68,7 @@ impl VegasSettings {
             (0..p.get().start.len()).for_each(|k| p.set(k, kept[k]));
         }
         self.luts = self.kept_luts.clone();
+        self.kept_words.iter().enumerate().for_each(|(i, w)| say(i, w));
         self.changes += 1;
     }
 
@@ -79,12 +87,18 @@ impl VegasSettings {
         for (key, name) in LUTS.1.iter().zip(&self.luts).filter(|(k, n)| text_of(&before, LUTS.0, k).unwrap_or_default() != **n) {
             after = put_text(&after, LUTS.0, key, name);
         }
+        for (i, w) in WORDS.iter().enumerate() {
+            let now = said(i);
+            if text_of(&before, w.section, w.key).unwrap_or_else(|| w.start.to_string()) != now {
+                after = put_text(&after, w.section, w.key, &now);
+            }
+        }
         if after != before {
             // Whole or not at all: a file cut short would lose the player's values.
             let beside = path.with_extension("toml.new");
             std::fs::write(&beside, &after).and_then(|()| std::fs::rename(&beside, &path)).map_err(|e| e.to_string())?;
         }
-        (self.kept, self.kept_luts) = (now(), self.luts.clone());
+        (self.kept, self.kept_luts, self.kept_words) = (now(), self.luts.clone(), words());
         info!("Vegas Shaders: settings saved to {}", path.display());
         Ok(())
     }
@@ -116,6 +130,11 @@ impl VegasSettings {
         for (key, name) in LUTS.1.iter().zip(&mut self.luts) {
             if let Some(t) = text_of(text, LUTS.0, key) {
                 *name = t;
+            }
+        }
+        for (i, w) in WORDS.iter().enumerate() {
+            if let Some(t) = text_of(text, w.section, w.key) {
+                say(i, &t);
             }
         }
         self.changes += 1;
@@ -167,10 +186,26 @@ fn brought_up(age: u32, found: &mut Vec<(P, usize, f32)>) {
     }
 }
 
+/// Which half of the file a section stands in, and its name there: a `~` before its name is the
+/// original's own `Main` settings', the rest are its effects'.
+fn head_of(section: &str) -> (&'static str, &str) {
+    match section.strip_prefix('~') {
+        Some(name) => ("Main", name),
+        None => ("Shaders", section),
+    }
+}
+
+/// The table's name for a section of the file (without its first `_`), `head_of` the other way.
+fn section_in(name: &str) -> Option<String> {
+    let name = name.trim().trim_start_matches('_');
+    name.strip_prefix("Shaders.").map(str::to_string).or_else(|| name.strip_prefix("Main.").map(|n| format!("~{n}")))
+}
+
 /// The words a settings file has for `key` in `section`.
 fn text_of(text: &str, section: &str, key: &str) -> Option<String> {
     let table: toml::Table = text.trim_start_matches('\u{feff}').parse().ok()?;
-    let mut at = table.get("_Shaders").or_else(|| table.get("Shaders"))?;
+    let (head, section) = head_of(section);
+    let mut at = table.get(&format!("_{head}")).or_else(|| table.get(head))?;
     for name in section.split('.') {
         at = at.get(name)?;
     }
@@ -186,7 +221,8 @@ fn put_text(text: &str, section: &str, key: &str, value: &str) -> String {
     for i in 0..lines.len() {
         let t = lines[i].trim();
         if let Some(name) = t.strip_prefix('[').and_then(|t| t.split(']').next()) {
-            here = name.trim().trim_start_matches('_').strip_prefix("Shaders.") == Some(section);
+            let (head, own) = head_of(section);
+            here = name.trim().trim_start_matches('_').strip_prefix(head).and_then(|n| n.strip_prefix('.')) == Some(own);
         } else if here && !t.starts_with('#') && t.split_once('=').is_some_and(|(k, _)| k.trim() == key) {
             lines[i] = line;
             return lines.join(nl) + nl;
@@ -197,7 +233,7 @@ fn put_text(text: &str, section: &str, key: &str, value: &str) -> String {
     }
     match end {
         Some(at) => lines.insert(at, line),
-        None => lines.extend([String::new(), format!("[_Shaders.{section}]"), line]),
+        None => lines.extend([String::new(), { let (head, own) = head_of(section); format!("[_{head}.{own}]") }, line]),
     }
     lines.join(nl) + nl
 }
@@ -230,7 +266,7 @@ fn numbers(text: &str) -> Result<Vec<(String, String, f32)>, String> {
 /// The table's values in a settings file, as they are here.
 fn read(text: &str) -> Result<Vec<(P, usize, f32)>, String> {
     let ours = |(section, key, v): (String, String, f32)| {
-        let (p, k) = P::named(section.strip_prefix("Shaders.")?, &key)?;
+        let (p, k) = P::named(&section_in(&section)?, &key)?;
         v.is_finite().then_some((p, k, v))
     };
     Ok(numbers(text)?.into_iter().filter_map(ours).collect())
@@ -286,7 +322,7 @@ fn write(text: &str, of: impl Fn(P, usize) -> f32) -> String {
     for (i, line) in lines.iter().enumerate() {
         let t = line.trim();
         if let Some(name) = t.strip_prefix('[').and_then(|t| t.split(']').next()) {
-            section = name.trim().trim_start_matches('_').strip_prefix("Shaders.").unwrap_or("").to_string();
+            section = section_in(name).unwrap_or_default();
             ends.insert(section.clone(), i);
         } else if !t.is_empty() && !t.starts_with('#') {
             if let Some((p, k)) = t.split_once('=').and_then(|(key, _)| P::named(&section, key.trim())) {
@@ -326,7 +362,8 @@ fn write(text: &str, of: impl Fn(P, usize) -> f32) -> String {
     }
     for (_, s, l) in new.into_iter().filter(|(at, ..)| at.is_none()) {
         lines.push(String::new());
-        lines.push(format!("[_Shaders.{s}]"));
+        let (head, own) = head_of(&s);
+        lines.push(format!("[_{head}.{own}]"));
         lines.extend(l);
     }
     lines.join(nl) + nl
@@ -366,6 +403,7 @@ fn tuned(values: &[Vec4; VEGAS_FOURS]) -> bool {
 fn hand_over(sky: Option<Res<crate::sky::SkyState>>, mut out: ResMut<VegasFrame>) {
     let (night, indoors) = sky.as_deref().map_or((0.0, false), crate::vegas_level::hour);
     nvf_assets::vegas_values::set_rain(out.wet.z);
+    nvf_assets::vegas_values::set_hour(night, indoors);
     out.values = packed(night, indoors);
     out.snow.y = if indoors { 0.0 } else { night };
     out.snow.z = f32::from(indoors);
@@ -383,7 +421,7 @@ impl Plugin for VegasSettingsPlugin {
                 Err(why) => warn!("Vegas Shaders: {} not read: {why}", path.display()),
             }
         }
-        (s.kept, s.kept_luts) = (now(), s.luts.clone());
+        (s.kept, s.kept_luts, s.kept_words) = (now(), s.luts.clone(), words());
         app.init_resource::<VegasFrame>().insert_resource(s).add_systems(PostUpdate, hand_over);
     }
 }
@@ -391,7 +429,7 @@ impl Plugin for VegasSettingsPlugin {
 /// The Graphics rows the pages turn on.
 #[cfg(test)]
 fn rows() -> std::collections::BTreeSet<&'static str> {
-    PAGES.iter().filter_map(|p| match p.turns { Turns::Row(row) => Some(row), Turns::Value(_) => None }).collect()
+    PAGES.iter().filter_map(|p| match p.turns { Turns::Row(row) => Some(row), _ => None }).collect()
 }
 
 #[cfg(test)]
@@ -463,12 +501,24 @@ mod tests {
         assert!(write("", of).starts_with("# Vegas Shaders for NVForever") && read(&write("", of)).unwrap().len() == 5);
     }
 
+    /// The sections that are the original's own `Main` settings', not an effect's.
+    #[test]
+    fn its_main_settings_are_kept_too() {
+        let of = |p: P, k: usize| if p == P::GearOn { 1.0 } else { p.get().start[k] };
+        let new = write("", of);
+        assert!(new.contains("[_Main.Main.Quality]\nGearWeather = true\n"), "{new}");
+        assert_eq!(read(&new).unwrap(), [(P::GearOn, 0, 1.0)]);
+        assert_eq!((write(&new, of), write(&new, starts)), (new.clone(), new.replace("true", "false")));
+    }
+
     #[test]
     fn every_number_is_written_as_it_is_read() {
         for p in ALL {
             for k in 0..p.get().start.len() {
                 for v in [p.get().start[k], p.get().low, p.get().high] {
-                    let text = format!("[_Shaders.{}]\n{} = {}\n", p.get().section_of(k), p.get().key, written(*p, v));
+                    let section = p.get().section_of(k);
+                    let (head, own) = head_of(&section);
+                    let text = format!("[_{head}.{own}]\n{} = {}\n", p.get().key, written(*p, v));
                     let found = read(&text).unwrap();
                     assert!(found.len() == 1 && (found[0].2 - v).abs() <= 1.0e-3 * v.abs().max(1.0), "{text} {found:?}");
                 }
@@ -490,5 +540,31 @@ mod tests {
         let at = |p: P| v[p as usize / 4][p as usize % 4];
         assert_eq!((at(P::StormSight), at(P::GrassReach), at(P::BodyLow)), (2200.0, 100.0, 0.6));
         assert_eq!(packed(1.0, true)[P::BodyLow as usize / 4][P::BodyLow as usize % 4], 0.2);
+    }
+
+    /// A pass's values stand in one order here and in its shader: one out of place and each after it
+    /// is read as another, which draws without an error.
+    #[test]
+    fn every_pass_reads_its_values_in_their_order() {
+        let fields = |text: &str, head: &str| -> Vec<String> {
+            let from = text.find(head).unwrap_or_else(|| panic!("{head}"));
+            let body = &text[from + head.len()..];
+            let body = &body[..body.find("\n}").unwrap()];
+            body.lines().map(|l| l.split("//").next().unwrap().trim()).filter_map(|l| l.trim_start_matches("pub ").split_once(':')).map(|(n, _)| n.trim().to_string()).collect()
+        };
+        for (ours, name, shader, theirs) in [
+            (include_str!("vegas_finish.rs"), "VegasFinish", include_str!("vegas_finish.wesl"), "Finish"),
+            (include_str!("vegas_light.rs"), "VegasLight", include_str!("vegas_light.wesl"), "Light"),
+            (include_str!("vegas_grid.rs"), "Grid", include_str!("vegas_grid.wesl"), "Grid"),
+            (include_str!("vegas_look.rs"), "VegasLook", include_str!("vegas_look.wesl"), "Look"),
+            (include_str!("vegas_screen.rs"), "VegasScreen", include_str!("vegas_screen.wesl"), "Screen"),
+            (include_str!("vegas_tone.rs"), "VegasTone", include_str!("vegas_tone.wesl"), "Tone"),
+            (include_str!("vegas_drops.rs"), "Drops", include_str!("vegas_drops.wesl"), "Drops"),
+            (include_str!("vegas_clouds.rs"), "VegasClouds", include_str!("vegas_clouds.wesl"), "Clouds"),
+            (include_str!("vegas_clouds.rs"), "Show", include_str!("vegas_clouds_show.wesl"), "Show"),
+        ] {
+            let ours = fields(ours, &format!("struct {name} {{"));
+            assert!(!ours.is_empty() && ours == fields(shader, &format!("struct {theirs} {{")), "{name}: {ours:?}");
+        }
     }
 }

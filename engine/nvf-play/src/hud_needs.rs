@@ -85,6 +85,19 @@ const FATIGUE_WORD: &str = "FTG";
 const FATIGUE_X: f32 = 272.0;
 const FTG: usize = N;
 
+/// Whether something besides the tweak wants the player's fatigue (Vegas Shaders' low health
+/// picture), and what is left of it, 0 to 1.
+static WATCHED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static PART: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3f80_0000);
+
+pub fn watch_fatigue(on: bool) {
+    WATCHED.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn fatigue_part() -> f32 {
+    f32::from_bits(PART.load(std::sync::atomic::Ordering::Relaxed))
+}
+
 /// The Fatigue Indicator's look at `part` of the player's Fatigue left (0 to 1): hidden at
 /// full, the HUD's colour below it, red below a half, flashing below a quarter [design].
 pub fn fatigue_look(part: f64) -> Look {
@@ -226,12 +239,14 @@ fn watch(mut script: Option<ResMut<ScriptState>>, mut sim: ResMut<SimState>, lim
         }
     }
     // The player's Fatigue Indicator tweak [design: docs/design/tweaks.md].
-    let fatigue = if tweaks.as_ref().is_some_and(|t| t.hud_fatigue) {
+    let shown = tweaks.as_ref().is_some_and(|t| t.hud_fatigue);
+    let fatigue = if shown || WATCHED.load(std::sync::atomic::Ordering::Relaxed) {
         let p = fnv_sim::FormId::PLAYER_REF;
         let (now, base) = with_world(rt, &mut sim, |rt| {
             (fnv_game::functions::actor_value(&mut rt.game, p, fnv_game::actor_values::FATIGUE).unwrap_or(0.0), rt.game.base_actor_value(p, fnv_game::actor_values::FATIGUE).unwrap_or(0.0))
         });
-        if base > 0.0 { fatigue_look(now / base) } else { Look::Hidden }
+        PART.store((if base > 0.0 { (now / base) as f32 } else { 1.0 }).to_bits(), std::sync::atomic::Ordering::Relaxed);
+        if shown && base > 0.0 { fatigue_look(now / base) } else { Look::Hidden }
     } else {
         Look::Hidden
     };

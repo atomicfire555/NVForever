@@ -160,7 +160,7 @@ jobs:
           cp engine/target/release/THIRD-PARTY-LICENSES.txt dist/"$root/"
           cp -r schemas lang dist/"$root/"
           cp README.md LICENSE LEGAL.md LICENSE-VegasShaders.md tools/release/{README-release.md,nvforever.cmd,nvf-viewer.cmd} dist/"$root/"
-          cp vegas/{TESTING.md,Compare.cmd} docs/design/vegas-shaders.md dist/"$root/"
+          cp vegas/{TESTING.md,SETTINGS.md,Compare.cmd} docs/design/vegas-shaders.md dist/"$root/"
           printf '%s/%s/tree/%s\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_SHA" > dist/"$root"/SOURCE.txt
           git archive --format=zip -o dist/Source.zip HEAD
           (cd vegas && 7z a -tzip ../dist/Vegas_Shaders_for_NVForever_0.1.1.zip NVForever >/dev/null)

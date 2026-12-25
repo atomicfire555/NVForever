@@ -35,6 +35,9 @@ import bevy_render::globals::Globals;
 @if(!PREPASS_PIPELINE) import bevy_pbr::render::pbr_functions::{alpha_discard, apply_pbr_lighting, main_pass_post_lighting_processing};
 @if(!PREPASS_PIPELINE && VISIBILITY_RANGE_DITHER) import bevy_pbr::render::pbr_functions::visibility_range_dither;
 @if(PREPASS_PIPELINE && MOTION_VECTOR_PREPASS) import bevy_pbr::prepass::bindings::previous_view_uniforms;
+@if(NVF_VEGAS_FRAME) import nvf_assets::vegas_values as vv;
+@if(NVF_VEGAS_FRAME) import nvf_assets::vegas_wind::vegas_gust;
+@if(NVF_VEGAS_FRAME && !PREPASS_PIPELINE) import nvf_assets::vegas_marks::vegas_leaf_glow;
 // NVForever surface buffer, the general writer's encoding (#8634).
 @if(NVF_SURFACE_BUFFER && !PREPASS_PIPELINE) import nvf_assets::surface_buffer::{nvf_surface_0, nvf_surface_1, MARK_NONE, KIND_FOLIAGE};
 // The prepass view bind group holds the globals at binding 1 (the main pass at 11).
@@ -79,6 +82,24 @@ fn rock(world_from_local: mat4x4<f32>, local: vec3<f32>, wind: vec4<f32>, time: 
     return wind.xyz * (wind.w * ROCK * h * h * height * scale * swing);
 }
 
+// Vegas Shaders' plant wind on leaf cards (`[Shaders.Plants.Wind]` Leaf...) and its sandstorm's
+// (`TreeWind`): x how much farther a card swings, y its own quiver (radians); z how far it leans.
+@if(NVF_VEGAS_FRAME) fn menu(i: u32) -> f32 {
+    return globals.vegas.values[i / 4u][i % 4u];
+}
+
+@if(NVF_VEGAS_FRAME) fn gusty(base: vec3<f32>, height: f32, phase: f32, strength: f32) -> vec3<f32> {
+    var out = vec3(mix(1.0, menu(vv::STORM_TREES), globals.vegas.air.x), 0.12 * globals.vegas.air.x * sin(globals.time * 17.0 + phase), 0.0);
+    if menu(vv::BUSH_ON) > 0.5 && globals.vegas.more[3].z > 0.0 {
+        let angle = globals.vegas.more[2].w;
+        let gust = vegas_gust(base.xz, vec2(cos(angle), sin(angle)), globals.vegas.more[3].x, globals.vegas.more[3].y);
+        out.x *= 1.0 + menu(vv::BUSH_LEAF) * gust;
+        out.y += menu(vv::BUSH_LEAF_QUIVER) * strength * sin(globals.vegas.more[3].y * 2.0 + phase * 1.7);
+        out.z = menu(vv::BUSH_LEAF_LEAN) * gust * saturate(height / max(menu(vv::BUSH_LEAF_HIGH), 1.0));
+    }
+    return out;
+}
+
 @vertex
 fn vertex(vertex: Vertex) -> VertexOutput {
     var out: VertexOutput;
@@ -101,7 +122,9 @@ fn vertex(vertex: Vertex) -> VertexOutput {
     @if(TREE_LEAVES && VERTEX_UVS_B) let s = length(world_from_local[0].xyz);
     @if(TREE_LEAVES && VERTEX_UVS_B) let phase = dot(vertex.position, vec3<f32>(311.7, 173.3, 237.1));
     @if(TREE_LEAVES && VERTEX_UVS_B) let r = sin(globals.time * tree_wind.motion.z + phase);
-    @if(TREE_LEAVES && VERTEX_UVS_B) let a = tree_wind.wind.w * TILT * r;
+    @if(TREE_LEAVES && VERTEX_UVS_B && NVF_VEGAS_FRAME) let gusts = gusty(base, vertex.position.z * s, phase, tree_wind.wind.w);
+    @if(TREE_LEAVES && VERTEX_UVS_B && !NVF_VEGAS_FRAME) let gusts = vec3(1.0, 0.0, 0.0);
+    @if(TREE_LEAVES && VERTEX_UVS_B) let a = tree_wind.wind.w * TILT * r * gusts.x + gusts.y;
     @if(TREE_LEAVES && VERTEX_UVS_B) let c = cos(a);
     @if(TREE_LEAVES && VERTEX_UVS_B) let sn = sin(a);
     @if(TREE_LEAVES && VERTEX_UVS_B) let corner = vec2<f32>(c * vertex.uv_b.x - sn * vertex.uv_b.y, sn * vertex.uv_b.x + c * vertex.uv_b.y);
@@ -109,7 +132,7 @@ fn vertex(vertex: Vertex) -> VertexOutput {
     @if(TREE_LEAVES && VERTEX_UVS_B) let right = view.world_from_view[0].xyz;
     @if(TREE_LEAVES && VERTEX_UVS_B) let up = view.world_from_view[1].xyz;
     @if(TREE_LEAVES && VERTEX_UVS_B) world += (right * corner.x + up * corner.y) * s;
-    @if(TREE_LEAVES && VERTEX_UVS_B) world += tree_wind.wind.xyz * (tree_wind.wind.w * FLUTTER * size * s * r);
+    @if(TREE_LEAVES && VERTEX_UVS_B) world += tree_wind.wind.xyz * (tree_wind.wind.w * FLUTTER * size * s * r * gusts.x + gusts.z);
     @if(TREE_LEAVES && VERTEX_UVS_B) out.uv_b = vertex.uv_b;
 
     out.world_position = vec4<f32>(world, 1.0);
@@ -146,12 +169,12 @@ fn vertex(vertex: Vertex) -> VertexOutput {
                 let scale = length(previous_model[0].xyz);
                 let previous_phase = dot(vertex.position, vec3(311.7, 173.3, 237.1));
                 let rustle = sin(previous_time * tree_wind.motion.z + previous_phase);
-                let angle = wind.w * TILT * rustle;
+                let angle = wind.w * TILT * rustle * gusts.x + gusts.y;
                 let previous_c = cos(angle);
                 let previous_sn = sin(angle);
                 let previous_corner = vec2(previous_c * vertex.uv_b.x - previous_sn * vertex.uv_b.y, previous_sn * vertex.uv_b.x + previous_c * vertex.uv_b.y);
                 previous_world += (rotation[0] * previous_corner.x + rotation[1] * previous_corner.y) * scale;
-                previous_world += wind.xyz * (wind.w * FLUTTER * length(vertex.uv_b) * scale * rustle);
+                previous_world += wind.xyz * (wind.w * FLUTTER * length(vertex.uv_b) * scale * rustle * gusts.x + gusts.z);
             }
         }
         out.previous_world_position = vec4(previous_world, 1.0);
@@ -204,6 +227,7 @@ fn fragment(
     }
     var out: FragmentOutput;
     out.color = apply_pbr_lighting(pbr_input);
+    @if(NVF_VEGAS_FRAME) out.color = vec4(out.color.rgb + vegas_leaf_glow(in.world_position, pbr_input.N, pbr_input.V, pbr_input.material.base_color.rgb, in.position.xy), out.color.a);
     // [design, #8634] NVForever surface buffer, the general writer (nvf_assets
     // surface_buffer.wesl): the normal and perceptual roughness the call above lit with, mark 0, W
     // 0; foliage (this fragment serves leaf cards and billboards alone; the bark is drawn by

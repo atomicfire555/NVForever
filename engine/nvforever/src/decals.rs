@@ -422,6 +422,10 @@ fn place(
             continue;
         }
         st.splatters += u32::from(hit.splatter);
+        // Vegas Shaders' flowing blood may take the place of the game's own on the world.
+        if crate::vegas_blood::hides(&sfx, hit) {
+            continue;
+        }
         let Some(impact) = sfx.forms.impacts.get(&hit.impact) else { continue };
         let Some((set, data)) = sfx.forms.decal(impact) else { continue };
         let Some(set_id) = impact.texture_set else { continue };
@@ -1053,7 +1057,7 @@ mod tests {
         let handle = world.resource_mut::<Assets<Mesh>>().add(mesh);
         world.spawn((
             RefVisual(actor_id),
-            LimbShape { cap: false, partitions: Arc::new(Vec::new()), cpu, bones: Vec::new(), binds: None },
+            LimbShape { cap: false, partitions: Arc::new(Vec::new()), cpu, bones: Vec::new(), binds: None, texture: None },
             Mesh3d(handle),
             GlobalTransform::IDENTITY,
             InheritedVisibility::VISIBLE,

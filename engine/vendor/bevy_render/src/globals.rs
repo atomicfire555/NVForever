@@ -69,7 +69,14 @@ pub const RAIN_COVER_SIDE: usize = 48;
 pub const RAIN_COVER_WORDS: usize = RAIN_COVER_SIDE * RAIN_COVER_SIDE / 8;
 
 /// The `vec4<f32>`s that hold the port's adjustable values (nvf_assets `vegas_values::FOURS`).
-pub const VEGAS_FOURS: usize = 128;
+pub const VEGAS_FOURS: usize = 384;
+
+/// The `vec4<f32>`s of what comes and goes: footprints, blood ([`VegasFrame::marks`]).
+pub const VEGAS_MARKS: usize = 512;
+
+/// The `vec4<u32>`s of the small height maps among them: pools of blood, the snow round the
+/// player ([`VegasFrame::ink`]).
+pub const VEGAS_INK: usize = 1536;
 
 /// NVForever: what the ported Vegas Shaders effects read each frame (`vegas_grass.rs`,
 /// `vegas_weather.rs`). All zero: nothing bends and nothing is wet.
@@ -97,11 +104,16 @@ pub struct VegasFrame {
     pub cover: [UVec4; RAIN_COVER_WORDS],
     /// The effects' adjustable values, four to a vector (nvf_assets `vegas_values`).
     pub values: [Vec4; VEGAS_FOURS],
+    /// What comes and goes in the world: where each kind stands is nvforever vegas_marks.rs's to
+    /// say.
+    pub marks: [Vec4; VEGAS_MARKS],
+    /// Small height maps, sixteen UNORM8 cells to a vector (vegas_marks.rs).
+    pub ink: [UVec4; VEGAS_INK],
 }
 
 impl Default for VegasFrame {
     fn default() -> Self {
-        Self { bend: Vec4::ZERO, bend_before: Vec4::ZERO, wet: Vec4::ZERO, snow: Vec4::ZERO, air: Vec4::ZERO, more: [Vec4::ZERO; 4], cover_at: Vec4::ZERO, cover: [UVec4::ZERO; RAIN_COVER_WORDS], values: [Vec4::ZERO; VEGAS_FOURS] }
+        Self { bend: Vec4::ZERO, bend_before: Vec4::ZERO, wet: Vec4::ZERO, snow: Vec4::ZERO, air: Vec4::ZERO, more: [Vec4::ZERO; 4], cover_at: Vec4::ZERO, cover: [UVec4::ZERO; RAIN_COVER_WORDS], values: [Vec4::ZERO; VEGAS_FOURS], marks: [Vec4::ZERO; VEGAS_MARKS], ink: [UVec4::ZERO; VEGAS_INK] }
     }
 }
 

@@ -825,7 +825,7 @@ mod tests {
         assert_eq!(shader.matches(block).count(), 1, "unconditional non-window Fresnel/received-light guard");
         assert!(!shader.contains("@if(NVF_PHYSICAL_PBR) if surface.env_how.z < 0.5 {"), "must not be restricted to PBR only");
         let at = shader.find(block).unwrap();
-        let after = &shader[at..at + 700];
+        let after = &shader[at..at + 1200];
         assert!(after.contains("let fresnel_w = select(0.18 + 0.82 * pow(1.0 - ndotv, 3.0)"), "moderated Schlick Fresnel floor");
         assert!(after.contains("reflection *= recv * fresnel_w;"), "applies received-light and Fresnel weight");
     }

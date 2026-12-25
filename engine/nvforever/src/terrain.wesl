@@ -66,6 +66,10 @@ import bevy_pbr::{
 };
 @if(NVF_SURFACE_WEATHER && !NVF_VEGAS_FRAME && !SURFACE_BAKE) import nvf_assets::terrain_pbr::wet_ground;
 @if(NVF_VEGAS_FRAME && !SURFACE_BAKE) import nvf_assets::terrain_pbr::{vegas_wet, vegas_snow, vegas_tuned};
+@if(NVF_VEGAS_FRAME && !SURFACE_BAKE) import bevy_pbr::light_probe::environment_map::nvf_sky_land;
+@if(NVF_VEGAS_FRAME && !SURFACE_BAKE) import nvf_assets::vegas_marks::{vegas_weathered, vegas_prints, vegas_bloodied, vegas_tracks, vegas_sheen};
+@if(NVF_VEGAS_FRAME && !SURFACE_BAKE) import nvf_assets::terrain_pbr::vegas_val as menu_val;
+@if(NVF_VEGAS_FRAME && !SURFACE_BAKE) import nvf_assets::vegas_values as vv;
 @if(SURFACE_BAKE) import nvforever::terrain_surface::surface_bake;
 @if(NVF_PHYSICAL_PBR && !SURFACE_BAKE) import nvf_assets::terrain_macro::terrain_macro_apply;
 @if(VISIBILITY_RANGE_DITHER) import bevy_pbr::render::pbr_functions::visibility_range_dither;
@@ -973,6 +977,7 @@ fn fragment(
     var tint = vec3(1.0);
     @if(VERTEX_COLORS) opacity[0] = in.color.a;
     @if(VERTEX_COLORS) tint = in.color.rgb;
+    @if(VERTEX_COLORS && NVF_VEGAS_FRAME && !SURFACE_BAKE) if menu_val(vv::FAR_ON) * menu_val(vv::FAR_PLAIN) > 0.5 { tint = vec3(1.0); }
     @if(VERTEX_COLORS) in.color = vec4(in.color.rgb, 1.0);
     @if(VERTEX_UVS_B) opacity[1] = in.uv_b.x;
     @if(VERTEX_UVS_B) opacity[2] = in.uv_b.y;
@@ -1310,7 +1315,7 @@ fn fragment(
         }
         // As rough as the ground's highlight mask is dark, a non-metal's 0.04 head on.
         @if(NVF_VEGAS_MATERIALS && NVF_PHYSICAL_PBR && !SURFACE_BAKE) {
-            @if(NVF_VEGAS_FRAME) if globals.vegas.wet.y > 0.001 || globals.vegas.snow.x > 0.0 {
+            @if(NVF_VEGAS_FRAME) if globals.vegas.wet.y > 0.001 || globals.vegas.snow.x > 0.0 || globals.vegas.marks[10].x > 0.5 {
                 vegas_relief = vegas_ground_relief(pbr_input.material.base_color.rgb, tint * standard.base_color.rgb, in.instance_index, vegas_w, min(counts.x, 6u));
             }
             pbr_input.material.perceptual_roughness = 1.0 - vegas_ground_gloss(in.instance_index, counts.y, vegas_w, min(counts.x, 6u), vegas_taps, vegas_fp);
@@ -1358,15 +1363,37 @@ fn fragment(
         pbr_input = wet_ground(pbr_input, pbr_input.specular_occlusion);
     }
     @if(NVF_VEGAS_FRAME && !SURFACE_BAKE) if globals.vegas.snow.w > 0.0 {
+        nvf_sky_land = true;
+        // (The gamma the textures are read with, by the menu: nif_material.wesl alike.)
+        if globals.vegas.marks[449].x > 0.0 {
+            pbr_input.material.base_color = vec4(pow(max(pbr_input.material.base_color.rgb, vec3(0.0)), vec3(globals.vegas.marks[449].x)), pbr_input.material.base_color.a);
+        }
         pbr_input = vegas_tuned(pbr_input, true);
+    }
+    // Weathering, footprints and blood (nvf_assets vegas_marks.wesl).
+    @if(NVF_VEGAS_FRAME && !SURFACE_BAKE) if globals.vegas.marks[10].x > 0.5 {
+        pbr_input = vegas_weathered(pbr_input, true, vegas_relief);
+    }
+    @if(NVF_VEGAS_FRAME && !SURFACE_BAKE) if globals.vegas.marks[0].x > 0.5 {
+        pbr_input = vegas_prints(pbr_input);
+    }
+    @if(NVF_VEGAS_FRAME && !SURFACE_BAKE) if globals.vegas.marks[0].y + globals.vegas.marks[0].z + globals.vegas.marks[0].w > 0.5 {
+        pbr_input = vegas_bloodied(pbr_input);
     }
     @if(NVF_VEGAS_FRAME && !SURFACE_BAKE) if globals.vegas.snow.x > 0.0 {
         pbr_input = vegas_snow(pbr_input, vegas_relief);
+        if globals.vegas.marks[6].w > 0.0 {
+            pbr_input = vegas_tracks(pbr_input);
+        }
     }
     @if(NVF_VEGAS_FRAME && !SURFACE_BAKE) if globals.vegas.wet.x + globals.vegas.wet.y > 0.0 {
         pbr_input = vegas_wet(pbr_input, pbr_input.specular_occlusion, vegas_relief, true, false);
     }
     out.color = apply_pbr_lighting(pbr_input);
+    // The sun's highlight and the sky's reflection on everything outdoors (`Specular`).
+    @if(NVF_VEGAS_FRAME && !SURFACE_BAKE) if menu_val(vv::SHEEN_ON) > 0.5 && globals.vegas.snow.z < 0.5 {
+        out.color = vec4(out.color.rgb + vegas_sheen(pbr_input.world_position, pbr_input.N, pbr_input.V, pbr_input.frag_coord.xy), out.color.a);
+    }
     // [design, #8634] NVForever surface buffer, the general writer (nvf_assets
     // surface_buffer.wesl): the normal and perceptual roughness the call above lit with (after the
     // macro variation and the specular anti-aliasing), mark 0, W 0; solid.

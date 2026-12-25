@@ -2461,7 +2461,11 @@ impl SkyState {
     /// a live tool's temporary time-of-day preview [design, #7524].
     pub fn color_bytes(&self, ty: ColorType) -> [f32; 3] {
         let hour = self.real_hour();
-        let of = |w: &Weather| w.color_bytes_with(&self.climate, ty, hour, self.weather_visual_overrides.colors.get(&w.form_id));
+        let tint = crate::vegas_sky::tint(ty, || crate::vegas_level::hour(self).0);
+        let of = |w: &Weather| {
+            let c = w.color_bytes_with(&self.climate, ty, hour, self.weather_visual_overrides.colors.get(&w.form_id));
+            std::array::from_fn(|i| (c[i] * tint[i]).min(255.0))
+        };
         let cur = of(&self.weather);
         match &self.prev {
             Some(p) => {
@@ -2976,7 +2980,7 @@ impl SkyState {
 
     /// Unit vector towards the sun in game axes at `hour` on the path in force.
     fn sun_path(&self, hour: f32) -> [f32; 3] {
-        if self.vegas_sun {
+        if crate::vegas_sun::arcs(self.vegas_sun) {
             crate::vegas_sun::direction(&self.climate, hour)
         } else {
             sun_direction(&self.climate, hour, SUN_SOUTH)
@@ -4495,8 +4499,10 @@ pub(crate) fn apply_cell_fog_scaled(
     if let Some(l) = sky.interior {
         let color = to_color((Vec3::from_array(l.fog_color.map(fnv_world::sky::srgb_to_linear)) * crate::vegas_level::ours(sky)).to_array());
         if interior_fog_active(l) && !cleared {
-            fog.color = color;
-            let near = if scale == 1.0 { l.fog_near.max(0.0) } else { l.fog_near.max(0.0) * scale };
+            let (share, from) = crate::vegas_screen::game_fog();
+            fog.color = if share < 1.0 { color.with_alpha(share) } else { color };
+            let near = from.unwrap_or(l.fog_near).max(0.0);
+            let near = if scale == 1.0 { near } else { near * scale };
             let far = if no_interior_fog {
                 NO_FOG_FAR
             } else if scale == 1.0 {
@@ -4523,7 +4529,10 @@ pub(crate) fn apply_cell_fog_scaled(
         } else {
             apply_sky_color_preset(sky.color(ColorType::Fog), sky_scale, sky_saturation)
         };
-        fog.color = to_color(fog_rgb).with_alpha(if cleared { 0.0 } else { strength });
+        // Vegas Shaders' fog takes the game's place (vegas_screen.rs `game_fog`).
+        let (share, from) = crate::vegas_screen::game_fog();
+        let near = from.unwrap_or(near);
+        fog.color = to_color(fog_rgb).with_alpha(if cleared { 0.0 } else { strength * share });
         // Keep the weather's unscaled near/far when `cleared` (the fog's alpha 0 turns it off);
         // the desert haze takes its reach from the weather's far itself (haze.rs
         // `reach_far_alpha`), whatever `fog_density` does to `be.y` here.
@@ -4735,7 +4744,7 @@ pub fn update_sky(
     let light_dir = sky.sun_light_dir();
     let (moon_mult, axis) = if sky.vegas_sun {
         // (While Vegas Shaders' levels hold, the light's colour has the strength: `physical_sun_color`.)
-        (if crate::vegas_level::on() { 1.0 } else { crate::vegas_sun::moon_now(&sky).strength }, crate::vegas_sun::axis())
+        (if crate::vegas_level::on() { 1.0 } else { crate::vegas_sun::moon_now(&sky).strength }, if crate::vegas_sun::arcs(true) { crate::vegas_sun::axis() } else { Vec3::Y })
     } else {
         (sky.moon_brightness_multiplier(), Vec3::Y)
     };

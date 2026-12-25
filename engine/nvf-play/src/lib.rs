@@ -275,6 +275,7 @@ pub mod ui_sounds;
 pub mod stress;
 pub mod vats_classic;
 pub mod vats_mode;
+pub mod vegas_mic;
 pub mod kill_cam;
 pub mod weapon_wheel;
 pub mod window_shot;

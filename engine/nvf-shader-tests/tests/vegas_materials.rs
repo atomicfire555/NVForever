@@ -97,7 +97,7 @@ fn the_def_changes_nothing_without_physical_lighting() {
 fn the_rain_wetness_compiles_on_every_shape() {
     for pairing in [false, true] {
         let mut compiler = if pairing { Compiler::with_physical_pbr_and_pairing() } else { Compiler::with_physical_pbr() };
-        for shape in [&[][..], &["MAY_DISCARD"][..], &["FIRST_PERSON_DEPTH"][..], &["SKINNED"][..], &["SKINNED", "NVF_OUTFIT"][..], &["SKINNED", "NVF_HAIR"][..], &["SKINNED", "NVF_EYE"][..], &["TERRAIN_SEPARATE", "TERRAIN_LAYER", "NVF_TERRAIN_MACRO"][..], &["NIF_SURFACE_BLEND", "MESH_TERRAIN_BLEND"][..], &["NVF_VEGAS_MATERIALS"][..]] {
+        for shape in [&[][..], &["MAY_DISCARD"][..], &["FIRST_PERSON_DEPTH"][..], &["SKINNED"][..], &["SKINNED", "NVF_OUTFIT"][..], &["SKINNED", "NVF_HAIR"][..], &["SKINNED", "NVF_EYE"][..], &["TERRAIN_SEPARATE", "TERRAIN_LAYER", "NVF_TERRAIN_MACRO"][..], &["NIF_SURFACE_BLEND", "MESH_TERRAIN_BLEND"][..], &["NVF_VEGAS_MATERIALS"][..], &["NVF_VEGAS_FAR_LAND", "NVF_TERRAIN_MACRO"][..], &["NVF_VEGAS_MATERIALS", "VERTEX_UVS_A"][..]] {
             let mut defs = vec!["NVF_PHYSICAL_PBR", "NVF_SURFACE_WEATHER", "NVF_VEGAS_FRAME", "DISTANCE_FOG", "ENVIRONMENT_MAP"];
             defs.extend_from_slice(shape);
             if pairing {
@@ -107,11 +107,18 @@ fn the_rain_wetness_compiles_on_every_shape() {
             assert_eq!(wet.contains("vegas_wet"), !shape.contains(&"NVF_EYE"), "{defs:?}");
             assert_eq!(wet.contains("vegas_drops"), !shape.iter().any(|d| ["NVF_EYE", "NVF_HAIR", "TERRAIN_LAYER"].contains(d)), "{defs:?}");
             assert!(!wet.contains("wet_ground"), "{defs:?}");
+            assert_eq!(wet.contains("vegas_far_land"), shape.contains(&"NVF_VEGAS_FAR_LAND"), "{defs:?}");
+            assert!(wet.contains("nvf_coated") && wet.contains("nvf_lamp_pool"), "{defs:?}");
+            // Weathering and blood on the still world, footprints on the land, blood on what is held.
+            let still = !shape.iter().any(|d| ["SKINNED", "FIRST_PERSON_DEPTH"].contains(d));
+            assert_eq!((wet.contains("vegas_weathered"), wet.contains("vegas_bloodied")), (still, still), "{defs:?}");
+            assert_eq!(wet.contains("vegas_hands"), shape.contains(&"FIRST_PERSON_DEPTH"), "{defs:?}");
         }
     }
     let mut compiler = Compiler::with_physical_pbr();
     let mut defs = vec!["NVF_PHYSICAL_PBR", "NVF_VEGAS_MATERIALS", "NVF_SURFACE_WEATHER", "NVF_VEGAS_FRAME", "DISTANCE_FOG"];
     let ground = compiler.compile("nvforever/terrain.wesl", &defs).wgsl.clone();
+    assert!(ground.contains("vegas_weathered") && ground.contains("vegas_prints") && ground.contains("vegas_bloodied"));
     assert!(ground.contains("vegas_ground_relief") && ground.contains("vegas_wet") && ground.contains("vegas_snow"));
     defs.push("SURFACE_BAKE");
     assert!(!compiler.compile("nvforever/terrain.wesl", &defs).wgsl.contains("vegas_wet"));
@@ -134,12 +141,15 @@ fn the_screen_passes_compile() {
         "struct FullscreenVertexOutput {\n    @builtin(position) position: vec4<f32>,\n    @location(0) uv: vec2<f32>,\n};\n".into(),
     );
     let shared = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../nvf-assets/src");
-    for file in ["vegas_values.wesl", "first_person_depth.wesl"] {
+    for file in ["vegas_values.wesl", "first_person_depth.wesl", "surface_buffer.wesl"] {
         compiler.register(&format!("nvf_assets/{file}"), std::fs::read_to_string(shared.join(file)).unwrap());
     }
+    let ours = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../nvforever/src");
+    compiler.register("nvforever/vegas_grid.wesl", std::fs::read_to_string(ours.join("vegas_grid.wesl")).unwrap());
     for (name, shader, defs, entry) in [
         ("screen", "nvforever/vegas_screen.wesl", &["NVF_VEGAS_FRAME"][..], "vegas_screen"),
         ("screen_multisampled", "nvforever/vegas_screen.wesl", &["NVF_VEGAS_FRAME", "MULTISAMPLED"][..], "vegas_screen"),
+        ("screen_shadows", "nvforever/vegas_screen.wesl", &["NVF_VEGAS_FRAME", "SUN_SHADOWS"][..], "vegas_screen"),
         ("air", "nvforever/vegas_finish.wesl", &["NVF_VEGAS_FRAME", "AIR"][..], "finish"),
         ("sun", "nvforever/vegas_finish.wesl", &["NVF_VEGAS_FRAME", "SUN", "MULTISAMPLED"][..], "finish"),
         ("lens", "nvforever/vegas_finish.wesl", &["NVF_VEGAS_FRAME", "LENS"][..], "finish"),
@@ -159,6 +169,17 @@ fn the_screen_passes_compile() {
         ("cloud_shade", "nvforever/vegas_light.wesl", &["NVF_VEGAS_FRAME", "CLOUDS"][..], "light_pass"),
         ("mirror", "nvforever/vegas_light.wesl", &["NVF_VEGAS_FRAME", "MIRROR"][..], "light_pass"),
         ("mirror_apply", "nvforever/vegas_light.wesl", &["NVF_VEGAS_FRAME", "MIRROR", "APPLY", "MULTISAMPLED"][..], "light_pass"),
+        ("keep", "nvforever/vegas_light.wesl", &["NVF_VEGAS_FRAME", "KEEP"][..], "light_pass"),
+        ("keep_mirror", "nvforever/vegas_light.wesl", &["NVF_VEGAS_FRAME", "KEEP", "MIRROR"][..], "light_pass"),
+        ("keep_shafts", "nvforever/vegas_light.wesl", &["NVF_VEGAS_FRAME", "KEEP", "SHAFTS", "MULTISAMPLED"][..], "light_pass"),
+        ("blur_mirror", "nvforever/vegas_light.wesl", &["NVF_VEGAS_FRAME", "BLUR", "ACROSS", "MIRROR"][..], "light_pass"),
+        ("blur_shafts", "nvforever/vegas_light.wesl", &["NVF_VEGAS_FRAME", "BLUR", "SHAFTS"][..], "light_pass"),
+        ("grid_screen", "nvforever/vegas_light.wesl", &["NVF_VEGAS_FRAME", "GRID", "SCREEN"][..], "light_pass"),
+        ("grid_screen_multisampled", "nvforever/vegas_light.wesl", &["NVF_VEGAS_FRAME", "GRID", "SCREEN", "MULTISAMPLED"][..], "light_pass"),
+        ("grid_inject", "nvforever/vegas_light.wesl", &["NVF_VEGAS_FRAME", "GRID", "INJECT"][..], "light_pass"),
+        ("grid_first", "nvforever/vegas_light.wesl", &["NVF_VEGAS_FRAME", "GRID", "SPREAD", "FIRST"][..], "light_pass"),
+        ("grid_spread", "nvforever/vegas_light.wesl", &["NVF_VEGAS_FRAME", "GRID", "SPREAD"][..], "light_pass"),
+        ("grid_apply", "nvforever/vegas_light.wesl", &["NVF_VEGAS_FRAME", "GRID", "APPLY"][..], "light_pass"),
         ("drops_vertex", "nvforever/vegas_drops.wesl", &["NVF_VEGAS_FRAME"][..], "vertex"),
         ("drops_fragment", "nvforever/vegas_drops.wesl", &["NVF_VEGAS_FRAME"][..], "fragment"),
         ("clouds_march", "nvforever/vegas_clouds.wesl", &["NVF_VEGAS_FRAME", "MARCH"][..], "clouds_pass"),
@@ -166,6 +187,7 @@ fn the_screen_passes_compile() {
         ("clouds_shade", "nvforever/vegas_clouds.wesl", &["NVF_VEGAS_FRAME", "SHADE"][..], "clouds_pass"),
         ("clouds_show", "nvforever/vegas_clouds_show.wesl", &[][..], "fragment"),
         ("tone", "nvforever/vegas_tone.wesl", &["NVF_VEGAS_FRAME", "TONE"][..], "tone_pass"),
+        ("tone_tables", "nvforever/vegas_tone.wesl", &["NVF_VEGAS_FRAME", "TONE", "TABLES"][..], "tone_pass"),
         ("measure", "nvforever/vegas_look.wesl", &["NVF_VEGAS_FRAME", "MEASURE"][..], "measure"),
         ("look", "nvforever/vegas_look.wesl", &["NVF_VEGAS_FRAME"][..], "look"),
         ("body", "nvforever/vegas_look.wesl", &["NVF_VEGAS_FRAME", "BODY_CAMERA"][..], "look"),

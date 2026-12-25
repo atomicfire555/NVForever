@@ -34,6 +34,7 @@
 
 import package::{
     render::mesh_view_types::{POINT_LIGHT_FLAGS_SPOT_LIGHT_Y_NEGATIVE, RectLight},
+    render::mesh_view_types as view_types,
     render::mesh_view_bindings as view_bindings,
     atmosphere::functions::{calculate_visible_sun_ratio, clamp_to_surface},
     atmosphere::bruneton_functions::transmittance_lut_r_mu_to_uv,
@@ -634,6 +635,81 @@ fn specular_fix_remap(a: f32) -> f32 {
     return 1.0 - inv_a_sq * inv_a_sq;
 }
 
+// NVForever: what Vegas Shaders' materials do to each light, set by the material before the call
+// (nvf_assets nif_material.wesl; its Object.hlsl MicroShadowTerm and PBR.hlsl clear coat).
+// x: how open the surface's crevices are here (1: as open as can be), y: the least light in one.
+@if(NVF_VEGAS_FRAME) var<private> nvf_crevice: vec2<f32> = vec2(1.0, 0.0);
+// A coat of lacquer over it.
+@if(NVF_VEGAS_FRAME) var<private> nvf_lacquer: f32 = 0.0;
+
+@if(NVF_VEGAS_FRAME) fn nvf_coated(light: vec3<f32>, N: vec3<f32>, V: vec3<f32>, L: vec3<f32>) -> vec3<f32> {
+    var out = light;
+    if nvf_crevice.x < 1.0 {
+        let shade = saturate(abs(dot(N, L)) + 2.0 * nvf_crevice.x * nvf_crevice.x - 1.0);
+        out *= shade + (1.0 - shade) * nvf_crevice.y;
+    }
+    let cos_l = saturate(dot(N, L));
+    if nvf_lacquer > 0.001 && cos_l > 0.0 {
+        let H = normalize(L + V);
+        let fresnel = 0.04 + 0.96 * pow(1.0 - saturate(dot(L, H)), 5.0);
+        let cos_v = max(dot(N, V), 0.0001);
+        let shine = min(D_GGX(0.02, saturate(dot(N, H))) * V_SmithGGXCorrelated(0.02, cos_v, cos_l), 200.0) * fresnel * cos_l;
+        out = out * (1.0 - 0.25 * nvf_lacquer * fresnel) + vec3(shine * nvf_lacquer);
+    }
+    return out;
+}
+
+// A lamp that is bright near by and dims smoothly to nothing at the edge of its reach
+// (LampFalloff.hlsl), instead of falling with the square of the distance: what to multiply its
+// light by. `marks[12]` (nvforever vegas_marks.rs): one over the bright part squared, how strong,
+// whether it is on here.
+@if(NVF_VEGAS_FRAME) fn nvf_lamp_pool(light_id: u32, d2: f32, L: vec3<f32>) -> f32 {
+    let light = &view_bindings::clustered_lights.data[light_id];
+    // The flashlight has a form of its own (FlashBeam.hlsl; pbr_functions.wesl `nvf_is_flashlight`):
+    // `marks[15]` its one over the bright part squared, how strong, where it starts, how much its
+    // hot spot is evened; `marks[12].w` 1 while it is so, and more for the rings of the lens.
+    let torch = ((*light).flags & view_types::POINT_LIGHT_FLAGS_AFFECTS_LIGHTMAPPED_MESH_DIFFUSE_BIT) == 0u;
+    var form = view_bindings::globals.vegas.marks[12];
+    if torch {
+        form = vec4(view_bindings::globals.vegas.marks[15].xy, form.w, form.w);
+    }
+    if form.z < 0.5 {
+        return 1.0;
+    }
+    let inverse = (*light).color_inverse_square_range.w;
+    let q = saturate(d2 * inverse);
+    let window = 1.0 - q * q;
+    let now = getDistanceAttenuation(d2, inverse);
+    var shape = window * window / (1.0 + q * form.x);
+    var strength = form.y;
+    if torch {
+        let own = view_bindings::globals.vegas.marks[15];
+        shape *= select(1.0, smoothstep(0.0, own.z, sqrt(d2)), own.z > 0.0);
+        strength /= max(1.0, shape * own.w);
+        if form.w > 1.001 {
+            var beam = vec3((*light).light_custom_data.x, 0.0, (*light).light_custom_data.y);
+            beam.y = sqrt(max(0.0, 1.0 - beam.x * beam.x - beam.z * beam.z));
+            if ((*light).flags & POINT_LIGHT_FLAGS_SPOT_LIGHT_Y_NEGATIVE) != 0u {
+                beam.y = -beam.y;
+            }
+            let c = clamp(dot(-beam, L), 0.05, 1.0);
+            let r = sqrt(1.0 - c * c) / c;
+            strength *= mix(1.0, 1.0 + 0.45 * cos(r * 42.0) * exp(-r * 2.5) - 0.25 * exp(-r * r * 180.0), form.w - 1.0);
+        }
+    }
+    return select(0.0, strength * inverse * shape / max(now, 1e-20), now > 1e-20);
+}
+
+// The flashlight wraps round what it lights (`SoftEdges`; FlashlightDeferred.comp): how much more
+// diffuse light than the plain cosine gives.
+@if(NVF_VEGAS_FRAME) fn nvf_torch_wrap(light_id: u32, cos_l: f32) -> f32 {
+    if view_bindings::globals.vegas.marks[13].w < 0.5 || (view_bindings::clustered_lights.data[light_id].flags & view_types::POINT_LIGHT_FLAGS_AFFECTS_LIGHTMAPPED_MESH_DIFFUSE_BIT) != 0u {
+        return 0.0;
+    }
+    let wrap = saturate(cos_l * 0.5 + 0.5);
+    return (0.75 * wrap * wrap - saturate(cos_l)) * smoothstep(-0.25, 0.1, cos_l);
+}
+
 fn point_light(
     light_id: u32,
     input: ptr<function, LightingInput>,
@@ -774,6 +850,7 @@ fn point_light(
     color_times_NdotL = (diffuse * derived_input.NdotL + specular_light * specular_derived_input.NdotL * inv_Fc) * inv_Fc + Frc * clearcoat_specular_derived_input.NdotL;
 @else   // STANDARD_MATERIAL_CLEARCOAT
     color_times_NdotL = diffuse * derived_input.NdotL + specular_light * specular_derived_input.NdotL;
+    @if(NVF_VEGAS_FRAME) color_times_NdotL = nvf_coated(color_times_NdotL + max(diffuse_color, vec3(0.0)) * (nvf_torch_wrap(light_id, dot(N, L)) / PI * select(0.0, 1.0, enable_diffuse)), N, V, L) * nvf_lamp_pool(light_id, distance_square, L);
 
     var texture_sample = 1f;
 
@@ -900,6 +977,7 @@ fn directional_light(
         Frc * derived_clearcoat_input.NdotL;
 @else   // STANDARD_MATERIAL_CLEARCOAT
     color = (diffuse + specular_light) * derived_input.NdotL;
+    @if(NVF_VEGAS_FRAME) color = nvf_coated(color, N, V, L);
 
     var texture_sample = 1f;
 

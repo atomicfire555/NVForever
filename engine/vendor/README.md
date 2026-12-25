@@ -1045,6 +1045,18 @@ docs/design/graphics-enhanced.md §3.17 "Rewrite of 2026-11-24"):
   (`nvf_cloth`), `src/render/mesh.wesl` and `src/prepass/prepass.wesl`: under the def
   `NVF_CLOTH_WIND`, which only nvf_assets `cloth_wind.rs` shapes set, a corner moves by its `UV_1`
   and the wind in `VegasFrame::more`, the same way in the picture, the depth and the shadow maps.
+  A `UV_1` x of 2 and more is a desert plant (`nvf_plant`): x - 2 the share of the way up it, y how tall.
+- **Vegas Shaders' menu on Bevy's lighting** (fork only), all under the def `NVF_VEGAS_FRAME`, which only
+  the port's materials set, and all doing nothing at their starts:
+  - `src/light_probe/environment_map.wesl`: `nvf_sky_way` (which way a surface looks for the sky's
+    light), `nvf_sky_colour` (how colourful it is on the land), `nvf_round_level` (how clearly metal
+    mirrors what is round it); a material sets the privates `nvf_sky_land` and `nvf_mirror_round`.
+  - `src/render/pbr_lighting.wesl`: `nvf_coated` (crevices that take less of each light, and a lacquer
+    over metal; privates `nvf_crevice`, `nvf_lacquer`), `nvf_lamp_pool` (lamps bright near by that dim
+    to nothing at the edge of their reach; the flashlight's own form), `nvf_torch_wrap`.
+  - `src/render/pbr_functions.wesl`: `nvf_vegas_shade` (how dark lamps' shadows are) and the private
+    `nvf_lamp_share` (how much of the lamps' light grass takes).
+  - `src/render/pbr_fragment.wesl`: `nvf_relief` (how deep parallax goes).
 - **ALCS unready casters**, marked `NVForever ALCS unready casters`, in
   `src/render/light.rs`: `queue_shadows` counts, for each point or spot light view drawn
   this frame while the hold is active, the casters it could not queue or that will be

@@ -53,6 +53,9 @@ import bevy_pbr::{
 };
 import bevy_render::globals::Globals;
 @if(NVF_VEGAS_FRAME) import nvf_assets::vegas_values as vv;
+@if(NVF_VEGAS_FRAME) import nvf_assets::vegas_wind::vegas_field;
+@if(NVF_VEGAS_FRAME && !PREPASS_PIPELINE) import bevy_pbr::render::pbr_functions::nvf_lamp_share;
+@if(NVF_VEGAS_FRAME && !PREPASS_PIPELINE) import nvf_assets::vegas_marks::vegas_leaf_glow;
 // The instanced entry has its own vertex input (`GrassVertex`): Bevy's `Vertex` declares a
 // position at location 0, which its bucket meshes do not have.
 @if(PREPASS_PIPELINE && !GRASS_INSTANCED) import bevy_pbr::prepass::io::Vertex;
@@ -96,12 +99,17 @@ struct GrassParams {
     previous_motion: vec4<f32>,
     change_frame: vec4<u32>,
     // x: the shape's reach across from its foot before the plant's scale (at least 4), for
-    // the instanced tuft normals; yzw unused.
+    // the instanced tuft normals; y: its points; z: 1 with a normal map; w: Vegas
+    // Shaders' blades: 0 cards, 1 the thin clump, 2 the whole one.
     shape: vec4<f32>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> grass: GrassParams;
 @group(constants::MATERIAL_BIND_GROUP) @binding(101) var burn_map: texture_2d<f32>;
+// The normal map beside the grass's texture (Vegas Shaders' `[Shaders.Grass.NormalMaps]`), where
+// `shape.z` says that there is one.
+@group(constants::MATERIAL_BIND_GROUP) @binding(104) var grass_bumps: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(105) var grass_bumps_sampler: sampler;
 
 // A record of the instanced path (grass.rs `Record`). A model vertex (`grass_proto`, grass.rs
 // `proto_records`): a = (position xyz, sway weight), b = (uv, 0, 0), c = (linear colour rgb,
@@ -161,6 +169,10 @@ const WAVE_ACROSS: f32 = 2300.0;
 // level, by (1 - distance / reach) squared times the push per unit of its height over the
 // foot, so the root stays put and a blade leans as one. `bend` from vegas_grass.rs.
 
+@if(NVF_VEGAS_FRAME) fn menu(i: u32) -> f32 {
+    return globals.vegas.values[i / 4u][i % 4u];
+}
+
 @if(NVF_VEGAS_FRAME)
 fn bent(world: vec3<f32>, height: f32, bend: vec4<f32>) -> vec3<f32> {
     let away = world.xz - bend.xz;
@@ -174,7 +186,7 @@ fn bent(world: vec3<f32>, height: f32, bend: vec4<f32>) -> vec3<f32> {
 // `distance_sink` is disabled in orthographic shadow prepasses where `view.world_position`
 // is the shadow cascade camera origin rather than the player camera.
 @if(VERTEX_UVS_B)
-fn deform(base: vec3<f32>, uv_b: vec2<f32>, wind: vec4<f32>, motion: vec4<f32>, time: f32, camera: vec3<f32>, burn: f32, distance_sink: bool) -> vec3<f32> {
+fn deform(base: vec3<f32>, uv_b: vec2<f32>, foot: vec3<f32>, wind: vec4<f32>, motion: vec4<f32>, time: f32, camera: vec3<f32>, burn: f32, distance_sink: bool) -> vec3<f32> {
     var world = base;
     let along = wind.xyz;
     let across = vec3<f32>(-along.z, 0.0, along.x);
@@ -184,8 +196,26 @@ fn deform(base: vec3<f32>, uv_b: vec2<f32>, wind: vec4<f32>, motion: vec4<f32>, 
     var sway = wind.w;
     // Vegas Shaders' sandstorm bends the grass harder (vegas_screen.rs; `GrassWind`).
     @if(NVF_VEGAS_FRAME) sway *= mix(1.0, globals.vegas.values[vv::STORM_GRASS / 4u][vv::STORM_GRASS % 4u], globals.vegas.air.x);
-    world += along * (sway * uv_b.x * swing);
-    let far = select(0.0, clamp((distance(camera, world) - motion.y) / motion.z, 0.0, 1.0), distance_sink);
+    // Vegas Shaders' field wind (`[Shaders.Grass.Wind]`): gusts roll over the grass, and each tuft
+    // quivers by itself (nvf_assets vegas_wind.wesl; the clock and the way from vegas_cloth.rs).
+    var rolls = false;
+    @if(NVF_VEGAS_FRAME) rolls = menu(vv::FIELD_ON) > 0.5;
+    @if(NVF_VEGAS_FRAME) if rolls {
+        let angle = globals.vegas.more[2].w;
+        world += vegas_field(foot.xz, vec2(cos(angle), sin(angle)), 6.2831853 / max(menu(vv::FIELD_SIZE), 50.0), globals.vegas.more[3].y,
+            swing, menu(vv::FIELD_GUST), menu(vv::FIELD_QUIVER), fract(dot(foot.xz, vec2(0.0131, 0.0177))) * 6.2831853, sway * uv_b.x, uv_b.y);
+    }
+    if !rolls {
+        world += along * (sway * uv_b.x * swing);
+    }
+    var far = select(0.0, clamp((distance(camera, world) - motion.y) / motion.z, 0.0, 1.0), distance_sink);
+    // `[Shaders.Grass.LOD]`: a tuft goes by how tall it stands on the screen, one of many points
+    // the sooner.
+    @if(NVF_VEGAS_FRAME) if distance_sink && menu(vv::GRASS_SMALL_ON) > 0.5 {
+        let pixels = max(motion.w, 1.0) * view.viewport.w * 0.5 * view.clip_from_view[1][1] / max(distance(camera, foot), 1.0);
+        let least = menu(vv::GRASS_SMALL) * (1.0 + menu(vv::GRASS_HEAVY_SOON) * saturate(grass.shape.y / max(menu(vv::GRASS_HEAVY), 1.0)));
+        far = max(far, 1.0 - saturate((pixels - least) / max(menu(vv::GRASS_SMALL_FADE), 0.5)));
+    }
     let gone = max(far, saturate(burn * 2.0 - 1.0));
     world.y -= gone * (uv_b.y + SINK);
     return world;
@@ -201,23 +231,32 @@ fn grass_vertex(
     position: vec3<f32>,
     normal: vec3<f32>,
     uv: vec2<f32>,
-    uv_b: vec2<f32>,
+    uv_b_in: vec2<f32>,
     color: vec3<f32>,
     foot: vec3<f32>,
 ) -> VertexOutput {
     var out: VertexOutput;
+    var uv_b = uv_b_in;
     let world_from_local = mesh_functions::get_world_from_local(instance_index);
     var world = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(position, 1.0)).xyz;
+    // `[Shaders.Grass.Main]` ScaleX, Y and Z.
+    @if(NVF_VEGAS_FRAME) let sized = vec3(menu(vv::GRASS_WIDE), menu(vv::GRASS_TALL), menu(vv::GRASS_DEEP));
+    @if(NVF_VEGAS_FRAME) world = foot + (world - foot) * sized;
+    @if(NVF_VEGAS_FRAME) uv_b.y *= sized.y;
 
     let burn = burn_at(foot);
     @if(PREPASS_PIPELINE && VIEW_PROJECTION_ORTHOGRAPHIC) let distance_sink = false;
     @if(!PREPASS_PIPELINE || !VIEW_PROJECTION_ORTHOGRAPHIC) let distance_sink = true;
-    @if(VERTEX_UVS_B) world = deform(world, uv_b, grass.wind, grass.motion, globals.time, view.world_position.xyz, burn, distance_sink);
+    @if(VERTEX_UVS_B) world = deform(world, uv_b, foot, grass.wind, grass.motion, globals.time, view.world_position.xyz, burn, distance_sink);
     @if(VERTEX_UVS_B && NVF_VEGAS_FRAME) world = bent(world, uv_b.y, globals.vegas.bend);
     @if(VERTEX_UVS_B) out.uv_b = uv_b;
 
     out.world_position = vec4<f32>(world, 1.0);
     out.position = position_world_to_clip(world);
+    // `CastShadows`, `CastShadowsReach`: outside the shadow map's box, so it draws nothing there.
+    @if(NVF_VEGAS_FRAME && PREPASS_PIPELINE && VIEW_PROJECTION_ORTHOGRAPHIC) if menu(vv::GRASS_CASTS) < 0.5 || distance(foot, globals.vegas.marks[11].xyz) > menu(vv::GRASS_CASTS_FAR) {
+        out.position = vec4(2.0, 2.0, 2.0, 1.0);
+    }
     @if(VERTEX_UVS_A) out.uv = uv;
 
     @if(PREPASS_PIPELINE && UNCLIPPED_DEPTH_ORTHO_EMULATION) out.unclipped_depth = out.position.z;
@@ -227,6 +266,7 @@ fn grass_vertex(
     @if(PREPASS_PIPELINE && MOTION_VECTOR_PREPASS) {
         let previous_model = mesh_functions::get_previous_world_from_local(instance_index);
         var previous_world = mesh_functions::mesh_position_local_to_world(previous_model, vec4(position, 1.0)).xyz;
+        @if(NVF_VEGAS_FRAME) previous_world = foot + (previous_world - foot) * sized;
         @if(VERTEX_UVS_B) {
             // The view transform is rigid: its transposed rotation and translation
             // recover the previous camera position without a matrix inverse.
@@ -238,7 +278,7 @@ fn grass_vertex(
             let motion = select(grass.motion, grass.previous_motion, changed);
             let previous_time_unwrapped = globals.time - globals.delta_time;
             let previous_time = select(previous_time_unwrapped, previous_time_unwrapped + 3600.0, previous_time_unwrapped < 0.0);
-            previous_world = deform(previous_world, uv_b, wind, motion, previous_time, camera, burn, distance_sink);
+            previous_world = deform(previous_world, uv_b, foot, wind, motion, previous_time, camera, burn, distance_sink);
             @if(NVF_VEGAS_FRAME) previous_world = bent(previous_world, uv_b.y, globals.vegas.bend_before);
         }
         out.previous_world_position = vec4(previous_world, 1.0);
@@ -337,7 +377,33 @@ fn vertex(vertex: GrassVertex) -> VertexOutput {
     }
     // Model space → cell space: scaled, turned about the vertical, leaned onto the slope,
     // moved to the plant's spot.
-    let scaled = vec3<f32>(model.a.xy * scale_xy, model.a.z * scale_z);
+    var local = model.a.xyz;
+    // Vegas Shaders' 3D grass (vegas_blades.rs): the record holds the middle of a blade and half
+    // its width. Fewer blades as the tuft is farther off, each the wider, and none thinner than
+    // a part of a pixel.
+    @if(NVF_VEGAS_FRAME) {
+        let half = vec3(model.b.zw, model.c.w);
+        if grass.shape.w > 0.5 {
+            let foot_at = mesh_functions::mesh_position_local_to_world(mesh_functions::get_world_from_local(vertex.instance_index), vec4(plant.a.xyz, 1.0)).xyz;
+            let away = distance(foot_at, globals.vegas.marks[11].xyz);
+            let from_near = saturate((away - menu(vv::BLADE_NEAR)) / max(menu(vv::BLADE_THIN) - menu(vv::BLADE_NEAR), 1.0));
+            let left = select(1.0, mix(1.0, min(menu(vv::BLADE_MANY_FAR) / max(menu(vv::BLADE_MANY), 1.0), 1.0), from_near), grass.shape.w > 1.5);
+            if model.b.x >= left {
+                var none: VertexOutput;
+                none.position = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+                return none;
+            }
+            let wide = length(half) * scale_xy;
+            var pixel = 0.0;
+            @if(!VIEW_PROJECTION_ORTHOGRAPHIC) pixel = 2.0 * away / max(view.viewport.w * view.clip_from_view[1][1], 1.0);
+            local += half * max(1.0 / left, 0.5 * menu(vv::BLADE_PIXEL) * pixel / max(wide, 1.0e-4));
+            // Its own flutter, across, more toward the tip.
+            let turn = globals.time * 5.3 + model.b.x * 91.0 + foot_at.x * 0.05;
+            let dir = half / max(length(half), 1.0e-4);
+            local += dir * (menu(vv::BLADE_FLUTTER) * sin(turn) * model.b.y * model.b.y * model.a.w * grass.wind.w * 0.25);
+        }
+    }
+    let scaled = vec3<f32>(local.xy * scale_xy, local.z * scale_z);
     let yaw = plant.c.xy;
     var turned = vec3<f32>(yaw.x * scaled.x - yaw.y * scaled.y, yaw.y * scaled.x + yaw.x * scaled.y, scaled.z);
     let ground = plant.b.xyz;
@@ -377,6 +443,33 @@ fn fragment(
     pbr_input.material.base_color.a = 1.0;
     @if(!PREPASS_PIPELINE && NVF_VEGAS_FRAME) let shine = globals.vegas.values[vv::GRASS_LIGHT / 4u][vv::GRASS_LIGHT % 4u] * mix(1.0, globals.vegas.values[vv::GRASS_NIGHT / 4u][vv::GRASS_NIGHT % 4u], globals.vegas.snow.y);
     @if(!PREPASS_PIPELINE && NVF_VEGAS_FRAME) pbr_input.material.base_color = vec4(pbr_input.material.base_color.rgb * shine, 1.0);
+    // `[Shaders.Grass.NormalMaps]`: the tuft's bumps, where its texture has a normal map, and the
+    // sun's highlight.
+    @if(!PREPASS_PIPELINE && NVF_VEGAS_FRAME && VERTEX_UVS_A) {
+        var shiny = 1.0;
+        if menu(vv::GRASS_BUMPS_ON) > 0.5 && grass.shape.z > 0.5 {
+            let bump = textureSample(grass_bumps, grass_bumps_sampler, in.uv);
+            shiny = bump.a;
+            // Its directions from how the picture lies on the screen (no tangents on grass).
+            let px = dpdx(in.world_position.xyz);
+            let py = dpdy(in.world_position.xyz);
+            let ux = dpdx(in.uv);
+            let uy = dpdy(in.uv);
+            let turn = select(-1.0, 1.0, ux.x * uy.y - uy.x * ux.y >= 0.0);
+            let t = (px * uy.y - py * ux.y) * turn;
+            let b = (py * ux.x - px * uy.x) * turn;
+            let n = (bump.xyz * 2.0 - 1.0) * vec3(vec2(menu(vv::GRASS_BUMPS)), 1.0);
+            pbr_input.N = normalize(pbr_input.N * max(n.z, 0.15) + t / max(length(t), 1.0e-9) * n.x - b / max(length(b), 1.0e-9) * n.y);
+        }
+        if menu(vv::GRASS_SHINE_ON) > 0.5 && menu(vv::GRASS_SHINE) > 0.0 {
+            // Their highlight's tightness as a roughness, its strength as how much is reflected.
+            pbr_input.material.perceptual_roughness = clamp(pow(2.0 / (menu(vv::GRASS_TIGHT) + 2.0), 0.25), 0.08, 1.0);
+            pbr_input.material.reflectance = vec3(0.6 * sqrt(menu(vv::GRASS_SHINE) * 2.0 * shiny));
+        } else {
+            pbr_input.material.reflectance = vec3(0.0);
+        }
+        nvf_lamp_share = select(0.0, menu(vv::GRASS_LAMPS), menu(vv::GRASS_LAMPS_ON) > 0.5 && menu(vv::GRASS_LAMPS_MOST) > 0.5);
+    }
     // Canopy shading: the dense root darker (occlusion and colour), the tips open.
     @if(!PREPASS_PIPELINE && NVF_CANOPY) var canopy_tip = 0.5;
     @if(!PREPASS_PIPELINE && NVF_CANOPY) {
@@ -459,6 +552,7 @@ fn fragment(
             lit += (transmission + sheen) * light.color.rgb * (view.exposure / 3.14159265);
         }
     }
+    @if(!PREPASS_PIPELINE && NVF_VEGAS_FRAME) lit += vegas_leaf_glow(in.world_position, pbr_input.N, pbr_input.V, pbr_input.material.base_color.rgb, in.position.xy);
     // Embers while the patch burns, flickering, brighter at the foot [chosen].
     let burn = burn_at(in.world_position.xyz);
     if burn > 0.004 && burn < 0.5 {

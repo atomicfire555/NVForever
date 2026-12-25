@@ -72,6 +72,8 @@ fn yard(mut sky: crate::sky::SkyState, on: &[&str], hdr: bool, msaa: Msaa, indoo
         crate::vegas_drops::VegasDropsPlugin,
         crate::vegas_lut::VegasLutPlugin,
     ));
+    // As main.rs has it: there when the reflections ask for the surfaces at the start.
+    app.add_plugins(crate::surface_buffer::SurfaceBufferPlugin);
 
     let mut image = Image::new_target_texture(320, 180, TextureFormat::Rgba8UnormSrgb, None);
     image.texture_descriptor.usage |= TextureUsages::COPY_SRC;
@@ -189,6 +191,15 @@ fn vegas_gpu_every_pass_draws_without_a_render_error() {
             nothing.push((key, differs(&one)));
         }
     }
+    // The body camera once its exposure has caught up.
+    use nvf_assets::vegas_values::P;
+    (0..3).for_each(|k| P::BodyAuto.set(k, 0.0));
+    let settled = draw("vegas-body-camera-settled", &["vegas-body-camera"], true, Msaa::Off, false);
+    (0..3).for_each(|k| P::BodyAuto.set(k, P::BodyAuto.get().start[k]));
+    // In a steady light it starts as it stays.
+    let starts = draw("vegas-body-camera-starts", &["vegas-body-camera"], true, Msaa::Off, false);
+    let (a, b) = (mean(&starts, 60..260, 30..150), mean(&settled, 60..260, 30..150));
+    assert!((a - b).abs() < 0.12 * b, "the body camera starts at {a:.1} and stays at {b:.1}");
     draw("dust-indoors", &["vegas-dust-motes", "vegas-fog", "vegas-gun-smoke"], true, Msaa::Off, true);
     let all: Vec<&str> = SCREEN.into_iter().chain(LOOKS).collect();
     for (name, hdr, msaa) in [("all-hdr", true, Msaa::Off), ("all-sdr", false, Msaa::Off), ("all-hdr-msaa", true, Msaa::Sample4), ("all-sdr-msaa", false, Msaa::Sample4)] {
@@ -210,6 +221,7 @@ fn vegas_gpu_every_page_of_the_menu_draws() {
     use nvf_assets::vegas_values::{ALL, P};
     let _alone = alone();
     nvf_assets::authored::set_physical_pbr(true);
+    let _ = nvf_assets::vegas_materials::set_enabled(true, None);
     let start = || ALL.iter().for_each(|p| (0..p.get().start.len()).for_each(|k| p.set(k, p.get().start[k])));
     let extra = |app: &mut App, under: bool| {
         if under {
@@ -225,6 +237,11 @@ fn vegas_gpu_every_page_of_the_menu_draws() {
         // A clear afternoon.
         let mut app = yard(crate::vegas_sun::clear_mojave(14.5, 0.0), &[], hdr, msaa, false);
         extra(&mut app, on.iter().any(|(p, _)| *p == P::UnderOn));
+        if name == "look-blood" {
+            let mut frame = VegasFrame::default();
+            crate::vegas_blood::spilt(Vec3::new(0.0, 110.0, 0.0), Vec3::new(-60.0, 0.0, -340.0), &mut frame);
+            app.insert_resource(frame);
+        }
         if name == "page-tables" {
             // A table of the player's own that turns red and blue about.
             let home = std::env::temp_dir().join(format!("vegas-luts-{}", std::process::id()));
@@ -277,9 +294,47 @@ fn vegas_gpu_every_page_of_the_menu_draws() {
         ("page-bloom", &[(P::BloomOn, on), (P::BloomBlend, 0.3)], 2000),
     ];
     let mut nothing = Vec::new();
+    // Nothing here is pure black or pure white but by a fault (no number, or a wrong one).
+    let mut burnt = Vec::new();
+    let mut look_over = |name: &str, one: &[u8]| {
+        let odd = one.as_chunks::<4>().0.iter().filter(|p| p[..3] == [0; 3] || p[..3] == [255; 3]).count();
+        if odd > 1500 {
+            burnt.push((name.to_string(), odd));
+        }
+    };
     for (name, on, least) in pages {
         let one = shot(name, on, true, Msaa::Off);
+        look_over(name, &one);
         let changed = one.iter().zip(if name == "page-heat" { &no_heat } else { &plain }).filter(|(a, b)| a.abs_diff(**b) > 1).count();
+        println!("{name}: {changed}");
+        if changed < least {
+            nothing.push((name, changed));
+        }
+    }
+    // What a page has beyond its start: the page without it, with it, and how much must change.
+    type Look<'a> = (&'a str, &'a [(P, f32)], &'a [(P, f32)], usize);
+    let looks: [Look; 14] = [
+        ("look-shade-by-angles", &[(P::OccludeOn, on), (P::OccludeRange, 120.0)], &[(P::OccludeTrue, on)], 100),
+        ("look-simple-bounce", &[(P::AmbientOn, on), (P::AmbientBounce, 4.0)], &[(P::AmbientGather, 0.0)], 100),
+        ("look-light-grid", &[(P::AmbientOn, on)], &[(P::GridMuch, 20.0)], 100),
+        ("look-wide-shafts", &[(P::ShaftsOn, on)], &[(P::WideOn, on)], 2000),
+        ("look-mirror-by-materials", &[(P::MirrorOn, on), (P::MirrorKnown, 0.0)], &[(P::MirrorKnown, 2.0)], 200),
+        ("look-wet-ground-mirrors", &[], &[(P::PoolMirrorOn, on), (P::PoolMirrorMuch, 2.0)], 200),
+        ("look-full-size", &[(P::AmbientOn, on), (P::MirrorOn, on)], &[(P::FullSize, on)], 100),
+        ("look-old-bloom", &[], &[(P::OldBloomOn, on)], 200),
+        ("look-glare", &[], &[(P::GlareOn, on)], 0),
+        ("look-hurt", &[], &[(P::HurtOn, on)], 0),
+        ("look-clouds-by-the-sky", &[(P::CloudOn, on), (P::CloudFair, 0.7), (P::SkyOn, on)], &[(P::CloudSky, on)], 0),
+        ("look-old-dust", &[], &[(P::AgeOn, on), (P::AgeDustOn, on)], 0),
+        ("look-sheen", &[], &[(P::SheenOn, on)], 0),
+        ("look-blood", &[], &[(P::BloodOn, on)], 100),
+    ];
+    for (name, without, more, least) in looks {
+        let with: Vec<(P, f32)> = without.iter().chain(more).copied().collect();
+        let before = if without.is_empty() { plain.clone() } else { shot(&format!("{name}-without"), without, true, Msaa::Off) };
+        let one = shot(name, &with, true, Msaa::Off);
+        look_over(name, &one);
+        let changed = one.iter().zip(&before).filter(|(a, b)| a.abs_diff(**b) > 1).count();
         println!("{name}: {changed}");
         if changed < least {
             nothing.push((name, changed));
@@ -287,9 +342,9 @@ fn vegas_gpu_every_page_of_the_menu_draws() {
     }
     let every: Vec<(P, f32)> = nvf_assets::vegas_values::PAGES.iter().filter_map(|p| match p.turns { nvf_assets::vegas_values::Turns::Value(p) => Some((p, on)), _ => None }).collect();
     for (name, hdr, msaa) in [("every-hdr", true, Msaa::Off), ("every-sdr", false, Msaa::Off), ("every-hdr-msaa", true, Msaa::Sample4), ("every-sdr-msaa", false, Msaa::Sample4)] {
-        shot(name, &every, hdr, msaa);
+        look_over(name, &shot(name, &every, hdr, msaa));
     }
-    assert!(nothing.is_empty(), "drew next to nothing: {nothing:?}");
+    assert!(nothing.is_empty() && burnt.is_empty(), "drew next to nothing: {nothing:?}; black or white: {burnt:?}");
 }
 
 /// A yard at `hour` under a cloudless sky with the engine's own sun, sky light and Physical

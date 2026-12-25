@@ -9,7 +9,10 @@ struct VegasFrame {
     cover_at: vec4<f32>,
     cover: array<vec4<u32>, 288>,
     // The effects' adjustable values (nvf_assets vegas_values.wesl names them).
-    values: array<vec4<f32>, 128>,
+    values: array<vec4<f32>, 384>,
+    // What comes and goes in the world (nvforever vegas_marks.rs).
+    marks: array<vec4<f32>, 512>,
+    ink: array<vec4<u32>, 1536>,
 }
 
 struct Globals {

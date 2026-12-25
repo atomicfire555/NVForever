@@ -2656,7 +2656,9 @@ mod tests {
         assert!(environment.contains("radiance_sample_dir = quat_rotate(light_probes.view_rotation, radiance_sample_dir);"));
         assert!(environment.contains("radiance_sample_dir.z = -radiance_sample_dir.z;"));
         assert!(environment.contains("let radiance_level = perceptual_roughness * f32(light_probes.smallest_specular_mip_level_for_view);"));
-        assert!(environment.contains("radiance_level).rgb * intensity;"));
+        // (`nvf_level` is that level unless Vegas Shaders' menu turns its metal's reflections down.)
+        assert!(environment.contains("let nvf_level = nvf_round_level(radiance_level, f32(light_probes.smallest_specular_mip_level_for_view), perceptual_roughness);"));
+        assert!(environment.contains("nvf_level).rgb * intensity;"));
         let lighting = include_str!("../../../vendor/bevy_pbr/src/render/pbr_lighting.wesl").replace("\r\n", "\n");
         assert!(lighting.contains("let clampedPerceptualRoughness = clamp(perceptualRoughness, 0.089, 1.0);\n    return clampedPerceptualRoughness * clampedPerceptualRoughness;"));
         let functions = include_str!("../../../vendor/bevy_pbr/src/render/pbr_functions.wesl");

@@ -228,7 +228,7 @@ impl GunSmoke {
         self.puffs.retain(|p| p.age < p.life);
         self.heat = (self.heat - (0.14 + 0.095 * self.heat + 0.006 * self.heat * self.heat) * P::GunCool.v() * dt).max(0.0);
         self.flash = self.flash.map(|(at, f)| (at, f * (-dt / 0.03).exp())).filter(|(_, f)| *f > 0.02);
-        if let Some((muzzle, out)) = barrel.filter(|_| self.since_wisp >= 0.12 && P::GunTrail.on() && P::GunSmoke.on()) {
+        if let Some((muzzle, out)) = barrel.filter(|_| self.since_wisp >= 0.12 && P::GunTrail.on() && P::GunWisp.on() && P::GunSmoke.on()) {
             let hot = ((self.heat - 0.45) / 6.5).clamp(0.0, 1.0);
             if hot > 0.0 {
                 self.since_wisp = 0.0;
@@ -306,7 +306,7 @@ fn follow(
             continue;
         }
         smoke.shot(muzzle, out);
-        if let Some(port) = port.filter(|_| player) {
+        if let Some(port) = port.filter(|_| player && P::GunPort.on()) {
             let side = out.cross(Vec3::Y).normalize_or(Vec3::X);
             let v = side * (18.0 + 6.0 * smoke.random()) + Vec3::Y * 4.5;
             let hot = 1.0 + (smoke.heat / 10.0).min(1.0) * 0.5;

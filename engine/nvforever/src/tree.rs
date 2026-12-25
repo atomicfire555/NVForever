@@ -74,6 +74,16 @@ pub struct TreeBillboards {
     pub wind: WindParams,
 }
 
+/// Vegas Shaders: gusts in the leaves and sun through them (tree.wesl).
+fn vegas(descriptor: &mut RenderPipelineDescriptor, lit: bool) {
+    if nvf_assets::vegas_materials::enabled() {
+        crate::grass::push_def(&mut descriptor.vertex.shader_defs, "NVF_VEGAS_FRAME");
+        if let Some(fragment) = descriptor.fragment.as_mut().filter(|_| lit) {
+            crate::grass::push_def(&mut fragment.shader_defs, "NVF_VEGAS_FRAME");
+        }
+    }
+}
+
 impl MaterialExtension for TreeBillboards {
     fn vertex_shader() -> ShaderRef {
         SHADER.into()
@@ -91,6 +101,7 @@ impl MaterialExtension for TreeBillboards {
         key: MaterialExtensionKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
         descriptor.vertex.shader_defs.push("TREE_BILLBOARD".into());
+        vegas(descriptor, true);
         // Billboards crossfade with the cells whose trees they stand in for (treelod.rs).
         nvf_assets::fade_prepass(descriptor, key.mesh_key);
         nvf_assets::enable_foliage_canopy(descriptor);
@@ -122,6 +133,7 @@ impl MaterialExtension for LeafCards {
         key: MaterialExtensionKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
         descriptor.vertex.shader_defs.push("TREE_LEAVES".into());
+        vegas(descriptor, true);
         // Trees fade in and out with their cells (fade.rs).
         nvf_assets::fade_prepass(descriptor, key.mesh_key);
         nvf_assets::enable_foliage_canopy(descriptor);
@@ -153,6 +165,7 @@ impl MaterialExtension for BarkWind {
         key: MaterialExtensionKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
         descriptor.vertex.shader_defs.push("TREE_BARK".into());
+        vegas(descriptor, false);
         // Trees fade in and out with their cells (fade.rs).
         nvf_assets::fade_prepass(descriptor, key.mesh_key);
         nvf_assets::depth_equal(descriptor, key.mesh_key);

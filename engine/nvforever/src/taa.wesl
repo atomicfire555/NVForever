@@ -113,8 +113,8 @@ fn fragment(in: FullscreenVertexOutput) -> Out {
     }
     let mean = m1 / 9.0;
     let sigma = sqrt(max(m2 / 9.0 - mean * mean, vec3(0.0)));
-    let box_lo = max(lo, mean - sigma * 1.25);
-    let box_hi = min(hi, mean + sigma * 1.25);
+    let box_lo = max(lo, mean - sigma * taa.blend.w);
+    let box_hi = min(hi, mean + sigma * taa.blend.w);
 
     // Where this pixel's point was on the screen last frame.
     let uv = (vec2<f32>(p) + 0.5) / size;
@@ -136,7 +136,11 @@ fn fragment(in: FullscreenVertexOutput) -> Out {
     if !reset {
         let h = ycocg_to_rgb(clip_to_box(rgb_to_ycocg(history_catmull_rom(prev_uv, size)), box_lo, box_hi));
         let moved = length((prev_uv - uv) * size);
-        let a = mix(taa.blend.x, taa.blend.y, clamp(moved / taa.blend.z, 0.0, 1.0));
+        var a = mix(taa.blend.x, taa.blend.y, clamp(moved / taa.blend.z, 0.0, 1.0));
+        // (How much of it the hands and the gun take.)
+        if locked {
+            a = mix(1.0, a, taa.params.w);
+        }
         // Weighted by inverse brightness so a single bright frame does not flicker.
         let wc = a / (1.0 + dot(here.rgb, vec3(0.2126, 0.7152, 0.0722)));
         let wh = (1.0 - a) / (1.0 + dot(h, vec3(0.2126, 0.7152, 0.0722)));

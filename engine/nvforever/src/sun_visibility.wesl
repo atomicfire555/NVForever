@@ -20,6 +20,9 @@
 // The lookups the light in the air shares (sun_visibility_lookup.wesl; #6219).
 import nvforever::sun_visibility_lookup::{nvf_cloud_image_transmittance, nvf_cloud_volume_transmittance, nvf_terrain_map_far, nvf_terrain_map_near, nvf_terrain_tan};
 
+@if(NVF_VEGAS_FRAME && NVF_TERRAIN_VISIBILITY) import bevy_pbr::render::mesh_view_bindings::globals as nvf_hill_globals;
+@if(NVF_VEGAS_FRAME && NVF_TERRAIN_VISIBILITY) import nvf_assets::vegas_values as nvf_hill_values;
+
 // Bevy world axes throughout (y up); positions and heights in game units.
 struct NvfSunVisibility {
     // World xz to cloud texture uv: xy scale, zw offset (uv = hit.xz * scale + offset).
@@ -185,6 +188,19 @@ fn nvf_solid_visibility(cascade: f32, terrain: f32) -> f32 {
     return cascade;
 }
 
+// How much the hills take by Vegas Shaders' menu (`ShadowsExteriors.TerrainShadows` Contrast,
+// Strength).
+@if(NVF_VEGAS_FRAME && NVF_TERRAIN_VISIBILITY)
+fn nvf_vegas_hills(t: f32) -> f32 {
+    let on = nvf_hill_globals.vegas.values[nvf_hill_values::HILLS_ON / 4u][nvf_hill_values::HILLS_ON % 4u];
+    if on < 0.5 {
+        return t;
+    }
+    let sharp = nvf_hill_globals.vegas.values[nvf_hill_values::HILLS_SHARP / 4u][nvf_hill_values::HILLS_SHARP % 4u];
+    let much = nvf_hill_globals.vegas.values[nvf_hill_values::HILLS_MUCH / 4u][nvf_hill_values::HILLS_MUCH % 4u];
+    return mix(1.0, clamp((t - 0.5) * sharp + 0.5, 0.0, 1.0), much);
+}
+
 // The parts of the sun's visibility at P (light from L, cascade shadow C; view_z, the view
 // depth, is not read since the combine takes no distance, and stays for the callers' one
 // signature): x K, y T, z Vsolid, w V = K * Vsolid.
@@ -194,6 +210,7 @@ fn nvf_sun_visibility_parts(P: vec3<f32>, L: vec3<f32>, cascade_shadow: f32, vie
     if cascade_shadow > 0.0 || nvf_sun.mode.y == 2u {
         t = nvf_terrain_visibility(P, L);
     }
+    @if(NVF_VEGAS_FRAME && NVF_TERRAIN_VISIBILITY) t = nvf_vegas_hills(t);
     let solid = nvf_solid_visibility(cascade_shadow, t);
     return vec4<f32>(k, t, solid, k * solid);
 }

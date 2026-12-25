@@ -46,6 +46,8 @@ pub struct VegasLook {
     pub turn: Vec4,
     pub shot: Vec4,
     pub video: Vec4,
+    pub osd: Vec4,
+    pub text: [UVec4; 4],
 }
 
 impl VegasLook {
@@ -73,6 +75,12 @@ fn ease(dt: f32, tau: f32) -> f32 {
 /// A small generator: the looks' chances are for the eye alone.
 #[derive(Clone, Copy, Debug)]
 struct Chance(u32);
+
+impl Default for Chance {
+    fn default() -> Self {
+        Chance(0x5eed)
+    }
+}
 
 impl Chance {
     fn next(&mut self) -> f32 {
@@ -178,15 +186,21 @@ struct Body {
     flash: f32,
     dip: f32,
     since_frame: f32,
+    /// Seconds since a picture was last shown anew.
+    since_shown: f32,
     frame: u32,
+    /// Seconds a hiccup has left, and whether it is a frozen picture.
+    hiccup: (f32, bool),
+    chance: Chance,
+    /// How far away it is focused, and how long ago that changed.
+    focus: (f32, f32),
 }
-
-
 
 impl Body {
     /// One frame. `turned`: how far the picture moved (its own widths and heights); `speed`:
     /// units a second over the ground; `of`: a value by the hour.
-    fn step(&mut self, dt: f32, turned: Vec2, speed: f32, shots: u32, of: impl Fn(P) -> f32, out: &mut VegasLook) {
+    #[allow(clippy::too_many_arguments)]
+    fn step(&mut self, dt: f32, turned: Vec2, speed: f32, shots: u32, ahead: Option<f32>, of: impl Fn(P) -> f32, out: &mut VegasLook) {
         self.clock = (self.clock + dt).rem_euclid(3600.0);
         let t = self.clock;
         let pace = (turned / dt).clamp(Vec2::splat(-8.0), Vec2::splat(8.0));
@@ -239,12 +253,120 @@ impl Body {
             self.since_frame = (self.since_frame - hold).clamp(0.0, hold);
             self.frame = self.frame % 997 + 1;
         }
-        out.video.x = f32::from(!due);
+        // Now and then the recorder stumbles, more often while moving.
+        self.hiccup.0 = (self.hiccup.0 - dt).max(0.0);
+        if self.hiccup.0 <= 0.0 && self.chance.next() < of(P::BodyHiccups) * dt * (0.05 + 0.2 * self.moving) {
+            self.hiccup = (0.08 + 0.25 * self.chance.next(), self.chance.next() < 0.45);
+        }
+        let stuck = self.hiccup.0 > 0.0;
+        out.video.x = f32::from(!due || stuck && self.hiccup.1);
+        out.video.z = if stuck && !self.hiccup.1 { of(P::BodyHiccups).max(0.3) } else { 0.0 };
+        // The exposure's way to what it should be since the last picture shown: two thirds of it in
+        // so many seconds.
+        self.since_shown += dt;
+        out.video.w = ease(self.since_shown, of(P::BodyAutoSpeed).max(0.05));
+        if out.video.x == 0.0 {
+            self.since_shown = 0.0;
+        }
+        out.finish.w = of(P::BodyAuto);
+        // It hunts for focus when what is in the middle is suddenly much nearer or farther.
+        if let Some(d) = ahead {
+            if (d.max(20.0) / self.focus.0.max(20.0)).ln().abs() > 0.7 {
+                self.focus = (d, 0.0);
+            }
+        }
+        self.focus.1 = (self.focus.1 + dt).min(10.0);
+        let since = self.focus.1;
+        out.video.y = 9.0 * of(P::BodyFocus) * (-since / 0.28).exp() * (since * 14.0).cos().abs();
         let shutter = turn * (0.03 * of(P::BodyShutter));
         let smear = turned * of(P::BodyBlur);
         out.turn = Vec4::new(smear.x, smear.y, shutter.x.clamp(-0.15, 0.15), shutter.y.clamp(-0.15, 0.15));
         // (`moving` at ten times Breakup, which vegas_look.wesl takes a tenth of.)
         out.shot = Vec4::new(self.flash * of(P::BodyFlash), self.dip * of(P::BodyFlash), self.moving * 10.0 * of(P::BodyBreakup), self.frame as f32);
+    }
+}
+
+/// The letter's number in the shader's font.
+fn letter(c: char) -> u32 {
+    let c = c.to_ascii_uppercase();
+    "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ:/-. *".find(c).unwrap_or(40) as u32
+}
+
+/// Two lines of 32 letters, a byte each.
+fn letters(lines: [&str; 2], wide: usize) -> [UVec4; 4] {
+    let mut out = [UVec4::splat(0x2828_2828); 4];
+    for (row, line) in lines.into_iter().enumerate() {
+        let line: String = line.chars().take(32).collect();
+        // Against the right edge.
+        let from = wide.saturating_sub(line.len());
+        for (i, c) in line.chars().enumerate() {
+            let at = row * 32 + from + i;
+            let word = &mut out[at / 16][(at / 4) % 4];
+            let shift = 8 * (at % 4);
+            *word = (*word & !(255 << shift)) | (letter(c) << shift);
+        }
+    }
+    out
+}
+
+/// The game's date and time as the camera writes it (`Text`, `TextSize`, `OsdStyle`).
+fn written(sim: Option<&nvf_play::sim::SimState>, much: f32) -> (Vec4, [UVec4; 4]) {
+    let Some(c) = sim.and_then(|s| s.world.calendar().ok()).filter(|_| much > 0.0) else { return (Vec4::ZERO, [UVec4::ZERO; 4]) };
+    let style = P::BodyTextStyle.v();
+    let (hour, minute) = (c.hour as u32 % 24, (c.hour.fract() * 60.0) as u32);
+    let second = (c.hour.fract() * 3600.0) as u32 % 60;
+    let date = format!("{:02}/{:02}/{}", c.month as u32 + 1, c.day as u32, c.year as u32);
+    let time = format!("{hour:02}:{minute:02}:{second:02}");
+    let lines = match style as u32 {
+        1 => ["NCR BODY CAM 7".to_string(), format!("{date} {time}")],
+        2 => [format!("{}-{:02}-{:02} T{time}Z", c.year as u32, c.month as u32 + 1, c.day as u32), "BODY 3 X81090115".to_string()],
+        3 => [time, String::new()],
+        _ => [date, time],
+    };
+    let wide = lines.iter().map(|l| l.len()).max().unwrap_or(0).min(32);
+    let size = P::BodyTextSize.v() * if style == 3.0 { 0.6 } else { 1.0 };
+    (Vec4::new(much, size, style, wide as f32), letters([&lines[0], &lines[1]], wide))
+}
+
+/// Whether the body camera films.
+static FILMING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn filming() -> bool {
+    FILMING.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The body camera's own field of view, sound and quiet HUD, while it is on.
+fn worn(
+    graphics: Res<Graphics>,
+    args: Option<Res<crate::Args>>,
+    zoom: Option<Res<nvf_play::aim_zoom::AimZoom>>,
+    view: Option<Res<nvf_play::hud::HudView>>,
+    mut cams: Query<&mut Projection, With<FlyCam>>,
+    mut wide: Local<bool>,
+) {
+    let on = graphics.vegas_body_camera;
+    FILMING.store(on, std::sync::atomic::Ordering::Relaxed);
+    nvf_play::vegas_mic::set(on);
+    // Shown when hurt, or with a weapon out.
+    let needed = P::BodyHudAuto.on() && view.is_some_and(|v| v.health < 0.6 || v.action_points < 0.6);
+    nvf_play::hud::set_quiet(on && P::BodyHud.on() && !needed);
+    let asked = P::BodyView.v();
+    let widens = on && asked >= 60.0;
+    if !widens && !*wide {
+        return;
+    }
+    // Not while sights or a scope are up.
+    let zoomed = zoom.is_some_and(|z| z.blend > 0.0);
+    let Ok(mut proj) = cams.single_mut() else { return };
+    let Projection::Perspective(p) = &mut *proj else { return };
+    if widens && !zoomed {
+        p.fov = nvf_play::free_cam::vertical_fov(asked.clamp(60.0, 150.0));
+        *wide = true;
+    } else if !widens {
+        if let Some(a) = args {
+            p.fov = nvf_play::free_cam::vertical_fov(a.fov);
+        }
+        *wide = false;
     }
 }
 
@@ -255,13 +377,15 @@ struct Follow {
     last: Option<(Vec3, Quat)>,
 }
 
-#[allow(clippy::type_complexity)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn follow(
     time: Res<Time<Virtual>>,
     graphics: Res<Graphics>,
     sky: Option<Res<SkyState>>,
     smoke: Option<Res<crate::vegas_smoke::GunSmoke>>,
     health: Option<Res<nvf_play::hud::HudView>>,
+    sim: Option<Res<nvf_play::sim::SimState>>,
+    mut phys: Option<ResMut<nvf_play::phys::PhysState>>,
     mut cams: Query<(&GlobalTransform, &Projection, &Camera, &mut VegasLook), With<FlyCam>>,
     mut st: Local<Follow>,
 ) {
@@ -307,7 +431,14 @@ fn follow(
             look.tone = Vec4::new(of(P::BodyExposure), of(P::BodyContrast), of(P::BodyColour), of(P::BodyLift));
             look.sensor = Vec4::new(of(P::BodyCool), of(P::BodyGrain), of(P::BodyLow), of(P::BodyVeil));
             let level = Vec2::new(walked.x, walked.z).length() / dt;
-            st.body.step(dt, turned, level, smoke.as_deref().map_or(0, |s| s.fired), of, &mut look);
+            // How far away what is in the middle is.
+            let ahead = phys.as_deref_mut().and_then(|phys| {
+                let turn = crate::world::bevy_to_game;
+                let (from, way) = (turn(place.0), turn(place.1 * Vec3::NEG_Z));
+                phys.world.queries().ray(from.into(), way.into(), 20_000.0, &crate::shot_fx::casing_filter()).map(|h| Vec3::from(h.point).distance(from))
+            });
+            st.body.step(dt, turned, level, smoke.as_deref().map_or(0, |s| s.fired), ahead, of, &mut look);
+            (look.osd, look.text) = written(sim.as_deref(), P::BodyText.at(night, indoors));
         }
     }
     *out = look;
@@ -504,6 +635,7 @@ impl Plugin for VegasLookPlugin {
     fn build(&self, app: &mut App) {
         bevy::asset::embedded_asset!(app, "vegas_look.wesl");
         app.add_plugins((ExtractComponentPlugin::<VegasLook>::default(), UniformComponentPlugin::<VegasLook>::default()))
+            .add_systems(PostUpdate, worn.before(bevy::camera::CameraUpdateSystems))
             .add_systems(PostUpdate, follow.after(bevy::camera::CameraUpdateSystems).after(bevy::transform::TransformSystems::Propagate).after(crate::vegas_screen::follow));
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
         render_app
@@ -569,14 +701,15 @@ mod tests {
         let (mut b, mut out) = (Body::default(), blank());
         let mut fresh = 0;
         for i in 0..240 {
-            b.step(FRAME, Vec2::ZERO, 300.0, u32::from(i == 10), |p: P| p.v(), &mut out);
+            b.step(FRAME, Vec2::ZERO, 300.0, u32::from(i == 10), None, |p: P| p.v(), &mut out);
             assert!(out.mount.is_finite() && out.mount.xyz().abs().max_element() < 0.05, "frame {i}: {}", out.mount);
             fresh += u32::from(out.video.x == 0.0);
             if i == 10 {
                 assert!(out.shot.x > 0.5);
             }
         }
-        assert!((118..=121).contains(&fresh), "{fresh} video frames in four seconds");
+        // Thirty a second, but for those a hiccup drops.
+        assert!((100..=121).contains(&fresh), "{fresh} video frames in four seconds");
         assert!(out.shot.x < 1.0e-3);
     }
 }

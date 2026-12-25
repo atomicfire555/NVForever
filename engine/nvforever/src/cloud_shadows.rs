@@ -1456,7 +1456,13 @@ pub fn parse_calibration(value: Option<&str>) -> Calibration {
 
 fn calibration() -> Calibration {
     static CAL: OnceLock<Calibration> = OnceLock::new();
-    *CAL.get_or_init(|| parse_calibration(std::env::var("NVF_PLAY_DEBUG_CLOUD_SHADOW").ok().as_deref()))
+    let cal = *CAL.get_or_init(|| parse_calibration(std::env::var("NVF_PLAY_DEBUG_CLOUD_SHADOW").ok().as_deref()));
+    // Vegas Shaders' cloud shadows (its `[Shaders.CloudShadows]`, vegas_menu.rs).
+    use nvf_assets::vegas_values::P;
+    if P::FlatShadeOn.on() {
+        return Calibration { plane_above_ground: P::FlatShadeHigh.v(), repeat: P::FlatShadeWide.v().max(1000.0), strength: P::FlatShadeMuch.v(), ..cal };
+    }
+    cal
 }
 
 /// `NVF_PLAY_DEBUG_CLOUD_REFERENCE`: a percentile 0..100 in place of
@@ -2499,7 +2505,8 @@ pub fn produce_cloud_shadows(
     let Some(sky) = sky else { return };
     // The wind's displacement runs on whatever happens below (indoors too).
     let cal = calibration();
-    let secs = cloud_seconds(&time);
+    let own = nvf_assets::vegas_values::P::FlatShadeOn.on();
+    let secs = cloud_seconds(&time) * if own { nvf_assets::vegas_values::P::FlatShadeSpeed.v().into() } else { 1.0 };
     let dir = drift_direction(&sky, cal.direction_deg);
     let phase = work.wind.advance(secs, dir);
     if cover_on {
@@ -2527,7 +2534,12 @@ pub fn produce_cloud_shadows(
             *d = true;
         }
     }
-    let layers = active_layers_with(&sky.weather, sky.look.prev.as_ref(), sky.look.fade, drawn, |w, layer| f64::from(sky.cloud_scroll(w, layer)));
+    let mut layers = active_layers_with(&sky.weather, sky.look.prev.as_ref(), sky.look.fade, drawn, |w, layer| f64::from(sky.cloud_scroll(w, layer)));
+    if own {
+        // How solid the clouds count (its `Density`, 3 as they are).
+        let solid = nvf_assets::vegas_values::P::FlatShadeSolid.v() / 3.0;
+        layers.iter_mut().for_each(|l| l.weight = (l.weight * solid).min(1.0));
+    }
     if layers.is_empty() {
         // Nothing to compose for the volume, rather than a sky still being set up: its dome and
         // its cloud shapes (none where `clouds.nif` is missing or has none) are spawned together

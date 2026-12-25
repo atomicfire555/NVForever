@@ -606,7 +606,9 @@ fn gather(
         let why = if camera { "the kill camera has the view" } else { "the VATS attacks play" };
         info!("hud: {}", if killcam { format!("hidden: {why}") } else { "back after the kill camera".to_string() });
     }
-    let hidden = if *state.get() != PlayState::Playing {
+    let hidden = if QUIET.load(std::sync::atomic::Ordering::Relaxed) {
+        Some("Vegas Shaders' body camera hides it")
+    } else if *state.get() != PlayState::Playing {
         Some("the game is not in play (a menu, a conversation or a loading screen)")
     } else if held {
         Some("a script holds the player's movement (DisablePlayerControls)")
@@ -927,6 +929,13 @@ pub struct HudHidden {
     pub ammo: bool,
     pub needs: bool,
     pub sneak: bool,
+}
+
+/// Whether Vegas Shaders' body camera hides the HUD (nvforever vegas_look.rs; its `MinimalHud`).
+static QUIET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_quiet(on: bool) {
+    QUIET.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
 impl HudHidden {

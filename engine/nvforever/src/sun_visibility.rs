@@ -2568,7 +2568,8 @@ pub(crate) mod tests {
         const IMPORT: &str = "import nvforever::light_volume_reader::{LightVolumeWindow, lvr_optical_depth};";
         let reader = include_str!("light_volume_reader.wesl").replace("\r\n", "\n");
         let lookup = include_str!("sun_visibility_lookup.wesl").replace("\r\n", "\n");
-        let known = [("NVF_CLOUD_VISIBILITY", cloud), ("NVF_TERRAIN_VISIBILITY", terrain), ("NVF_CLOUD_VOLUME", volume)];
+        // (Without the Vegas Shaders port, whose own imports nvf-shader-tests vegas_materials links.)
+        let known = [("NVF_CLOUD_VISIBILITY", cloud), ("NVF_TERRAIN_VISIBILITY", terrain), ("NVF_CLOUD_VOLUME", volume), ("NVF_VEGAS_FRAME", false)];
         let resolved = resolve_known(source, &known);
         assert!(!code(&resolved).contains("@if("), "{cloud} {terrain} {volume}: every condition resolved");
         assert_eq!(resolved.lines().filter(|l| l.trim_start().starts_with("import ")).count(), 1 + usize::from(volume), "{cloud} {terrain} {volume}: the reader's import only with the volume");
@@ -2592,7 +2593,7 @@ pub(crate) mod tests {
     fn shader_variants_are_valid_wgsl() {
         use wgpu::naga;
         let source = include_str!("sun_visibility.wesl").replace("\r\n", "\n");
-        assert_eq!(source.lines().filter(|l| l.contains("import ") && !l.trim_start().starts_with("//")).count(), 2, "the reader's and the lookups' imports");
+        assert_eq!(source.lines().filter(|l| l.contains("import ") && !l.trim_start().starts_with("//") && !l.contains("NVF_VEGAS_FRAME")).count(), 2, "the reader's and the lookups' imports");
         for cloud in [false, true] {
             for terrain in [false, true] {
                 for volume in [false, true] {

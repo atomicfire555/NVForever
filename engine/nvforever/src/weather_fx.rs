@@ -170,6 +170,10 @@ impl Plugin for WeatherFxPlugin {
 fn effective(w: &Weather, shown: bool, aid: &Aid) -> (Option<String>, Vec<WeatherSound>) {
     let mut sounds = w.sounds.clone();
     let mut model = w.precipitation_model.as_deref().map(fnv_actor::resolve::mesh_path);
+    // (Vegas Shaders' `RemovePrecipitations`: its own rain and snow alone.)
+    if nvf_assets::vegas_values::P::NoFalling.on() {
+        model = None;
+    }
     if shown {
         if let Some(Some(id)) = aid.sound_id {
             sounds.push(WeatherSound { sound: id, kind: WeatherSoundKind::Precipitation });

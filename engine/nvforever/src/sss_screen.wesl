@@ -52,6 +52,9 @@ struct Ssss {
     // The kernel from -w to +w (sss/screen.rs `kernel`): rgb the weight of each channel
     // (each channel's weights add to 1), a the offset in millimetres.
     kernel: array<vec4<f32>, 17>,
+    // Vegas Shaders' skin (sss/screen.rs `Soft`): x how sharply the light stops at a step in depth
+    // (1: as here), y how much of the skin's own detail stays sharp (1: all).
+    soft: vec4<f32>,
 }
 
 @group(0) @binding(0) var depth: texture_depth_2d;
@@ -105,7 +108,7 @@ fn tap_light(px: vec2<i32>, dir: vec2<i32>, step: i32, centre: vec4<f32>, z: f32
     let tap = fetch(p);
     let raw = textureLoad(depth, p, 0);
     if tap.a >= 0.0 && raw > 0.0 && !is_first_person(raw) {
-        let dz_mm = abs(ssss.params.y / raw - z) * MM_PER_UNIT;
+        let dz_mm = abs(ssss.params.y / raw - z) * MM_PER_UNIT * ssss.soft.x;
         let away = smoothstep(0.85 * reach + 1.0, 1.85 * reach + 2.5, dz_mm);
         return mix(tap.rgb, centre.rgb, away);
     }
@@ -216,7 +219,23 @@ const MARK_STRAND: f32 = 0.4;
 // The skin's post-scatter colour at p (sss.wesl `nvf_skin_post_scatter`).
 @if(VERTICAL) fn post_scatter(p: vec2<i32>) -> vec3<f32> {
     let a = textureLoad(albedo, p, 0).rgb;
-    return a * a;
+    let sharp = a * a;
+    if ssss.soft.y > 0.999 {
+        return sharp;
+    }
+    // Pores and brows spread with the light (`AlbedoDetail` below 1), over the skin's colour alone
+    // (its mark in the alpha: MARK_SKIN).
+    let reach = i32(clamp(round(px_per_mm(ssss.params.y / max(textureLoad(depth, p, 0), 1e-12)) * 1.5), 1.0, 12.0));
+    var sum = vec4(sharp, 1.0);
+    for (var y = -1; y <= 1; y += 1) {
+        for (var x = -1; x <= 1; x += 1) {
+            let b = textureLoad(albedo, inside(p + vec2(x, y) * reach), 0);
+            if b.a >= MARK_SKIN {
+                sum += vec4(b.rgb * b.rgb, 1.0);
+            }
+        }
+    }
+    return mix(sum.rgb / sum.w, sharp, ssss.soft.y);
 }
 
 @if(!VERTICAL) @fragment

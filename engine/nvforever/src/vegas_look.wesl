@@ -23,7 +23,7 @@ struct Look {
     trails: vec4<f32>,
     // The melt: how far, which set, zoom.
     melt: vec4<f32>,
-    // Dark edges, dither, extra colour.
+    // Dark edges, dither, extra colour; w: how much of the exposure's lag shows.
     finish: vec4<f32>,
     // The dream's coarse pixels, and two seeds.
     grid: vec4<f32>,
@@ -37,8 +37,13 @@ struct Look {
     turn: vec4<f32>,
     // A shot's flash and the dip after, how much is moving, the video frame's number.
     shot: vec4<f32>,
-    // x: 1 to show the last video frame again.
+    // x: 1 to show the last video frame again; y: how far out of focus it hunts (pixels at 1080
+    // lines), z: broken blocks, w: how fast the exposure follows this frame.
     video: vec4<f32>,
+    // The date over the picture: how much, its pixels' size, its look, how many letters a line.
+    osd: vec4<f32>,
+    // Two lines of 32 letters, a byte each (vegas_look.rs `letters`).
+    text: array<vec4<u32>, 4>,
 }
 
 @group(0) @binding(0) var picture: texture_2d<f32>;
@@ -325,6 +330,47 @@ fn look(in: FullscreenVertexOutput) -> Out {
     return select(c, mix(c, vec3(l), saturate((m - 1.0) / max(m - l, 1.0e-4))), m > 1.0);
 }
 
+// The letters, three pixels by five, from the top left: 0 to 9, A to Z, then : / - . and *.
+@if(!MEASURE && BODY_CAMERA) const FONT: array<u32, 42> = array<u32, 42>(31599u, 11415u, 29671u, 29647u, 23497u, 31183u, 31215u, 29330u, 31727u, 31695u, 31725u, 27566u, 31015u, 27502u, 31143u, 31140u, 31087u, 23533u, 29847u, 4719u, 23469u, 18727u, 24557u, 27501u, 31599u, 31716u, 31609u, 31661u, 31183u, 29842u, 23407u, 23402u, 23549u, 23213u, 23186u, 29351u, 1040u, 4772u, 448u, 2u, 0u, 4088u);
+
+// How much of a letter's pixel lies here, `at` in pixels of the text from its first letter.
+@if(!MEASURE && BODY_CAMERA) fn letter(at: vec2<f32>) -> f32 {
+    let line = floor(at.y / 8.0);
+    let column = floor(at.x / 4.0);
+    if line < 0.0 || line > 1.0 || column < 0.0 || column > 31.0 {
+        return 0.0;
+    }
+    let i = u32(line * 32.0 + column);
+    let code = (u.text[i / 16u][(i / 4u) % 4u] >> (8u * (i % 4u))) & 255u;
+    let p = vec2<u32>(floor(vec2(at.x - column * 4.0, at.y - line * 8.0)));
+    if code >= 42u || p.x > 2u || p.y > 4u {
+        return 0.0;
+    }
+    var glyphs = FONT;
+    return f32((glyphs[code] >> (14u - (p.y * 3u + p.x))) & 1u);
+}
+
+// The camera's own writing: the date and the time, white with a dark edge, and a red dot.
+@if(!MEASURE && BODY_CAMERA) fn written(c: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
+    if u.osd.x <= 0.0 {
+        return c;
+    }
+    let size = max(u.osd.y * u.size.y / 1080.0, 1.0);
+    let wide = u.osd.w * 4.0;
+    // Top right; in the lower left as a third look.
+    let corner = select(vec2(u.size.x / size - wide - 10.0, 10.0), vec2(10.0, u.size.y / size - 26.0), u.osd.z > 1.5 && u.osd.z < 2.5);
+    let at = uv * u.size.xy / size - corner;
+    let on = letter(at);
+    let edge = max(max(letter(at + vec2(1.0, 0.0)), letter(at - vec2(1.0, 0.0))), max(letter(at + vec2(0.0, 1.0)), letter(at - vec2(0.0, 1.0))));
+    var out = mix(c, vec3(0.0), 0.6 * edge * (1.0 - on) * u.osd.x);
+    out = mix(out, vec3(0.95), on * u.osd.x);
+    if u.osd.z > 0.5 && u.osd.z < 1.5 {
+        let dot_at = at - vec2(-6.0, 2.0);
+        out = mix(out, vec3(0.9, 0.08, 0.05), (1.0 - smoothstep(1.8, 2.4, length(dot_at))) * u.osd.x * step(0.5, fract(u.shot.w / 30.0)));
+    }
+    return out;
+}
+
 @if(!MEASURE && BODY_CAMERA) @fragment
 fn look(in: FullscreenVertexOutput) -> Out {
     var out: Out;
@@ -334,7 +380,7 @@ fn look(in: FullscreenVertexOutput) -> Out {
     if u.video.x * u.size.w > 0.5 {
         let held = last(uv);
         out.colour = vec4(pow(held, vec3(2.2)), alpha);
-        out.kept = vec4(held, 1.0);
+        out.kept = vec4(held, textureSampleLevel(before, linear_sampler, uv, 0.0).a);
         return out;
     }
     let px = 1.0 / u.size.xy;
@@ -347,7 +393,8 @@ fn look(in: FullscreenVertexOutput) -> Out {
     let away = normalize(at - 0.5 + 1.0e-5) * fringe + vec2(val(vv::BODY_SPLIT) * scale * px.x, 0.0);
     var c = vec3(smeared(at + away).r, smeared(at).g, smeared(at - away).b);
     // A cheap lens: soft, softer toward the edges.
-    let radius = (val(vv::BODY_EDGES) * edge * edge * 2.0 + val(vv::BODY_SOFT) * 2.5) * scale;
+    // And out of focus while it hunts for it.
+    let radius = (val(vv::BODY_EDGES) * edge * edge * 2.0 + val(vv::BODY_SOFT) * 2.5 + u.video.y) * scale;
     let turn = fract(52.9829189 * fract(dot(uv * u.size.xy, vec2(0.06711056, 0.00583715)))) * 1.570796;
     var ring = vec3(0.0);
     for (var i = 0; i < 4; i += 1) {
@@ -389,9 +436,34 @@ fn look(in: FullscreenVertexOutput) -> Out {
     let block = now(bent((floor(uv * u.size.xy / 8.0) + 0.5) * 8.0 * px) + shutter);
     let flat = 1.0 - saturate(length(c - around) * 8.0);
     let dark = 1.0 - saturate(luma(block) * 2.5);
+    // Ringing in the blocks that hold a hard edge (`MosquitoNoise`).
+    let cell8 = floor(uv * u.size.xy / 8.0);
+    let hard = smoothstep(0.08, 0.3, length(c - block)) * (1.0 - smoothstep(0.05, 0.25, length(c - around)));
+    c += (hash(floor(uv * u.size.xy / 2.0) + floor(u.shot.w / 2.0) * 9.7) - 0.5) * hard * 0.22 * val(vv::BODY_RING);
+    // A burst of broken blocks (`Hiccups`): squares of the picture from somewhere else.
+    if u.video.z > 0.0 {
+        let big = floor(uv * u.size.xy / 32.0);
+        let row = hash(vec2(big.y, floor(u.shot.w / 3.0)));
+        if row < u.video.z * 0.35 && hash(big + floor(u.shot.w / 3.0) * 3.1) < 0.7 {
+            c = now(at + vec2(hash(big.yx + 5.0) - 0.5, 0.0) * 0.12) * vec3(0.92, 1.05, 0.95);
+        }
+    }
     c = mix(c, block, saturate(val(vv::BODY_BLOCKS) * flat * dark + u.shot.z * 0.1 * 0.35 * (0.4 + 0.6 * flat)));
     c += dirt(uv) * (luma(glow) * 0.125 + 0.2 * luma(c) * luma(c)) * val(vv::BODY_DIRT);
     // The camera's own colour: overexposed, hard contrast, washed out, a green cast.
+    // Its exposure lags behind the light (`AutoExposure`): what it is set for is kept in the last
+    // picture's alpha, 0 to 1 for 16 stops.
+    var seen = 0.0;
+    for (var j = 0; j < 5; j += 1) {
+        for (var i = 0; i < 5; i += 1) {
+            seen += textureSampleLevel(small, linear_sampler, (vec2(f32(i), f32(j)) + 0.5) / 5.0, 0.0).a * 0.04;
+        }
+    }
+    let was_set = textureSampleLevel(before, linear_sampler, vec2(0.5), 0.0).a;
+    // (The first frame looks back at the picture itself, which is opaque: nothing is set yet.)
+    let set_for = select(seen, mix(was_set * 16.0 - 12.0, seen, u.video.w), u.size.w > 0.5 && was_set > 0.01 && was_set < 0.98);
+    // (What is measured is light, what is multiplied its stored colour.)
+    c *= clamp(exp2((seen - set_for) * u.finish.w / 2.2), 0.2, 5.0);
     c *= u.tone.x * (1.0 + u.shot.x * 1.5) * (1.0 - u.shot.y * 0.4);
     c = pow(max(to_white(c), vec3(0.0)), vec3(1.0 / (1.0 + u.tone.w)));
     c = max(to_white((c - 0.5) * u.tone.y + 0.5), vec3(0.0));
@@ -422,7 +494,8 @@ fn look(in: FullscreenVertexOutput) -> Out {
         let moves = saturate(u.shot.z * 0.65 + saturate(length(c - old) * 2.5) * 0.45);
         c = mix(c, old, min(val(vv::BODY_TRAILS) * moves * mix(1.15, 0.65, saturate(luma(c))) * 0.26, 0.3));
     }
+    c = written(c, uv);
     out.colour = vec4(pow(c, vec3(2.2)), alpha);
-    out.kept = vec4(c, 1.0);
+    out.kept = vec4(c, clamp((set_for + 12.0) / 16.0, 0.02, 0.97));
     return out;
 }

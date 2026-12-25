@@ -1613,10 +1613,12 @@ impl MaterialExtension for NifSurface {
         } else {
             &[]
         };
+        // Vegas Shaders' far land (terrain_pbr.wesl `vegas_far_land`).
+        let far_land_def: &[&str] = if key.bind_group_data.lod_terrain && crate::vegas_materials::enabled() { &["NVF_VEGAS_FAR_LAND"] } else { &[] };
         let view_defs = crate::authored::view().shader_defs();
-        if !(view_defs.is_empty() && metallic_def.is_empty() && mask_def.is_empty() && reflect_def.is_empty() && metal_def.is_empty() && physical_def.is_empty() && sss_def.is_empty() && outfit_def.is_empty() && vegas_def.is_empty() && terrain_macro_def.is_empty()) && !descriptor.vertex.shader_defs.contains(&ShaderDefVal::from("PREPASS_PIPELINE")) {
+        if !(view_defs.is_empty() && metallic_def.is_empty() && mask_def.is_empty() && reflect_def.is_empty() && metal_def.is_empty() && physical_def.is_empty() && sss_def.is_empty() && outfit_def.is_empty() && vegas_def.is_empty() && terrain_macro_def.is_empty() && far_land_def.is_empty()) && !descriptor.vertex.shader_defs.contains(&ShaderDefVal::from("PREPASS_PIPELINE")) {
             if let Some(fragment) = descriptor.fragment.as_mut() {
-                fragment.shader_defs.extend(view_defs.iter().chain(metallic_def).chain(mask_def).chain(reflect_def).chain(metal_def).chain(physical_def).chain(sss_def).chain(outfit_def).chain(vegas_def).chain(terrain_macro_def).map(|d| ShaderDefVal::from(*d)));
+                fragment.shader_defs.extend(view_defs.iter().chain(metallic_def).chain(mask_def).chain(reflect_def).chain(metal_def).chain(physical_def).chain(sss_def).chain(outfit_def).chain(vegas_def).chain(terrain_macro_def).chain(far_land_def).map(|d| ShaderDefVal::from(*d)));
             }
         }
         if skin_split_applies(crate::authored::screen_sss_enabled(), descriptor, key.mesh_key, &key.bind_group_data, view_defs.is_empty()) {
@@ -2025,6 +2027,8 @@ impl Plugin for NifMaterialPlugin {
         load_internal_asset!(app, crate::terrain_sampling::SAMPLING_SHADER, "terrain_sampling.wesl", |s, _| Shader::from_wesl(s, "embedded://nvf_assets/terrain_sampling.wesl"));
         load_internal_asset!(app, crate::terrain_sampling::PBR_SHADER, "terrain_pbr.wesl", |s, _| Shader::from_wesl(s, "embedded://nvf_assets/terrain_pbr.wesl"));
         load_internal_asset!(app, crate::vegas_values::HANDLE, "vegas_values.wesl", |s, _| Shader::from_wesl(s, "embedded://nvf_assets/vegas_values.wesl"));
+        load_internal_asset!(app, crate::vegas_values::WIND, "vegas_wind.wesl", |s, _| Shader::from_wesl(s, "embedded://nvf_assets/vegas_wind.wesl"));
+        load_internal_asset!(app, crate::vegas_values::MARKS, "vegas_marks.wesl", |s, _| Shader::from_wesl(s, "embedded://nvf_assets/vegas_marks.wesl"));
         load_internal_asset!(app, crate::terrain_macro::MACRO_SHADER, "terrain_macro.wesl", |s, _| Shader::from_wesl(s, "embedded://nvf_assets/terrain_macro.wesl"));
         // Every 3D camera gets the view transmission texture, as each one had before Bevy
         // 0.20 made `ScreenSpaceTransmission` opt-in: the refraction here and the water
@@ -3033,7 +3037,8 @@ mod tests {
         assert_eq!(readers[3], "reflection *= select(1.0, 0.0, (u32(surface.terrain.y) & 3u) == 3u && surface.env_how.z < 0.5);");
         let lines: Vec<&str> = shader.lines().map(str::trim).collect();
         let at = lines.iter().position(|l| *l == readers[3]).unwrap();
-        assert_eq!(lines[at - 2], env_gate);
+        let gate_over = lines[..at].iter().rev().find(|l| l.starts_with("@if(") && l.ends_with('{') && l.contains("NVF_VEGAS_MATERIALS")).unwrap();
+        assert_eq!(*gate_over, env_gate);
         let lift = &readers[2..3];
         assert!(lift[0].trim_start().starts_with("@if((NVF_PBR_REFLECT || NVF_PBR_METAL) && ENVIRONMENT_MAP && !PREPASS_PIPELINE) if surface.emissive_rule.w > 0.5 && nvf_view_has_cube() {"), "{}", lift[0]);
         assert!(lift[0].contains("nvf_metal_base(pbr_input.material.base_color.rgb, surface.terrain.y, pbr_input.material.metallic)"));
@@ -3692,7 +3697,8 @@ mod tests {
             assert_eq!(shader.matches(site).count(), 1, "{site}");
         }
         let code_uses: usize = shader.lines().filter(|l| !l.trim_start().starts_with("//")).map(|l| l.matches("camera_p").count()).sum();
-        assert_eq!(code_uses, 2 + 11 + 2, "camera_p: its two statements and the sites' uses (the iris shift's and the footprint's two each), no other");
+        // (And one for the size of a pixel on the Vegas Shaders port's far land.)
+        assert_eq!(code_uses, 2 + 11 + 2 + 1, "camera_p: its two statements and the sites' uses (the iris shift's and the footprint's two each), no other");
         // The soft fade's facings: the surface behind at the prepass depth, the shape's own at
         // its frag coord, both camera-relative outside a ray-traced shader; inside one, the
         // absolute facings as on main.

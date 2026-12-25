@@ -98,10 +98,12 @@ fn production_mesh_and_prepass_positions_are_invariant() {
 
 #[test]
 fn production_grass_and_tree_positions_are_invariant_in_both_passes() {
-    let mut compiler = Compiler::new(&[]);
+    let mut compiler = Compiler::with_physical_pbr();
     // The names of Vegas Shaders' values, which the bending reads.
-    let values = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../nvf-assets/src/vegas_values.wesl");
-    compiler.register("nvf_assets/vegas_values.wesl", std::fs::read_to_string(values).unwrap());
+    for name in ["vegas_values", "vegas_wind", "vegas_marks"] {
+        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../nvf-assets/src/{name}.wesl"));
+        compiler.register(&format!("nvf_assets/{name}.wesl"), std::fs::read_to_string(file).unwrap());
+    }
     for (shader, shape) in [
         ("nvforever/grass.wesl", &[][..]),
         // The instanced plants (grass.rs module notes), with and without tuft normals.
@@ -113,6 +115,10 @@ fn production_grass_and_tree_positions_are_invariant_in_both_passes() {
         ("nvforever/tree.wesl", &[][..]),
         ("nvforever/tree.wesl", &["TREE_LEAVES"][..]),
         ("nvforever/tree.wesl", &["TREE_BILLBOARD"][..]),
+        // Its gusts.
+        ("nvforever/tree.wesl", &["TREE_LEAVES", "NVF_VEGAS_FRAME"][..]),
+        ("nvforever/tree.wesl", &["TREE_BARK", "NVF_VEGAS_FRAME"][..]),
+        ("nvforever/tree.wesl", &["TREE_BILLBOARD", "NVF_VEGAS_FRAME"][..]),
     ] {
         for extra in [
             &[][..],

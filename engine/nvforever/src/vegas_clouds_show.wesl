@@ -11,6 +11,11 @@ struct Show {
     sun: vec4<f32>,
     // x: brightness.
     look: vec4<f32>,
+    // The camera the picture was made by: its right and up (w: the projection's scales) and its
+    // back; w how much of it other views see (the water's mirror: `WaterReflections`).
+    right: vec4<f32>,
+    up: vec4<f32>,
+    back: vec4<f32>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var clouds: texture_2d<f32>;
@@ -19,8 +24,19 @@ struct Show {
 
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
-    let uv = (in.position.xy - view.viewport.xy) / view.viewport.zw;
-    let c = textureSampleLevel(clouds, clouds_sampler, uv, 0.0);
+    let here = (in.position.xy - view.viewport.xy) / view.viewport.zw;
+    // Where the way looked along lies on that camera's picture: here, but in another view.
+    let way = in.world_position.xyz - view.world_position.xyz;
+    let ahead = -dot(way, show.back.xyz);
+    let there = vec2(dot(way, show.right.xyz) * show.right.w, -dot(way, show.up.xyz) * show.up.w) / max(ahead, 1.0e-4) * 0.5 + 0.5;
+    let own = ahead > 0.0 && all(abs(there - here) < vec2(0.004));
+    let uv = select(there, here, own);
+    var c = textureSampleLevel(clouds, clouds_sampler, uv, 0.0);
+    if !own {
+        let border = min(uv, 1.0 - uv);
+        let seen = select(0.0, saturate(min(border.x, border.y) * 8.0), ahead > 0.0) * show.back.w;
+        c = mix(vec4(0.0, 0.0, 0.0, 1.0), c, seen);
+    }
     var light = max(c.rgb, vec3(0.0)) * show.look.x;
     if show.sun.w >= 0.0 {
         let hides = max(1.0 - c.a, 1.0e-3);

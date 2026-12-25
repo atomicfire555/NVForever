@@ -172,6 +172,77 @@ struct SsssUniform {
     params: Vec4,
     rect: Vec4,
     kernel: [Vec4; TAPS],
+    soft: Vec4,
+}
+
+/// How light spreads under the skin by the Vegas Shaders menu (UNOFFICIAL; `[Shaders.Skin.Scattering]`,
+/// `[.Interiors]`, `[.SSS]`): the kernel, how sharply it stops at a step in depth and how much of the
+/// skin's detail stays. With its Skin page off it is the engine's own.
+fn soft() -> ([Vec4; TAPS], Vec4) {
+    use nvf_assets::vegas_values::P;
+    if !P::SkinOn.on() || !nvf_assets::vegas_materials::enabled() {
+        return (kernel(), Vec4::new(1.0, 1.0, 0.0, 0.0));
+    }
+    let v = |p: P| p.now();
+    if v(P::SoftOn) < 0.5 {
+        // Only the centre: the light as it falls.
+        let still = std::array::from_fn(|i| if i == TAPS / 2 { Vec4::new(1.0, 1.0, 1.0, 0.0) } else { offsets()[i] * Vec4::W });
+        return (still, Vec4::new(1.0, 1.0, 0.0, 0.0));
+    }
+    if v(P::DiscKind) >= 2.0 {
+        let scatter = [P::DiscRed, P::DiscGreen, P::DiscBlue].map(|p| v(p) * v(P::DiscSize));
+        return (measured(scatter), Vec4::new(v(P::DiscDepth), v(P::DiscDetail), 0.0, 0.0));
+    }
+    let much = [P::SoftRed, P::SoftGreen, P::SoftBlue].map(v);
+    let reach = [P::SoftReachRed, P::SoftReachGreen, P::SoftReachBlue].map(v);
+    // 28.6 is the width at which the profile is a face's own.
+    (spread(v(P::SoftWide) / 28.6, much, reach), Vec4::new(v(P::SoftDepth), v(P::SoftDetail), 0.0, 0.0))
+}
+
+/// The weights of `profile` over the taps, each channel's adding to 1; the offsets times `wide`.
+fn weigh(wide: f32, profile: impl Fn(f32, usize) -> f32) -> [Vec4; TAPS] {
+    let o = offsets();
+    let mut w = [Vec4::ZERO; TAPS];
+    for (i, tap) in w.iter_mut().enumerate() {
+        let lo = if i == 0 { o[0] } else { 0.5 * (o[i - 1] + o[i]) };
+        let hi = if i == TAPS - 1 { o[i] } else { 0.5 * (o[i] + o[i + 1]) };
+        for c in 0..3 {
+            let n = 16;
+            tap[c] = (0..n).map(|k| profile(lo + (k as f32 + 0.5) * (hi - lo) / n as f32, c)).sum::<f32>() * (hi - lo) / n as f32;
+        }
+        tap.w = o[i] * wide;
+    }
+    let sum: Vec4 = w.iter().sum();
+    w.map(|t| Vec4::new(t.x / sum.x, t.y / sum.y, t.z / sum.z, t.w))
+}
+
+/// Jimenez' separable kernel as Vegas Shaders has it (Skin.fx `Falloff`, `Strength`): `reach` is how
+/// wide each colour spreads within the blur, `much` how much of it leaves the middle.
+fn spread(wide: f32, much: [f32; 3], reach: [f32; 3]) -> [Vec4; TAPS] {
+    let gauss = |v: f32, r: f32| (-r * r / (2.0 * v)).exp() / (std::f32::consts::TAU * v);
+    let w = weigh(wide, |x, c| {
+        // The kernel's own reach is 3 mm to a side in his units; this one's is REACH_MM.
+        let r = x * 3.0 / REACH_MM / (0.001 + reach[c].clamp(0.0, 1.0));
+        0.1 * gauss(0.0484, r) + 0.118 * gauss(0.187, r) + 0.113 * gauss(0.567, r) + 0.358 * gauss(1.99, r) + 0.078 * gauss(7.41, r)
+    });
+    std::array::from_fn(|i| {
+        let mut t = w[i];
+        for c in 0..3 {
+            t[c] = t[c] * much[c] + if i == TAPS / 2 { 1.0 - much[c] } else { 0.0 };
+        }
+        t
+    })
+}
+
+/// Burley's profile for the scatter distances `d` (mm) along one axis.
+fn measured(d: [f32; 3]) -> [Vec4; TAPS] {
+    weigh(1.0, |x, c| {
+        let d = d[c].max(0.01);
+        // The disc's light at every distance across the axis.
+        let r = |y: f32| (x * x + y * y).sqrt().max(1e-3);
+        let step = d * 0.25;
+        (0..48).map(|k| r((k as f32 + 0.5) * step)).map(|r| ((-r / d).exp() + (-r / (3.0 * d)).exp()) / (8.0 * std::f32::consts::PI * d * r) * 2.0 * step).sum()
+    })
 }
 
 #[derive(Resource, Default)]
@@ -440,10 +511,12 @@ fn prepare(
         // The focal length in pixels of the rectangle drawn (the projection maps y in
         // [-1, 1] onto its height).
         let focal_px = proj_y.abs() * render.y as f32 * 0.5;
+        let (kernel, soft) = soft();
         let value = SsssUniform {
             params: Vec4::new(focal_px / MM_PER_UNIT, near, MAX_STEP_PX, REACH_MM),
             rect: Vec4::new(0.0, 0.0, render.x as f32, render.y as f32),
-            kernel: kernel(),
+            kernel,
+            soft,
         };
         let entry = uniform_buffers.0.entry(entity).or_insert_with(|| {
             let mut buf = UniformBuffer::from(value);
@@ -920,15 +993,29 @@ mod tests {
         assert!(1.0 - inside / total < 0.01, "red beyond {REACH_MM} mm: {}", 1.0 - inside / total);
     }
 
+    /// Vegas Shaders' two ways of spreading it.
+    #[test]
+    fn vegas_kernels_keep_the_light() {
+        for k in [spread(1.0, [0.48, 0.41, 0.28], [1.0, 0.37, 0.3]), spread(2.0, [1.0; 3], [1.0; 3]), measured([3.5, 0.9, 0.32])] {
+            for c in 0..3 {
+                assert!((k.iter().map(|t| t[c]).sum::<f32>() - 1.0).abs() < 1e-4 && k.iter().all(|t| t[c] >= 0.0), "{k:?}");
+            }
+            let wide = |c: usize| k.iter().map(|t| t[c] * t.w * t.w).sum::<f32>();
+            assert!(wide(0) >= wide(1) && wide(1) >= wide(2), "{:?}", [0, 1, 2].map(wide));
+        }
+        // What stays in the middle is what does not scatter.
+        assert!(spread(1.0, [0.0; 3], [1.0; 3])[TAPS / 2].truncate().abs_diff_eq(Vec3::ONE, 1e-6));
+    }
+
     #[test]
     fn uniform_matches_the_shader() {
         let source = include_str!("../sss_screen.wesl");
-        let fields = ["params: vec4<f32>,", "rect: vec4<f32>,", "kernel: array<vec4<f32>, 17>,"];
+        let fields = ["params: vec4<f32>,", "rect: vec4<f32>,", "kernel: array<vec4<f32>, 17>,", "soft: vec4<f32>,"];
         let at: Vec<usize> = fields.iter().map(|f| source.find(f).unwrap_or_else(|| panic!("{f}"))).collect();
         assert!(at.windows(2).all(|w| w[0] < w[1]), "uniform fields in Rust order");
         assert!(source.contains(&format!("const TAPS: u32 = {TAPS}u;")));
         assert!(source.contains(&format!("const MM_PER_UNIT: f32 = {MM_PER_UNIT};")));
-        assert_eq!(<SsssUniform as ShaderType>::min_size().get(), (2 + TAPS as u64) * 16);
+        assert_eq!(<SsssUniform as ShaderType>::min_size().get(), (3 + TAPS as u64) * 16);
     }
 
     #[test]

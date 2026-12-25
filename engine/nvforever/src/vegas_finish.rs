@@ -56,6 +56,15 @@ pub struct VegasFinish {
     pub torch_way: Vec4,
     pub torch_light: Vec4,
     pub hour: Vec4,
+    /// Depth of field in this view: sharp beyond, blur, bright spots, nothing nearer.
+    pub focus: Vec4,
+    /// Where the far blur starts and is full, how wide it is; w: 1 when there is any.
+    pub focus_far: Vec4,
+    /// The highlights' shape: sides, threshold, brightness, size (0: none).
+    pub bokeh: Vec4,
+    /// x: drops of blood on the lens; y: the highlights' turn (radians), z: the most of them.
+    pub blood: Vec4,
+    pub near: Vec4,
 }
 
 impl VegasFinish {
@@ -64,8 +73,8 @@ impl VegasFinish {
         match i {
             0 => self.fog.w > 0.0001 || self.air.x > 0.0 || self.air.y > 0.0 || self.torch.w > 0.0 || self.draws(1),
             1 => self.rays.w > 0.0 || self.glare.w > 0.0,
-            2 => self.lens.x > 0.0 || self.hurt.xyz().max_element() > 0.0 || P::SharpOn.on() || P::FocusOn.on(),
-            _ => P::FilmOn.on() || P::ToneOn.on() || P::AdjustOn.on() || P::DitherOn.on() || P::LutOn.on(),
+            2 => self.lens.x > 0.0 || self.hurt.xyz().max_element() > 0.0 || P::SharpOn.on() || self.focus_far.w > 0.0 || self.blood.x > 0.0 || self.near.x > 0.0,
+            _ => P::FilmOn.on() || P::ToneOn.on() || P::AdjustOn.on() || P::DitherOn.on() || P::LutOn.on() || P::SteadyOn.on(),
         }
     }
 }
@@ -73,7 +82,7 @@ impl VegasFinish {
 /// Whether any of the effects is on.
 pub fn wanted() -> bool {
     use P::*;
-    [NearFogOn, RaysOn, GlareOn, FocusOn, SharpOn, DripOn, HurtOn, FilmOn, ToneOn, AdjustOn, HeatOn, UnderOn, TorchOn, DitherOn, LutOn].iter().any(|p| p.on())
+    [NearFogOn, RaysOn, GlareOn, FocusOn, SharpOn, DripOn, HurtOn, FilmOn, ToneOn, AdjustOn, HeatOn, UnderOn, TorchOn, DitherOn, LutOn, BloodOn, SteadyOn].iter().any(|p| p.on()) || crate::vegas_look::filming()
 }
 
 fn attach(mut commands: Commands, cams: Query<(Entity, Has<VegasFinish>), With<FlyCam>>) {
@@ -101,10 +110,15 @@ fn smooth(t: f32) -> f32 {
 
 /// LowHF.cpp at `share` of the player's health: grey, blur (of the picture's width), dark edges,
 /// and the least brightness they leave.
-fn low_health(share: f32) -> Vec4 {
+fn low_health(share: f32, fatigue: f32) -> Vec4 {
     let limit = P::HurtBelow.v();
-    if !P::HurtOn.on() || share <= 0.0 || share >= limit {
+    if !P::HurtOn.on() || share <= 0.0 {
         return Vec4::ZERO;
+    }
+    if share >= limit {
+        // Exhausted: grey alone.
+        let tired = P::HurtTired.v();
+        return if fatigue < tired { Vec4::new(((1.0 - fatigue / tired) * P::HurtGrey.v()).min(1.0), 0.0, 0.0, 0.0) } else { Vec4::ZERO };
     }
     let k = 1.0 - share / limit;
     Vec4::new((k * P::HurtGrey.v()).min(1.0), k * 0.01 * P::HurtBlur.v(), k * 20.0 * P::HurtDark.v(), (1.0 - k) * P::HurtFloor.v())
@@ -154,7 +168,8 @@ fn follow(
     under: Option<Res<crate::underwater::CameraSubmerged>>,
     (health, talk): (Option<Res<nvf_play::hud::HudView>>, Option<Res<nvf_play::dialogue_zoom::DialogueZoom>>),
     aim: Option<Res<nvf_play::activate::Target>>,
-    (over, wet, torch): (Option<Res<crate::underwater::WaterOver>>, Option<Res<VegasFrame>>, Query<(&Transform, &SpotLight), With<crate::flashlight::PlayerFlashlight>>),
+    (control, vanity): (Option<Res<nvf_play::control::PlayerControl>>, Option<Res<nvf_play::vanity::Vanity>>),
+    (over, frame, torch): (Option<Res<crate::underwater::WaterOver>>, Option<Res<VegasFrame>>, Query<(&Transform, &SpotLight), With<crate::flashlight::PlayerFlashlight>>),
     mut cams: Query<(&GlobalTransform, &Projection, &mut VegasFinish), With<FlyCam>>,
     mut st: Local<Follow>,
 ) {
@@ -206,8 +221,14 @@ fn follow(
         st.drip = (st.drip - dt / DRIPS).max(0.0);
     }
     st.under = under;
+    // Which view it is, and whether the focus is worked in it.
+    let view = if vanity.as_deref().is_some_and(|v| v.on.is_some() || v.key.is_some()) { 2 } else { u32::from(control.as_deref().is_some_and(|c| c.third_person_view())) };
+    nvf_assets::vegas_values::set_view(view);
+    let of = |p: P| p.at(0.0, false);
+    let talking = talk.as_deref().is_some_and(|z| z.face().is_some());
+    let focuses = P::FocusOn.on() && of(P::FocusHere) > 0.5 && match of(P::FocusWhen) as i32 { 1 => !talking, 2 => talking, _ => true };
     // The focus follows what the crosshair is on; else the shader's middle of the picture.
-    let hyper = P::FocusReach.v() * 1000.0;
+    let hyper = of(P::FocusReach) * 1000.0;
     let on = aim.as_deref().and_then(|t| t.0.as_ref()).map(|t| t.distance.clamp(1.0, hyper));
     st.focus = match on {
         Some(d) if st.focus > 0.0 && dt < 0.5 => st.focus + (d - st.focus) * (1.0 - (-6.0 * dt).exp()),
@@ -217,7 +238,7 @@ fn follow(
 
     // The heat: full in clear weather, less in cloudy, none in rain or on wet ground, eased.
     let heat = if P::HeatOn.on() && outdoors {
-        let share = if sky.weather.classification & 12 != 0 { 0.0 } else if sky.weather.classification & 2 != 0 { P::HeatCloudy.v() } else { 1.0 } * (1.0 - wet.map_or(0.0, |w| w.wet.x.clamp(0.0, 1.0)));
+        let share = if sky.weather.classification & 12 != 0 { 0.0 } else if sky.weather.classification & 2 != 0 { P::HeatCloudy.v() } else { 1.0 } * (1.0 - frame.as_deref().map_or(0.0, |w| w.wet.x.clamp(0.0, 1.0)));
         st.heat = if dt >= 0.5 { share } else { st.heat + (share - st.heat) * (dt / 10.0).min(1.0) };
         st.heat * day_heat(sky.hour, sky.climate.sunrise.1, sky.climate.sunset.0)
     } else {
@@ -229,6 +250,7 @@ fn follow(
     let bright = if sky.interior.is_some() { 0.3 } else { sun.dot(Vec3::new(0.2126, 0.7152, 0.0722)) } * if exposed > 0.0 { exposed } else { 1.0 };
     let beam_on = torch.iter().next().filter(|_| P::TorchOn.on() && P::TorchBeam.v() > 0.0);
 
+    nvf_play::hud_needs::watch_fatigue(P::HurtOn.on() && P::HurtTired.v() > 0.0);
     let py = 1.0 / (p.fov * 0.5).tan().max(1e-4);
     *out = VegasFinish {
         proj: Vec4::new(py / p.aspect_ratio.max(1e-3), py, p.near, time.elapsed_secs_wrapped()),
@@ -245,7 +267,7 @@ fn follow(
         torch_way: beam_on.map_or(Vec4::ZERO, |(t, l)| t.forward().extend(l.outer_angle.cos())),
         torch_light: beam_on.map_or(Vec4::ZERO, |(_, l)| {
             let c = l.color.to_linear().to_vec3() * P::TorchMuch.v();
-            let lum = c.dot(Vec3::new(0.2126, 0.7152, 0.0722)).max(1e-4);
+    let lum = c.dot(Vec3::new(0.2126, 0.7152, 0.0722)).max(1e-4);
             (c / lum * (lum.sqrt() * 1.35).min(2.5)).extend(l.inner_angle.cos())
         }),
         rays: beams.lerp(own, P::RaysTint.v()).extend(rays),
@@ -253,11 +275,16 @@ fn follow(
         lens: Vec4::new(
             if P::DripOn.on() { P::DripMuch.v() * st.drip } else { 0.0 },
             st.focus,
-            if P::FocusFar.on() && outdoors { P::FocusFarMuch.v() } else { 0.0 },
+            if of(P::FocusFar) > 0.5 && outdoors { of(P::FocusFarMuch) } else { 0.0 },
             f32::from(rays > 0.0 || glares > 0.0),
         ),
-        hour: Vec4::new(day, f32::from(sky.interior.is_some()), exposed, bars(talk.as_deref().is_some_and(|z| z.face().is_some()))),
-        hurt: low_health(health.as_deref().map_or(1.0, |h| h.health)),
+        hour: Vec4::new(day, f32::from(sky.interior.is_some()), exposed, bars(talking)),
+        hurt: health.as_deref().map_or(Vec4::ZERO, |h| low_health(h.health, nvf_play::hud_needs::fatigue_part())),
+        focus: Vec4::new(of(P::FocusReach) * 1000.0, of(P::FocusMuch), of(P::FocusBright), of(P::FocusNear)),
+        focus_far: Vec4::new(of(P::FocusFarFrom), of(P::FocusFarTo), of(P::FocusFarWide), f32::from(focuses)),
+        bokeh: Vec4::new(P::BokehSides.v(), P::BokehFrom.v(), P::BokehMuch.v(), if P::BokehOn.on() { P::BokehSize.v() } else { 0.0 }),
+        blood: Vec4::new(frame.as_deref().map_or(0.0, |f| f.marks[crate::vegas_marks::LENS.0].x), P::BokehTurn.v().to_radians(), P::BokehMost.v(), 0.0),
+        near: if crate::vegas_look::filming() { Vec4::new(P::BodyNear.now(), P::BodyNearAt.now().max(1.0), 0.0, 0.0) } else { Vec4::ZERO },
     };
 }
 
@@ -434,7 +461,7 @@ mod tests {
     #[test]
     fn nothing_is_on_to_start_with() {
         assert!(!wanted() && (0..4).all(|i| !VegasFinish::default().draws(i)));
-        assert_eq!(low_health(0.1), Vec4::ZERO, "its switch is off");
+        assert_eq!(low_health(0.1, 1.0), Vec4::ZERO, "its switch is off");
         assert!(VegasFinish { rays: Vec4::W, ..default() }.draws(0), "the rays need the first pass's mask");
     }
 

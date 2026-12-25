@@ -250,6 +250,8 @@ impl Plugin for SurfaceBufferPlugin {
             }
         };
         let reflections = reflect::running();
+        // Vegas Shaders' reflections read it too (vegas_light.rs).
+        let forced = forced || crate::vegas_light::wants_surfaces();
         if !asked_at_start(reflections, forced, shown.is_some()) {
             // Off: the line and nothing else.
             app.add_systems(Startup, || info!("{}", line(Decision::Off(Why::NoReader), None, 1, "")));

@@ -16,7 +16,11 @@ The normal settings path is Graphics → Lighting and Effects → Vegas Shaders 
 
 ## The Vegas Shaders menu
 
-Press O in the game. Every effect of the port is there with its values, sliders and a search, as in Vegas Shaders. "As it comes" turns on what Vegas Shaders 1.1.8 has on when you install it. "Use my Vegas Shaders settings" reads your own VegasShaders.toml from the game's folder or your mod list. Everything starts off. Materials and Cloth take effect at the next start; the rest at once. Most of the lighting effects need Physical lighting (Settings, Graphics, Lighting and Effects).
+Press O in the game. Every effect of the port is there with its values, sliders and a search, as in Vegas Shaders. "As it comes" turns on what Vegas Shaders 1.1.8 has on when you install it. "Use my Vegas Shaders settings" reads your own VegasShaders.toml from the game's folder or your mod list. Everything starts off. Materials, Cloth and Plants take effect at the next start, and Reflections by the surfaces' materials need one restart after they are first turned on; the rest acts at once. Most of the lighting effects need Physical lighting (Settings, Graphics, Lighting and Effects).
+
+Where NVForever draws something itself that Vegas Shaders has a setting for (shadow maps, anti-aliasing, frame generation, parallax), its own row stands on that page and changes it here too.
+
+SETTINGS.md in this folder lists all 2,894 settings of Vegas Shaders 1.1.8 by name and says what became of each.
 
 Your values are kept in VegasShaders.toml in NVForever's folder. The key can be changed on the Controls page.
 
@@ -26,4 +30,4 @@ The separate code mod vegas-shaders-nvf is no longer needed and no longer draws,
 
 ## Scope and recovery
 
-NVForever settings that do the same job turn grey while a Vegas Shaders effect replaces them, in the game and in the launcher, and come back afterwards with your values. Snow lies on the ground, and the Skin page acts, only while the materials switch is on too; Skin also needs NVForever's Subsurface scattering. Existing authored sets retain their own shading. Texture packs with Vegas Shaders _rmaos maps are read while the materials switch is on. What is not ported is listed in docs/design/vegas-shaders.md, section 18. If a value goes wrong, "Reset this page" or "As it comes" puts it back; deleting VegasShaders.toml resets everything. Your existing install stays available.
+NVForever settings that do the same job turn grey while a Vegas Shaders effect replaces them, in the game and in the launcher, and come back afterwards with your values. Snow lies on the ground, and the Skin page acts, only while the materials switch is on too; Skin also needs NVForever's Subsurface scattering. Existing authored sets retain their own shading. Texture packs with Vegas Shaders _rmaos maps are read while the materials switch is on. What is not ported is listed in SETTINGS.md: ray and path tracing by the old helper program, tessellation, and what repairs the old engine. If a value goes wrong, "Reset this page" or "As it comes" puts it back; deleting VegasShaders.toml resets everything. Your existing install stays available.

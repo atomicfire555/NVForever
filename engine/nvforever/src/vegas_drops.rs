@@ -19,6 +19,10 @@ use nvf_assets::vegas_values::P;
 pub struct Drops {
     colour: Vec4,
     fall: Vec4,
+    /// How far they are seen, their size, how solid, whether they splash.
+    look: Vec4,
+    /// Their pace, how far gusts carry them.
+    how: Vec4,
 }
 
 #[derive(Asset, TypePath, AsBindGroup, Clone)]
@@ -71,9 +75,16 @@ fn squares(n: u32) -> Mesh {
     Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD).with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions).with_inserted_indices(Indices::U32(indices))
 }
 
-/// What falls now: how much (0 to 1), and whether it is snow.
-pub fn falling(sky: &crate::sky::SkyState, raining: f32) -> Option<(f32, bool)> {
-    if !P::FallOn.on() || sky.interior.is_some() {
+/// Whether the falling snow keeps its place in the world (`Snow.Main` WorldSpace) instead of being
+/// drawn over the picture.
+pub fn flakes(row: bool) -> bool {
+    row && P::FlakeWorld.on()
+}
+
+/// What falls now: how much (0 to 1), and whether it is snow. `snow`: whether the snow is on
+/// (the Graphics row).
+pub fn falling(sky: &crate::sky::SkyState, raining: f32, snow: bool) -> Option<(f32, bool)> {
+    if sky.interior.is_some() || !P::FallOn.on() && !(flakes(snow) && (P::SnowForce.on() || sky.weather.classification & 8 != 0)) {
         return None;
     }
     let snows = P::SnowForce.on() || sky.weather.classification & 8 != 0;
@@ -87,10 +98,11 @@ fn follow(
     sky: Option<Res<crate::sky::SkyState>>,
     frame: Option<Res<VegasFrame>>,
     under: Option<Res<crate::underwater::CameraSubmerged>>,
+    graphics: Res<crate::graphics::Graphics>,
     (mut meshes, mut materials): (ResMut<Assets<Mesh>>, ResMut<Assets<VegasDrops>>),
     drawn: Query<(Entity, &Falling, &MeshMaterial3d<VegasDrops>)>,
 ) {
-    let now = sky.as_deref().filter(|_| !under.is_some_and(|u| u.0)).and_then(|s| falling(s, frame.map_or(0.0, |f| f.wet.z)).map(|f| (s, f)));
+    let now = sky.as_deref().filter(|_| !under.is_some_and(|u| u.0)).and_then(|s| falling(s, frame.map_or(0.0, |f| f.wet.z), graphics.vegas_snow).map(|f| (s, f)));
     let Some((sky, (much, snow))) = now else {
         for (e, ..) in &drawn {
             commands.entity(e).despawn();
@@ -98,15 +110,25 @@ fn follow(
         return;
     };
     let wind = crate::tree::wind_vector(sky);
-    let blow = wind.xyz() * wind.w * if snow { 120.0 } else { 260.0 };
+    let own = snow && flakes(graphics.vegas_snow);
+    let blow = wind.xyz() * wind.w * if own { 170.0 * P::FlakeWind.v() } else if snow { 120.0 } else { 260.0 };
     let linear = |t: ColorType| Vec3::from(sky.color_bytes(t).map(|b| (b / 255.0).clamp(0.0, 1.0).powf(2.2)));
     let light = linear(ColorType::Ambient) + linear(ColorType::Sunlight) * 0.3 + linear(ColorType::Fog) * 0.4;
-    let count = P::FallCount.v() as u32;
+    // About as many as his grid holds at its fullest.
+    let count = if own { (28_000.0 * P::FlakeMany.v() * (P::FlakeFar.v() / 1200.0).powi(2)) as u32 } else { P::FallCount.v() as u32 };
+    let (look, how) = if own {
+        (Vec4::new(P::FlakeFar.v(), P::FlakeSize.v(), P::FlakeSolid.v(), P::FlakeMarks.v()), Vec4::new(1.0, P::FlakeGusts.v(), 0.0, 0.0))
+    } else {
+        (Vec4::new(P::FallRadius.v(), P::FallSize.v(), P::FallOpacity.v(), P::FallSplash.v()), Vec4::new(P::FallSpeed.v(), 0.0, 0.0, 0.0))
+    };
+    if count == 0 {
+        return;
+    }
     // In steps, so that the material is not made again every frame of a changing weather.
     let step = |v: f32| (v * 50.0).round() / 50.0;
     let light = Vec3::new(step(light.x), step(light.y), step(light.z)) * if snow { 1.0 } else { 0.8 };
     let light = crate::vegas_level::before_curve(sky, light);
-    let drops = Drops { colour: light.extend(step(much)), fall: Vec4::new(blow.x.round(), f32::from(snow), blow.z.round(), count as f32) };
+    let drops = Drops { colour: light.extend(step(much)), fall: Vec4::new(blow.x.round(), f32::from(snow), blow.z.round(), count as f32), look, how };
     if let Some((e, was, material)) = drawn.iter().next() {
         if was.0 == count {
             if materials.get(&material.0).is_some_and(|m| m.drops != drops) {

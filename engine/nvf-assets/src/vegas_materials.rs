@@ -406,8 +406,13 @@ pub fn mapped(rule: f32) -> bool {
 
 /// `rule` for a shape that has a `_rmaos` map. The `replace` bit means nothing then (the map
 /// stands over the game's highlight data already) and keeps [`Mask::NoHighlight`] for a later swap.
-pub(crate) fn with_map(rule: f32) -> f32 {
-    let bits = rule as u32;
+pub(crate) fn with_map(rule: f32, diffuse: &str) -> f32 {
+    let mut bits = rule as u32;
+    if let Some(rough) = polished(diffuse) {
+        // The same least and most: that rough, whatever the map says.
+        let r = ((rough.clamp(0.0, 1.0) * 63.0).round() as u32).max(1);
+        bits = bits & !(0xfff << 2) | r << 2 | r << 8;
+    }
     let none = if bits & 3 == Mask::NoHighlight as u32 { REPLACE_BIT } else { 0 };
     (bits & !(3 | REPLACE_BIT) | MAPPED | none) as f32
 }
@@ -436,6 +441,27 @@ pub fn map_paths(diffuse: &str) -> Vec<String> {
     paths
 }
 const TEXTURES: &str = "textures\\";
+
+/// How rough a surface with a map of this path is by the words of `Reflections.Main`
+/// RoughnessOverrides ("a piece of its name:roughness", separated by commas), for polished things
+/// their maps make too rough; while the reflections go by the materials.
+fn polished(path: &str) -> Option<f32> {
+    use crate::vegas_values::P;
+    if !P::MirrorOn.on() || P::MirrorKnown.v() < 0.5 {
+        return None;
+    }
+    let path = normalize(path);
+    let name = path.rsplit('\\').next().unwrap_or(&path);
+    told_roughness(&crate::vegas_values::text("Reflections.Main", "RoughnessOverrides"), name)
+}
+
+fn told_roughness(words: &str, name: &str) -> Option<f32> {
+    words.split(',').find_map(|w| {
+        let (piece, rough) = w.rsplit_once(':')?;
+        let piece = piece.trim().to_ascii_lowercase();
+        (!piece.is_empty() && name.contains(&piece)).then(|| rough.trim().parse::<f32>().ok()).flatten()
+    })
+}
 
 /// The class as one whole number an `f32` holds exactly (24 bits), 0 on every other shape. Low to
 /// high: 2 bits the [`Mask`]; 6 bits each the ends of the roughness range (the first above the
@@ -628,12 +654,20 @@ mod tests {
         for mask in [Mask::NormalAlpha, Mask::Missing, Mask::NoHighlight] {
             for path in [r"textures\weapons\a.dds", r"textures\landscape\rocks\a.dds"] {
                 let plain = rule(path, &Signals { specular: mask != Mask::NoHighlight, ..Default::default() }, mask);
-                let with = with_map(plain);
+                let with = with_map(plain, r"textures\walls\brick.dds");
                 assert!(mapped(with) && !mapped(plain) && with < (1u32 << 24) as f32);
                 let values = !(3u32 | REPLACE_BIT);
                 assert_eq!(with as u32 & values, plain as u32 & values);
                 assert_eq!(retextured(with, path, mask == Mask::NormalAlpha), plain, "{path} {mask:?}");
             }
         }
+    }
+
+    #[test]
+    fn polished_things_are_told_by_a_piece_of_their_name() {
+        let words = "nv_ultralux_centertiles:0.1, ul_marbleblack:0.12, broken";
+        assert_eq!(told_roughness(words, "nv_ultralux_centertiles01.dds"), Some(0.1));
+        assert_eq!((told_roughness(words, "brick.dds"), told_roughness("", "brick.dds")), (None, None));
+        assert_eq!(polished(r"textures\x\ul_marbleblack.dds"), None, "without the reflections nothing changes");
     }
 }

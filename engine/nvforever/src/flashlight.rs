@@ -494,6 +494,12 @@ fn vegas_beam(pipboy: [u8; 3], indoors: bool) -> Beam {
     }
 }
 
+/// How much farther behind things their shadows start, by the menu (`Flashlight.Deferred` ShadowBias).
+fn vegas_bias() -> f32 {
+    use nvf_assets::vegas_values::P;
+    if P::TorchOn.on() { (P::TorchBias.v() / P::TorchBias.get().start[0]).clamp(0.0, 10.0) } else { 1.0 }
+}
+
 #[derive(SystemParam)]
 struct FlashlightContext<'w> {
     player: Option<Res<'w, Player>>,
@@ -561,7 +567,11 @@ fn sync(mut commands: Commands, mut flashlight: ResMut<Flashlight>, mut runtime:
         }
     };
     let (beam, place) = if nvf_assets::vegas_values::P::TorchOn.on() {
-        let gun = BetterFlashlightConfig { attach_to_weapon: nvf_assets::vegas_values::P::TorchGun.on(), offset: [0.0; 3], ..default() };
+        use nvf_assets::vegas_values::P;
+        // Moved along the beam, to its side and up (its OffsetX, Y, Z); without `AttachToMuzzle` it sits
+        // back on the gun.
+        let back = if P::TorchGun.on() && !P::TorchMuzzle.on() { -14.0 } else { 0.0 };
+        let gun = BetterFlashlightConfig { attach_to_weapon: P::TorchGun.on(), offset: [P::TorchY.v(), P::TorchX.v() + back, P::TorchZ.v()], ..default() };
         let aim = ctx.body.as_deref().and_then(PlayerBody::weapon_aim);
         let muzzle = ctx.weapon.as_deref().and_then(|w| w.muzzle);
         (vegas_beam(pipboy, interior), configured_placement(eye, player.heading, player.pitch, aim, muzzle, &gun))
@@ -684,7 +694,7 @@ fn made(beam: &Beam, color: Color, intensity: f32) -> Made {
             inner_angle: beam.inner_deg.to_radians(),
             shadow_maps_enabled: beam.shadows,
             shadow_map_near_z: NEAR,
-            shadow_depth_bias: SPOT_DEPTH_BIAS,
+            shadow_depth_bias: SPOT_DEPTH_BIAS * vegas_bias(),
             affects_lightmapped_mesh_diffuse: false,
             ..default()
         }),

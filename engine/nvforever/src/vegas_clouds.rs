@@ -35,12 +35,13 @@ use bevy::render::texture::GpuImage;
 use bevy::render::{RenderApp, RenderStartup};
 use bevy::shader::ShaderRef;
 use fnv_world::sky::{day_factor, ColorType, Weather};
+use bevy::platform::collections::HashMap;
+use bevy::tasks::{futures::check_ready, Task};
 use nvf_assets::vegas_values::P;
+use nvf_assets::GameData;
 
 const LIGHT: TextureFormat = TextureFormat::Rgba16Float;
 const METRES: f32 = 1.0 / 70.0;
-/// The shade's picture, pixels a side (vegas_light.wesl reads the same number off the texture).
-const SHADE_SIDE: u32 = 256;
 /// Seconds over which the clouds follow a change of weather.
 const EASE: f32 = 20.0;
 
@@ -82,6 +83,9 @@ pub struct VegasCloudPictures {
 pub struct Show {
     sun: Vec4,
     look: Vec4,
+    right: Vec4,
+    up: Vec4,
+    back: Vec4,
 }
 
 /// The clouds on the sky (vegas_clouds_show.wesl).
@@ -125,19 +129,93 @@ impl Material for CloudShow {
 #[derive(Component)]
 struct CloudSphere;
 
+/// How many pixels a side the shade they throw has.
+fn shade_side() -> u32 {
+    (P::CloudShadeSide.v() as u32).clamp(128, 2048).next_power_of_two()
+}
+
 /// Whether the clouds are on.
 pub fn wanted() -> bool {
     P::CloudOn.on()
 }
 
-/// How a weather looks: how much of the sky is cloud, how rainy, and flat (below 0) or heaped.
-fn look_of(w: &Weather) -> Vec3 {
-    match w.classification {
+/// How a weather looks: how much of the sky is cloud, how rainy, and flat (below 0) or heaped: by
+/// its class, and by how much of the sky its own flat clouds fill where that is known (`WeatherLook`).
+/// Rain and snow never get less than their class has.
+fn look_of(w: &Weather, fill: Option<f32>) -> Vec3 {
+    let look = match w.classification {
         c if c & 8 != 0 => Vec3::new(P::CloudSnowy.v(), 1.0, -0.4),
         c if c & 4 != 0 => Vec3::new(P::CloudRainy.v(), 1.0, -0.4),
         c if c & 2 != 0 => Vec3::new(P::CloudCloudy.v(), 0.0, 0.0),
         _ => Vec3::new(P::CloudFair.v(), 0.0, 0.2),
+    };
+    let Some(fill) = fill else { return look };
+    let along = |points: &[(f32, f32)]| {
+        points.windows(2).find(|w| fill <= w[1].0).map_or(points[points.len() - 1].1, |w| w[0].1 + (w[1].1 - w[0].1) * ((fill - w[0].0) / (w[1].0 - w[0].0)).clamp(0.0, 1.0))
+    };
+    let fair = P::CloudFair.v();
+    let mut shown = Vec3::new(along(&[(0.0, fair * 0.5), (0.13, fair), (0.5, P::CloudCloudy.v()), (0.85, P::CloudRainy.v())]), look.y, along(&[(0.13, 0.2), (0.5, 0.0), (0.85, -0.4)]));
+    if look.y > 0.0 {
+        (shown.x, shown.z) = (shown.x.max(look.x), shown.z.min(look.z));
     }
+    look.lerp(shown, P::CloudOwnMaps.v())
+}
+
+/// How much of the sky each weather's own flat clouds fill, as their textures say (`LearnWeatherFill`):
+/// read once, off the main thread.
+#[derive(Default)]
+struct Fills {
+    known: HashMap<u32, Option<f32>>,
+    reading: Option<(u32, Task<Option<f32>>)>,
+}
+
+impl Fills {
+    fn of(&mut self, w: &Weather, data: Option<&GameData>) -> Option<f32> {
+        if P::CloudOwnMaps.v() <= 0.0 {
+            return None;
+        }
+        if let Some(fill) = self.known.get(&w.form_id) {
+            return *fill;
+        }
+        if let Some((id, task)) = &mut self.reading {
+            let (id, fill) = (*id, check_ready(task)?);
+            self.known.insert(id, fill);
+            self.reading = None;
+            return if id == w.form_id { fill } else { None };
+        }
+        let data = data?.clone();
+        let paths: Vec<String> = w.cloud_textures.iter().flatten().cloned().collect();
+        let task = nvf_assets::read_pool::read_pool().spawn(async move { stacked(paths.iter().map(|p| cloudy(&data, p))) });
+        self.reading = Some((w.form_id, task));
+        None
+    }
+}
+
+/// How much of one layer is cloud: its texture's mean alpha; none without an alpha to read.
+fn cloudy(data: &GameData, path: &str) -> Option<f32> {
+    if path.replace('/', "\\").to_ascii_lowercase().ends_with("sky\\alpha.dds") {
+        return Some(0.0);
+    }
+    let bytes = data.read(&nvf_assets::texture::resolved_path(path, |q| data.vfs.exists(q)))?;
+    let dds = fnv_dds::Dds::parse(&bytes).ok()?;
+    if dds.format == fnv_dds::Format::Dxt1 {
+        return None;
+    }
+    let map = nvf_assets::texture::alpha_map_of(&dds)?;
+    Some((map.alpha.iter().map(|&a| u64::from(a)).sum::<u64>() as f64 / (map.alpha.len().max(1) as f64 * 255.0)) as f32)
+}
+
+/// Layers one over the other; none when those that can be read are empty and some cannot.
+fn stacked(layers: impl Iterator<Item = Option<f32>>) -> Option<f32> {
+    let (mut clear, mut dumb) = (1.0, false);
+    for layer in layers {
+        match layer {
+            Some(a) => clear *= 1.0 - a.clamp(0.0, 1.0),
+            None => dumb = true,
+        }
+    }
+    let fill = 1.0 - clear;
+    (!dumb || fill > 0.0).then_some(fill)
 }
 
 /// Real seconds the clock jumped by between two hours of the day (waiting, sleeping): none for
@@ -172,13 +250,15 @@ fn pictures(images: &mut Assets<Image>, size: UVec2, noise: [Handle<Image>; 4]) 
         img.texture_descriptor.usage = TextureUsages::TEXTURE_BINDING | TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC | TextureUsages::COPY_DST;
         images.add(img)
     };
-    VegasCloudPictures { noise, fresh: make(size / 2), kept: make(size), next: make(size), shade: make(UVec2::splat(SHADE_SIDE)), size }
+    VegasCloudPictures { noise, fresh: make(size / 2), kept: make(size), next: make(size), shade: make(UVec2::splat(shade_side())), size }
 }
 
 /// The kept picture's size for a view of `view` pixels: half each way, at most 1920 across.
 fn kept_size(view: UVec2) -> UVec2 {
-    let half = view.as_vec2() * 0.5;
-    let shrink = (1920.0 / half.x.max(1.0)).min(1.0);
+    let kind = P::CloudPixels.v() as usize;
+    let share = if kind == 0 && P::CloudHalf.on() { 1.0 } else { [0.5, 1.0, 2.0, 3.0, 4.0, 6.0][kind.min(5)] };
+    let half = view.as_vec2() * share;
+    let shrink = ([1920.0, 3840.0, 7680.0][kind.min(2)] / half.x.max(1.0)).min(1.0);
     // Even, so that each march pixel stands for four.
     (half * shrink / 2.0).as_uvec2().max(UVec2::ONE) * 2
 }
@@ -205,7 +285,8 @@ fn follow(
     spheres: Query<(Entity, &MeshMaterial3d<CloudShow>, &Transform), With<CloudSphere>>,
     made: Option<Res<VegasCloudPictures>>,
     (mut images, mut meshes, mut materials): (ResMut<Assets<Image>>, ResMut<Assets<Mesh>>, ResMut<Assets<CloudShow>>),
-    mut st: Local<Follow>,
+    data: Option<Res<GameData>>,
+    (mut st, mut fills): (Local<Follow>, Local<Fills>),
 ) {
     let cam = cams.iter_mut().next();
     let outdoors = sky.as_deref().is_some_and(|s| s.interior.is_none()) && !under.is_some_and(|u| u.0);
@@ -230,7 +311,7 @@ fn follow(
     };
     let size = kept_size(view.physical_viewport_size().unwrap_or(UVec2::new(1920, 1080)));
     let made = match made.as_deref() {
-        Some(m) if m.size == size => m.clone(),
+        Some(m) if m.size == size && images.get(&m.shade).is_none_or(|i| i.width() == shade_side()) => m.clone(),
         other => {
             let noise = other.map_or_else(|| noise(&mut images), |m| m.noise.clone());
             let m = pictures(&mut images, size, noise);
@@ -242,9 +323,9 @@ fn follow(
 
     // The weather's look, eased.
     let dt = time.delta_secs();
-    let now = look_of(&sky.weather);
-    let target = sky.look.prev.as_ref().map_or(now, |p| look_of(p).lerp(now, sky.look.fade.clamp(0.0, 1.0)));
-    let jump = if st.look.is_some() { jumped(st.hour, sky.hour) } else { 0.0 };
+    let now = look_of(&sky.weather, fills.of(&sky.weather, data.as_deref()));
+    let target = sky.look.prev.as_ref().map_or(now, |p| look_of(p, fills.known.get(&p.form_id).copied().flatten()).lerp(now, sky.look.fade.clamp(0.0, 1.0)));
+    let jump = if st.look.is_some() && P::CloudClock.on() { jumped(st.hour, sky.hour) } else { 0.0 };
     st.hour = sky.hour;
     let look = match st.look {
         Some(l) if jump == 0.0 => l + (target - l) * (1.0 - (-dt / EASE).exp()),
@@ -273,12 +354,14 @@ fn follow(
     let layers: Vec3 = (0..4).filter(|i| sky.weather.cloud_textures[*i].is_some()).map(|i| Vec3::from(sky.cloud_color_for(&sky.weather, i))).sum();
     let bright = layers.dot(Vec3::new(0.2126, 0.7152, 0.0722));
     let tint = if bright > 1e-4 { (layers / bright).min(Vec3::splat(2.0)) } else { Vec3::ONE };
+    // The sky's light on them as it is drawn (`PhysicalSkyLight`).
+    let air = P::CloudSky.on().then(|| crate::vegas_sky::look(sky)).flatten().map(|l| (l.shown(Vec3::Y), l.shown(Vec3::new(-l.sun_dir.z, 0.1, l.sun_dir.x).normalize_or(Vec3::X))));
     let had = st.was.replace((rotation, scales));
     let (was, was_scales) = had.unwrap_or((rotation, scales));
     st.frame = (st.frame + 1) % 4;
     let turn = [Vec2::ZERO, Vec2::ONE, Vec2::X, Vec2::Y][st.frame as usize];
     let next = VegasClouds {
-        proj: Vec4::new(scales.x, scales.y, (frames.0 % 1024) as f32, day),
+        proj: Vec4::new(scales.x, scales.y, if P::CloudCalm.on() { 0.0 } else { (frames.0 % 1024) as f32 }, if P::CloudMoon.on() { 1.0 } else { day }),
         right: rotation.x_axis.extend(0.0),
         up: rotation.y_axis.extend(0.0),
         back: rotation.z_axis.extend(0.0),
@@ -288,8 +371,8 @@ fn follow(
         eye: Vec4::new(eye.x, eye.z, eye.y, f32::from(had.is_some() && jump == 0.0)),
         sun: Vec4::new(light.x, light.z, light.y, look.y),
         sun_light: linear(ColorType::Sunlight).extend(look.x),
-        top: linear(ColorType::SkyUpper).extend(look.z),
-        low: linear(ColorType::Horizon).extend(0.0),
+        top: air.map_or_else(|| linear(ColorType::SkyUpper), |a| a.0).extend(look.z),
+        low: air.map_or_else(|| linear(ColorType::Horizon), |a| a.1).extend(0.0),
         wind: st.wind.as_vec3().extend(0.0),
         tint: tint.extend(P::CloudTint.v()),
         turn: Vec4::new(turn.x, turn.y, step.x as f32, step.y as f32),
@@ -305,14 +388,14 @@ fn follow(
     // The sphere they are shown on goes with the eye.
     let in_studio = curve.1.as_deref().is_some_and(nvf_play::creator::CreatorMenu::in_studio);
     let curve = if nvf_assets::authored::physical_pbr() { -1.0 } else { crate::lights::active_tone_curve(curve.0.as_deref(), in_studio).code() };
-    let show = Show { sun: light.extend(curve), look: Vec4::new(P::CloudBright.v(), 0.0, 0.0, 0.0) };
+    let show = Show { sun: light.extend(curve), look: Vec4::new(P::CloudBright.v(), 0.0, 0.0, 0.0), right: gt.right().extend(1.0 / ((p.fov * 0.5).tan() * p.aspect_ratio).max(1e-4)), up: gt.up().extend(1.0 / (p.fov * 0.5).tan().max(1e-4)), back: gt.back().extend(P::CloudMirror.v()) };
     let at = Transform::from_translation(gt.translation()).with_scale(Vec3::splat(crate::sky::DOME_RADIUS * crate::sky::CLOUD_INSET));
     if let Some((sphere, material, place)) = spheres.iter().next() {
         if *place != at {
             commands.entity(sphere).insert(at);
         }
         let changed = materials.get(&material.0).is_some_and(|m| {
-            m.clouds != made.kept || m.show.sun.distance(show.sun) > 1e-3 || m.show.look != show.look
+            m.clouds != made.kept || m.show.sun.distance(show.sun) > 1e-3 || m.show.look != show.look || m.show.right != show.right || m.show.up != show.up || m.show.back != show.back
         });
         if changed {
             if let Some(mut m) = materials.get_mut(&material.0) {
@@ -339,6 +422,7 @@ fn follow(
 #[allow(clippy::type_complexity)]
 fn hide_flat_layers(mut commands: Commands, mut hidden: Local<bool>, flat: Query<(Entity, Has<bevy::camera::visibility::RenderLayers>), With<CloudLayer>>) {
     use bevy::camera::visibility::RenderLayers;
+    let wanted = || wanted() && P::CloudFlat.on();
     if !wanted() && !*hidden {
         return;
     }
@@ -487,8 +571,14 @@ mod tests {
 
     #[test]
     fn the_weather_and_the_clock_move_the_clouds() {
-        let of = |classification| look_of(&Weather { classification, ..default() });
+        let of = |classification| look_of(&Weather { classification, ..default() }, None);
         assert!(of(1).x < of(2).x && of(2).x < of(4).x && of(4).y == 1.0 && of(8).z < 0.0);
+        // A fair weather whose own textures are nearly full is as cloudy as a rainy one, but dry;
+        // rain does not clear by its textures.
+        let by = |classification, fill| look_of(&Weather { classification, ..default() }, Some(fill));
+        assert_eq!((by(1, 0.9).x, by(1, 0.9).y, by(4, 0.0)), (of(4).x, 0.0, of(4)));
+        assert!((by(1, 0.13).x - of(1).x).abs() < 1e-5 && by(1, 0.0).x < of(1).x);
+        assert_eq!((stacked([Some(0.5), Some(0.5)].into_iter()), stacked([None, Some(0.0)].into_iter()), stacked([None, Some(0.2)].into_iter())), (Some(0.75), None, Some(0.19999999)));
         assert_eq!((jumped(9.0, 9.01), jumped(23.0, 1.0)), (0.0, 240.0), "its own steps; two hours past midnight");
         assert_eq!((kept_size(UVec2::new(1920, 1080)), kept_size(UVec2::new(3840, 2160)), kept_size(UVec2::new(5120, 1440)).x), (UVec2::new(960, 540), UVec2::new(1920, 1080), 1920));
         assert!(!wanted());

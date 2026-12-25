@@ -67,7 +67,7 @@ fn before_the_rebuild(source: &str) -> String {
         }
     }
     assert_eq!((cut, opened), (6, 2), "cut: the two camera_p, the import, the soft fade's two rebuilds and its facing; opened: its absolute two");
-    let out = kept.concat().replace("camera_p)", "in.world_position.xyz)");
+    let out = kept.concat().replace("camera_p)", "in.world_position.xyz)").replace("camera_p.xz)", "in.world_position.xz)");
     for line in out.lines().filter(|l| !l.trim_start().starts_with("//")) {
         assert!(!line.contains(REBUILD) && !line.contains("camera_p") && !line.contains("NVF_RT_SHADOWS"), "left in: {line}");
     }

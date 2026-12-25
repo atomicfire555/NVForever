@@ -135,6 +135,10 @@ pub struct GrassSway {
     /// The grass fires' burn map ([`GrassBurn`]), read by the vertex and fragment shaders.
     #[texture(101)]
     pub burn: Handle<Image>,
+    /// The normal map beside its texture, for the Vegas Shaders port (`shape.z`: there is one).
+    #[texture(104)]
+    #[sampler(105)]
+    pub bumps: Option<Handle<Image>>,
 }
 
 /// The extension part of [`GrassInstancedMaterial`]: as [`GrassSway`], with the shape's
@@ -152,6 +156,10 @@ pub struct GrassInstanced {
     /// One record a plant ([`plant_record`]), in blocks ([`RecordPool`]).
     #[storage(103, read_only, visibility(vertex))]
     pub instances: Handle<ShaderBuffer>,
+    /// As [`GrassSway::bumps`].
+    #[texture(104)]
+    #[sampler(105)]
+    pub bumps: Option<Handle<Image>>,
 }
 
 /// The grass fires' burn map as a texture: one texel per patch, wrapping
@@ -220,7 +228,7 @@ fn specialize_grass(descriptor: &mut RenderPipelineDescriptor, mesh_key: MeshPip
     nvf_assets::depth_equal(descriptor, mesh_key);
 }
 
-fn push_def(defs: &mut Vec<ShaderDefVal>, def: &'static str) {
+pub(crate) fn push_def(defs: &mut Vec<ShaderDefVal>, def: &'static str) {
     let def = ShaderDefVal::from(def);
     if !defs.contains(&def) {
         defs.push(def);
@@ -405,6 +413,8 @@ struct GrassShape {
     colors: Vec<[f32; 4]>,
     indices: Vec<u32>,
     draw: ShapeDraw,
+    /// The plant on its cards, for the 3D grass (vegas_blades.rs).
+    card: Option<crate::vegas_blades::Card>,
 }
 
 /// A shape's reach across and its lowest and highest z ([`GrassShape`]).
@@ -476,11 +486,21 @@ struct ShapeGpu {
     buckets: [Option<Handle<Mesh>>; BUCKETS.len()],
     /// Bytes of the bucket meshes made and of the model's vertex records.
     mesh_bytes: usize,
+    /// Its clumps of blades, whole and thin (vegas_blades.rs), made when first wanted.
+    clumps: [Option<BladeClump>; 2],
+}
+
+/// A clump of blades as drawn for every tuft of a shape ([`blades`]).
+struct BladeClump {
+    material: Handle<GrassInstancedMaterial>,
+    vertices: usize,
+    indices: Vec<u32>,
+    buckets: [Option<Handle<Mesh>>; BUCKETS.len()],
 }
 
 impl ShapeGpu {
     fn new(instances: Handle<ShaderBuffer>, vertices: usize) -> Self {
-        Self { instances, pool: RecordPool::default(), buckets: Default::default(), mesh_bytes: vertices * RECORD_BYTES }
+        Self { instances, pool: RecordPool::default(), buckets: Default::default(), mesh_bytes: vertices * RECORD_BYTES, clumps: [None, None] }
     }
 
     /// The shape's index mesh for bucket `bucket`, made on first use.
@@ -561,12 +581,14 @@ pub struct GrassChunk {
     plants: u32,
     /// On the instanced path, its records; given back when it goes.
     block: Option<Block>,
+    /// What its tufts are drawn with (vegas_blades.rs `level`).
+    level: u8,
 }
 
 #[cfg(test)]
 impl GrassChunk {
     pub(crate) fn test_stub() -> Self {
-        Self { centre: Vec3::ZERO, radius: 1.0, plants: 1, block: None }
+        Self { centre: Vec3::ZERO, radius: 1.0, plants: 1, block: None, level: 0 }
     }
 }
 
@@ -616,7 +638,7 @@ impl Plugin for GrassPlugin {
             .init_resource::<GrassPath>()
             .init_resource::<GrassBuffers>()
             .add_systems(Startup, choose_path)
-            .add_systems(Update, (wind.after(crate::sky::update_sky), cull.after(crate::world::stream)))
+            .add_systems(Update, (wind.after(crate::sky::update_sky), cull.after(crate::world::stream), blades.after(cull)))
             // Before the fades are applied, so the new meshes get their cell's range.
             .add_systems(Update, grow_owed.after(crate::world::stream).before(crate::fade::fade_cells).before(cull))
             // Once the frame's cells are in.
@@ -793,6 +815,94 @@ fn cull(
         (cache.plants, cache.plants_in_range) = (plants, near);
     }
 }
+
+/// Vegas Shaders' 3D grass (vegas_blades.rs): each chunk of tufts near enough is drawn with a
+/// clump of blades for each tuft in place of its cards, or beside them (`KeepCards`), from the
+/// records the cards have.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn blades(
+    mut commands: Commands,
+    camera: Query<&GlobalTransform, crate::fly::WorldCamera>,
+    mut cache: ResMut<GrassCache>,
+    mut new: ResMut<GrassBuffers>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<GrassInstancedMaterial>>,
+    mut chunks: Query<(Entity, &mut GrassChunk, &mut Mesh3d, &mut MeshMaterial3d<GrassInstancedMaterial>, &MeshTag, &Aabb, Option<&Children>)>,
+    extra: Query<(), With<BesideCards>>,
+    mut made: Local<Option<([crate::vegas_blades::Look; 2], bool, bool)>>,
+    mut wait: Local<u32>,
+) {
+    use nvf_assets::vegas_values::P;
+    let want = P::BladeOn.on().then(|| ([false, true].map(crate::vegas_blades::Look::now), crate::vegas_blades::curved(), P::BladeKeep.on()));
+    let changed = *made != want;
+    if want.is_none() && !changed {
+        return;
+    }
+    *wait = wait.wrapping_add(1);
+    if !changed && !(*wait).is_multiple_of(12) {
+        return;
+    }
+    let Ok(cam) = camera.single() else { return };
+    let eye = bevy_to_game(cam.translation());
+    let cache = &mut *cache;
+    if changed {
+        for gpu in cache.instanced.values_mut() {
+            gpu.clumps = [None, None];
+        }
+    }
+    *made = want;
+    for (e, mut chunk, mut mesh, mut material, tag, aabb, children) in &mut chunks {
+        let Some(block) = chunk.block else { continue };
+        let near = (eye.distance(chunk.centre) - chunk.radius).max(0.0);
+        let Some(model) = cache.models.get(&block.kind).cloned().flatten() else { continue };
+        let Some(shape) = model.shapes.get(block.shape) else { continue };
+        let (ShapeDraw::Instanced(cards), Some(gpu)) = (&shape.draw, cache.instanced.get_mut(&(block.kind, block.shape))) else { continue };
+        let level = if want.is_some() && shape.card.is_some() { crate::vegas_blades::level(near) } else { 0 };
+        if level == chunk.level && !changed {
+            continue;
+        }
+        chunk.level = level;
+        for c in children.into_iter().flatten().filter(|c| extra.contains(**c)) {
+            commands.entity(*c).despawn();
+        }
+        let (mut with_mesh, mut with) = (gpu.bucket(block.bucket, shape, &mut meshes), cards.material.clone());
+        if let Some((looks, curved, keep)) = want.filter(|_| level > 0) {
+            let k = level as usize - 1;
+            let card = shape.card.as_ref().expect("a level without a card");
+            let clump = gpu.clumps[k].get_or_insert_with(|| {
+                let made = crate::vegas_blades::clump(card, &looks[k], curved && k == 0);
+                let mut params = materials.get(&cards.material).map_or_else(GrassParams::default, |m| m.extension.params);
+                params.shape.w = if k == 0 { 2.0 } else { 1.0 };
+                params.shape.z = 0.0;
+                let burn = materials.get(&cards.material).map(|m| m.extension.burn.clone()).unwrap_or_default();
+                let mut base = grass_base(None, None);
+                base.base_color = Color::WHITE;
+                let proto = new.add(records_buffer(&made.records, PROTO_LABEL));
+                let material = materials.add(GrassInstancedMaterial { base, extension: GrassInstanced { params, burn, proto, instances: cards.instances.clone(), bumps: None } });
+                BladeClump { material, vertices: made.records.len(), indices: made.indices, buckets: Default::default() }
+            });
+            let blades = clump.buckets[block.bucket].get_or_insert_with(|| meshes.add(bucket_mesh(clump.vertices, &clump.indices, BUCKETS[block.bucket]))).clone();
+            if keep {
+                let mut beside = commands.spawn((BesideCards, Mesh3d(blades), MeshMaterial3d(clump.material.clone()), tag.clone(), *aabb, NoAutoAabb, Transform::IDENTITY, NvfDirectionalShadowOnly, ChildOf(e)));
+                if !nvf_assets::authored::physical_pbr() {
+                    beside.insert(NotShadowCaster);
+                }
+            } else {
+                (with_mesh, with) = (blades, clump.material.clone());
+            }
+        }
+        if mesh.0 != with_mesh {
+            mesh.0 = with_mesh;
+        }
+        if material.0 != with {
+            material.0 = with;
+        }
+    }
+}
+
+/// Blades drawn beside the cards of the chunk above them ([`blades`]).
+#[derive(Component)]
+struct BesideCards;
 
 /// Where a model's shapes go: the materials and, on the instanced path, the taker of new buffers
 /// that makes their buffers ([`load_model`]).
@@ -1049,7 +1159,7 @@ impl GrassSeed {
                 match &shape.draw {
                     ShapeDraw::Merged(material) => {
                         let (mesh, lo, hi) = merged_mesh(shape, &group, fit_to_slope);
-                        let chunk = GrassChunk { centre: origin + (lo + hi) / 2.0, radius: (hi - lo).length() / 2.0, plants: group.len() as u32, block: None };
+                        let chunk = GrassChunk { centre: origin + (lo + hi) / 2.0, radius: (hi - lo).length() / 2.0, plants: group.len() as u32, block: None, level: 0 };
                         grown.chunks.push(GrownChunk::Merged { mesh: Box::new(mesh), material: material.clone(), chunk });
                     }
                     ShapeDraw::Instanced(_) => {
@@ -1057,7 +1167,7 @@ impl GrassSeed {
                             let part = &group[range];
                             let records = part.iter().map(|p| plant_record(p, fit_to_slope)).collect();
                             let (lo, hi) = part.iter().map(|p| plant_bounds(shape, p, fit_to_slope)).fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(lo, hi), (a, b)| (lo.min(a), hi.max(b)));
-                            let chunk = GrassChunk { centre: origin + (lo + hi) / 2.0, radius: (hi - lo).length() / 2.0, plants: part.len() as u32, block: None };
+                            let chunk = GrassChunk { centre: origin + (lo + hi) / 2.0, radius: (hi - lo).length() / 2.0, plants: part.len() as u32, block: None, level: 0 };
                             grown.chunks.push(GrownChunk::Instanced { kind, shape: index, records, aabb: Aabb::from_min_max(lo, hi), chunk });
                         }
                     }
@@ -1271,6 +1381,20 @@ fn model_path(model: &str) -> String {
     }
 }
 
+/// Archive path of a texture, lower case.
+fn texture_path(texture: &str) -> String {
+    let t = texture.trim().replace('/', "\\").to_ascii_lowercase();
+    let t = t.trim_start_matches('\\');
+    if t.starts_with("textures\\") { t.to_string() } else { format!("textures\\{t}") }
+}
+
+/// The normal map that would lie beside a texture: `_d` gives way to `_n`, else `_n` is added.
+fn bumps_beside(texture: &str) -> Option<String> {
+    let path = texture_path(texture);
+    let stem = path.strip_suffix(".dds")?;
+    Some(format!("{}_n.dds", stem.strip_suffix("_d").unwrap_or(stem)))
+}
+
 fn affine(t: &fnv_nif::scene::Transform) -> Affine3A {
     let m = Mat3::from_cols_array(&t.rotation).transpose(); // stored row-major
     Affine3A::from_mat3_translation(m * t.scale, Vec3::from_array(t.translation))
@@ -1374,6 +1498,19 @@ fn load_model(path: &str, models: &mut ModelCtx, sink: &mut ShapeSink) -> Result
         let mut shape_params = sink.params;
         shape_params.motion.w = max_height;
         shape_params.shape.x = foot_radius.max(4.0);
+        // For the Vegas Shaders port: its points, its normal map, and the plant on its cards.
+        let vegas = nvf_assets::vegas_materials::enabled();
+        shape_params.shape.y = n as f32;
+        let bumps = texture.as_deref().filter(|_| vegas).and_then(bumps_beside).and_then(|t| {
+            let found = models.data.read(&t).is_some().then(|| models.textures.get_clamped(&t, false, &models.data, &mut models.images, models.formats.as_deref()));
+            found.flatten()
+        });
+        shape_params.shape.z = f32::from(bumps.is_some());
+        let card = texture.as_deref().filter(|_| vegas).and_then(|t| {
+            let bytes = models.data.read(&texture_path(t))?;
+            let (w, h, texels) = nvf_assets::texture::decode_dds_rgba8(&bytes, 8192).ok()?;
+            crate::vegas_blades::read(&positions, &uvs, &colors, &indices, &crate::vegas_blades::Picture { size: UVec2::new(w, h), texels: &texels }, cutoff.unwrap_or(0.5))
+        });
         let base = grass_base(image, cutoff);
         // [design] A shape too large for the bucket meshes' attribute keeps the merged path.
         let draw = match sink.instanced.as_mut().filter(|_| n <= MAX_INSTANCED_VERTICES) {
@@ -1382,13 +1519,13 @@ fn load_model(path: &str, models: &mut ModelCtx, sink: &mut ShapeSink) -> Result
                 let instances = buffers.add(records_buffer(&[[0.0; RECORD_FLOATS]; MIN_RECORDS], INSTANCES_LABEL));
                 let material = materials.add(GrassInstancedMaterial {
                     base,
-                    extension: GrassInstanced { params: shape_params, burn: sink.burn.clone(), proto, instances: instances.clone() },
+                    extension: GrassInstanced { params: shape_params, burn: sink.burn.clone(), proto, instances: instances.clone(), bumps },
                 });
                 ShapeDraw::Instanced(InstancedShape { material, instances })
             }
-            None => ShapeDraw::Merged(sink.merged.add(GrassMaterial { base, extension: GrassSway { params: shape_params, burn: sink.burn.clone() } })),
+            None => ShapeDraw::Merged(sink.merged.add(GrassMaterial { base, extension: GrassSway { params: shape_params, burn: sink.burn.clone(), bumps } })),
         };
-        shapes.push(GrassShape { positions, max_height, foot_radius, low, high, uvs, colors, indices, draw });
+        shapes.push(GrassShape { positions, max_height, foot_radius, low, high, uvs, colors, indices, draw, card });
     }
     if shapes.is_empty() {
         return Err("no shapes".into());
@@ -1407,7 +1544,7 @@ mod tests {
     fn shape(positions: Vec<Vec3>, uvs: Vec<[f32; 2]>, colors: Vec<[f32; 4]>, indices: Vec<u32>) -> GrassShape {
         let max_height = positions.iter().fold(0.0f32, |m, p| m.max(p.z)).max(6.0);
         let (foot_radius, low, high) = extent(&positions);
-        GrassShape { positions, max_height, foot_radius, low, high, uvs, colors, indices, draw: ShapeDraw::Merged(Handle::default()) }
+        GrassShape { positions, max_height, foot_radius, low, high, uvs, colors, indices, draw: ShapeDraw::Merged(Handle::default()), card: None }
     }
 
     #[test]

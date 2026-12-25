@@ -8,6 +8,51 @@ import package::render::pbr_lighting::{F_Schlick_vec, LightingInput, LayerLighti
 import package::render::clustered_forward::ClusterableObjectIndexRanges;
 import bevy_render::maths::quat_rotate;
 
+// NVForever, Vegas Shaders' menu (`SkylightingMode`, `SkylightingDirectionality`; `marks[449]`.w,
+// nvforever vegas_marks.rs: 0 for all of the sky, else 1 and how far to the surface's own way): the way
+// a surface looks for the sky's light.
+@if(NVF_VEGAS_FRAME) var<private> nvf_sky_land: bool = false;
+// How clearly metal mirrors what is round it (nvf_assets nif_material.wesl; `PBR.Metal`
+// CubeReflections: 1 as rough as it is, 0 only the light's average colour) and how much less of
+// a blur that average is on what is smooth (`SharpSky`).
+@if(NVF_VEGAS_FRAME) var<private> nvf_mirror_round: vec2<f32> = vec2(1.0, 0.0);
+
+@if(NVF_VEGAS_FRAME)
+fn nvf_round_level(level: f32, most: f32, rough: f32) -> f32 {
+    let smooth_share = (1.0 - saturate(rough)) * (1.0 - saturate(rough));
+    return mix(max(level, most * (1.0 - 0.35 * nvf_mirror_round.y * smooth_share)), level, nvf_mirror_round.x);
+}
+@else
+fn nvf_round_level(level: f32, most: f32, rough: f32) -> f32 {
+    return level;
+}
+
+// The sky's light on the land, as colourful against the objects' as `marks[449]`.z says (`SkylightingSaturation`).
+@if(NVF_VEGAS_FRAME)
+fn nvf_sky_colour(light: vec3<f32>) -> vec3<f32> {
+    if !nvf_sky_land || bindings::globals.vegas.marks[449].z == 0.0 {
+        return light;
+    }
+    return max(mix(vec3(dot(light, vec3(0.2126, 0.7152, 0.0722))), light, 1.0 + bindings::globals.vegas.marks[449].z), vec3(0.0));
+}
+@else
+fn nvf_sky_colour(light: vec3<f32>) -> vec3<f32> {
+    return light;
+}
+
+@if(NVF_VEGAS_FRAME)
+fn nvf_sky_way(N: vec3<f32>) -> vec3<f32> {
+    let much = select(bindings::globals.vegas.marks[449].w, bindings::globals.vegas.marks[449].y, nvf_sky_land);
+    if much <= 0.0 {
+        return N;
+    }
+    return normalize(mix(vec3(0.0, 1.0, 0.0), N, saturate(much - 1.0)) + vec3(0.0, 1.0e-4, 0.0));
+}
+@else
+fn nvf_sky_way(N: vec3<f32>) -> vec3<f32> {
+    return N;
+}
+
 /// The maximum representable value in a 32-bit floating point number.
 const FLOAT_MAX: f32 = 3.40282347e+38;
 
@@ -158,8 +203,9 @@ fn compute_radiances(
         }
 
         // Split-sum approximation for image based lighting: https://cdn2.unrealengine.com/Resources/files/2013SiggraphPresentationsNotes-26915738.pdf
-        let radiance_level = perceptual_roughness * f32(textureNumLevels(
+        let most_level = f32(textureNumLevels(
             bindings::specular_environment_maps[query_result.texture_index]) - 1u);
+        let radiance_level = nvf_round_level(perceptual_roughness * most_level, most_level, perceptual_roughness);
 
         // If we're lightmapped, and we shouldn't accumulate diffuse light from the
         // environment map, note that.
@@ -173,17 +219,17 @@ fn compute_radiances(
         if (enable_diffuse) {
             let irradiance_sample_dir = compute_cubemap_sample_dir(
                 world_position,
-                N,
+                nvf_sky_way(N),
                 query_result.light_from_world,
                 query_result.parallax_correction_bounds,
                 parallax_correct,
                 view_rotation,
             );
-            radiances.irradiance += textureSampleLevel(
+            radiances.irradiance += nvf_sky_colour(textureSampleLevel(
                 bindings::diffuse_environment_maps[query_result.texture_index],
                 bindings::environment_map_sampler,
                 irradiance_sample_dir,
-                0.0).rgb * query_result.intensity * query_result.weight;
+                0.0).rgb) * query_result.intensity * query_result.weight;
         }
 
         var radiance_sample_dir = radiance_sample_direction(N, R, roughness);
@@ -240,6 +286,7 @@ fn compute_radiances(
     // Technically we could use textureNumLevels(specular_environment_map) - 1 here, but we use a uniform
     // because textureNumLevels() does not work on WebGL2
     let radiance_level = perceptual_roughness * f32(light_probes.smallest_specular_mip_level_for_view);
+    let nvf_level = nvf_round_level(radiance_level, f32(light_probes.smallest_specular_mip_level_for_view), perceptual_roughness);
 
     let intensity = light_probes.intensity_for_view;
 
@@ -251,17 +298,17 @@ fn compute_radiances(
         light_probes.view_environment_map_affects_lightmapped_mesh_diffuse;
 
     if (enable_diffuse) {
-        var irradiance_sample_dir = N;
+        var irradiance_sample_dir = nvf_sky_way(N);
         // Rotating the world space ray direction by the environment map light view rotation,
         // it is equivalent to rotating the environment cubemap itself.
         irradiance_sample_dir = quat_rotate(light_probes.view_rotation, irradiance_sample_dir);
         // Cube maps are left-handed so we negate the z coordinate.
         irradiance_sample_dir.z = -irradiance_sample_dir.z;
-        radiances.irradiance = textureSampleLevel(
+        radiances.irradiance = nvf_sky_colour(textureSampleLevel(
             bindings::diffuse_environment_map,
             bindings::environment_map_sampler,
             irradiance_sample_dir,
-            0.0).rgb * intensity;
+            0.0).rgb) * intensity;
     }
 
     var radiance_sample_dir = radiance_sample_direction(N, R, roughness);
@@ -274,7 +321,7 @@ fn compute_radiances(
         bindings::specular_environment_map,
         bindings::environment_map_sampler,
         radiance_sample_dir,
-        radiance_level).rgb * intensity;
+        nvf_level).rgb * intensity;
 
     return radiances;
 }

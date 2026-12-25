@@ -3520,6 +3520,22 @@ mod fsr_settings_tests {
     }
 
     #[test]
+    fn the_vegas_shaders_menu_names_rows_that_are_there() {
+        let _offer_probe = crate::dlss_download::TestOfferProbe::new(Some(false));
+        let mut app = App::new();
+        app.insert_resource(Graphics::preset(graphics::Preset::Vanilla)).insert_resource(graphics::MsaaSetting(Msaa::Off));
+        register_graphics(&mut app);
+        register_picture_rows(&mut app);
+        let args = <Args as clap::Parser>::try_parse_from(crate::with_default_mode(vec!["nvforever".to_string()])).unwrap();
+        app.insert_resource(DrawDistances::new(&args));
+        register_distances(&mut app);
+        let rows = app.world().resource::<nvf_play::settings::Settings>();
+        // (HDR output is hdr.rs's own, with a screen.)
+        let missing: Vec<_> = crate::vegas_menu::engine_keys().filter(|key| *key != "hdr-output" && rows.index(key).is_none()).collect();
+        assert!(missing.is_empty(), "{missing:?}");
+    }
+
+    #[test]
     fn native_aa_row_is_off_and_locked_for_every_supported_fsr_mode_then_restores_the_saved_choice() {
         let _offer_probe = crate::dlss_download::TestOfferProbe::new(Some(false));
         let mut app = App::new();

@@ -298,7 +298,7 @@ fn clouds_pass(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
 fn clouds_pass(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let range = val(vv::CLOUD_SHADE_RANGE);
     // It moves with the eye by whole pixels, so that the shade does not crawl.
-    let texel = range / 256.0;
+    let texel = range * fwidth(in.uv.x);
     let at = floor(c.eye.xy / texel) * texel + (in.uv - 0.5) * range;
     let light = normalize(vec3(c.sun.xy, max(c.sun.z, 0.25)));
     let thick = deep();
@@ -307,7 +307,9 @@ fn clouds_pass(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     var sum = 0.0;
     for (var i = 0; i < 8; i += 1) {
         let p = vec3(at, bottom) + light * ((f32(i) + 0.5) * stride);
-        sum += thickness(p + vec3(c.wind.xy, 0.0), (p.z - bottom) / thick, 1.0, false) * stride;
+        // Smooth (`ShadowPrefilter`): from the large shapes alone, blurred so far.
+        let even = val(vv::CLOUD_SHADE_EVEN) > 0.5;
+        sum += thickness(p + vec3(c.wind.xy, 0.0), (p.z - bottom) / thick, select(1.0, 1.0 + val(vv::CLOUD_SHADE_SOFT), even), false) * stride;
     }
     return vec4(exp(-EXTINCTION * sum), 0.0, 0.0, 1.0);
 }
