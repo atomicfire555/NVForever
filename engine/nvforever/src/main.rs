@@ -93,6 +93,7 @@ mod vegas_clouds;
 mod vegas_coats;
 mod vegas_drops;
 mod vegas_finish;
+mod vegas_first;
 mod vegas_grass;
 mod vegas_grid;
 mod vegas_lamps;
@@ -2662,6 +2663,16 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     } else {
         benchmark_reads_ini.then(|| settings::benchmark_given(&args, &command_line()))
     };
+    // Vegas Shaders' look, on by itself at the port's first start (vegas_first.rs): a player's run, not
+    // one whose command line says what is drawn.
+    if play_settings && start_given.as_ref().is_some_and(|g| !g.win) {
+        if let Some(told) = vegas_first::at_start(settings::settings_file_at_start().as_deref()) {
+            app.add_systems(Startup, move || match &told {
+                Ok(what) => info!("Vegas Shaders: {what}"),
+                Err(why) => warn!("Vegas Shaders: the look was not set at the start: {why}"),
+            });
+        }
+    }
     // Authored materials (#2981): the run's state, fixed before the first material is made
     // (the command line's, then the INI's saved row by its precedence), so cached models
     // never mix the two; the page's row changes the next start's.

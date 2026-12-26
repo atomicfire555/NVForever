@@ -9,6 +9,7 @@
 //! Shaders. O, Esc or the X close it; the values are saved then, so nothing set is lost.
 use crate::preset_editor::{Screen, Taken};
 use crate::tool_panel::ToolPanel;
+use crate::vegas_first::{switches, NEEDS, OLD_FILES, SHIPS};
 use crate::vegas_settings::VegasSettings;
 use bevy::prelude::*;
 use bevy_egui::egui::{self, Color32, RichText};
@@ -22,9 +23,6 @@ use nvf_play::tool_kit::theme::bold;
 
 /// The menu's name for `nvf_play::live_tool`.
 const WHO: &str = "Vegas Shaders menu";
-/// Where Vegas Shaders keeps its settings in the game's Data folder, its names newest first.
-const OLD_FILES: [&str; 2] = [r"NVSE\Plugins\VegasShaders.toml", r"NVSE\Plugins\NewVegasReloaded.dll.toml"];
-
 /// How an effect's switch stands.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Row {
@@ -121,6 +119,8 @@ pub struct VegasMenu {
     find: String,
     /// The switches, by page, as they were at the start of the frame.
     rows: Vec<Row>,
+    /// How many of what Vegas Shaders has on as it comes are on.
+    ships: usize,
     /// The shown page's rows of NVForever's own.
     own: Vec<Own>,
     asks: Vec<Ask>,
@@ -136,39 +136,6 @@ pub struct VegasMenu {
     missing: [bool; 3],
 }
 
-/// What is on in Vegas Shaders 1.1.8 as it comes (its defaults file's `Enabled` lines).
-const SHIPS: [Turns; 26] = {
-    use Turns::{Row, Value};
-    [
-        Row("vegas-sun"),
-        Row("vegas-lamps"),
-        Row("vegas-fog"),
-        Row("vegas-gun-smoke"),
-        Row("vegas-materials"),
-        Value(P::ShadeOn),
-        Value(P::SkyOn),
-        Value(P::AmbientOn),
-        Value(P::ShaftsOn),
-        Value(P::TorchOn),
-        Value(P::MirrorOn),
-        Value(P::RaysOn),
-        Value(P::NearFogOn),
-        Value(P::WaterOn),
-        Value(P::UnderOn),
-        Value(P::SkinOn),
-        Value(P::PrintsOn),
-        Value(P::FitOn),
-        Value(P::DripOn),
-        Value(P::MapOn),
-        Value(P::MeterOn),
-        Value(P::LutOn),
-        Value(P::BloomOn),
-        Value(P::AdjustOn),
-        Value(P::FilmOn),
-        Value(P::DitherOn),
-    ]
-};
-
 /// Every value at its start and on what Vegas Shaders has on as it comes.
 fn ship(world: &mut World) -> String {
     for p in nvf_assets::vegas_values::ALL {
@@ -176,6 +143,12 @@ fn ship(world: &mut World) -> String {
         (0..start.len()).for_each(|k| p.set(k, start[k]));
     }
     world.resource_mut::<VegasSettings>().changes += 1;
+    // NVForever's own that its light needs; the materials cannot be turned on before.
+    for key in NEEDS {
+        if !row_of(world, Turns::Row(key)).on {
+            flip(world, Turns::Row(key));
+        }
+    }
     let mut stuck = 0;
     for turns in switches() {
         let row = row_of(world, turns);
@@ -183,7 +156,13 @@ fn ship(world: &mut World) -> String {
             stuck += 1;
         }
     }
-    let later = if row_of(world, Turns::Row("vegas-materials")).later { " Materials start with the next start of the game." } else { "" };
+    let later = if !nvf_assets::authored::physical_pbr() {
+        " Start the game once more: Physical lighting, which most of it needs, begins with that."
+    } else if row_of(world, Turns::Row("vegas-materials")).later {
+        " Materials start with the next start of the game."
+    } else {
+        ""
+    };
     if stuck > 0 { format!("As Vegas Shaders comes, but for {stuck} switches that cannot be turned here.{later}") } else { format!("Everything is as Vegas Shaders comes.{later}") }
 }
 
@@ -221,17 +200,6 @@ fn flip(world: &mut World, turns: Turns) -> bool {
     };
     let i = world.get_resource::<nvf_play::settings::Settings>().and_then(|s| s.index(key));
     i.is_some_and(|i| nvf_play::settings::flip(world, i).is_some())
-}
-
-/// The switches the pages have, each once.
-fn switches() -> Vec<Turns> {
-    let mut out: Vec<Turns> = Vec::new();
-    for p in PAGES {
-        if p.turns != Turns::Always && !out.contains(&p.turns) {
-            out.push(p.turns);
-        }
-    }
-    out
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -295,8 +263,9 @@ fn carry_out(world: &mut World) {
     let rows = PAGES.iter().map(|p| row_of(world, p.turns)).collect();
     let page = world.resource::<VegasMenu>().page.min(PAGES.len() - 1);
     let own = engine_rows(&PAGES[page]).iter().filter_map(|key| own_row(world, key)).collect();
+    let on = SHIPS.iter().filter(|t| row_of(world, **t).on).count();
     let mut m = world.resource_mut::<VegasMenu>();
-    (m.rows, m.own) = (rows, own);
+    (m.rows, m.own, m.ships) = (rows, own, on);
 }
 
 fn carry_out_one(world: &mut World, ask: Ask) {
@@ -312,6 +281,12 @@ fn carry_out_one(world: &mut World, ask: Ask) {
             // A row that waits for the next start stays as it is.
             let live: Vec<_> = switches().into_iter().map(|key| (key, row_of(world, key))).filter(|(_, r)| !r.later && r.why.is_none()).collect();
             let held = std::mem::take(&mut world.resource_mut::<VegasMenu>().held);
+            if on && held.is_empty() {
+                // Nothing to turn on again: what Vegas Shaders has on.
+                let said = ship(world);
+                world.resource_mut::<VegasMenu>().status = Some(said);
+                return;
+            }
             let change: Vec<Turns> = if on { live.iter().filter(|(k, r)| !r.on && held.contains(k)).map(|(k, _)| *k).collect() } else { live.iter().filter(|(_, r)| r.on).map(|(k, _)| *k).collect() };
             for key in &change {
                 flip(world, *key);
@@ -394,7 +369,8 @@ fn import(world: &mut World) -> String {
             flipped += 1;
         }
     }
-    format!("Took over {values} settings from your Vegas Shaders, and {flipped} switches.")
+    let later = if nvf_assets::authored::physical_pbr() { "" } else { " Start the game once more for all of it." };
+    format!("Took over {values} settings from your Vegas Shaders, and {flipped} switches.{later}")
 }
 
 /// Whether `find` (in lower case) is in the page's or the value's words.
@@ -651,6 +627,15 @@ fn tables(ui: &mut egui::Ui, m: &mut VegasMenu) {
     ui.label(RichText::new("A .cube file, or a strip picture (.png, .dds, .bmp), in VegasShaders\\LUTs in NVForever's folder or in Data\\Textures\\VegasShaders\\LUTs.").size(17.0).color(shade(rgb, DIM)));
 }
 
+/// What keeps the picture from looking as Vegas Shaders does in New Vegas, in a line: `on` of what it
+/// comes with, and whether this run has Physical lighting.
+fn lacking(on: usize, physical: bool) -> Option<String> {
+    if !physical {
+        return Some("Physical lighting is off in this run, and most of this draws nothing without it. \"As it comes\" below turns it on; then start the game once more.".into());
+    }
+    (on < SHIPS.len()).then(|| format!("{on} of the {} effects that Vegas Shaders comes with are on.", SHIPS.len()))
+}
+
 /// Draws the window and pushes what was asked onto `m.asks`.
 fn ui(ctx: &egui::Context, m: &mut VegasMenu, dirty: bool) {
     let rgb = nvf_play::interface::hud_rgb();
@@ -687,12 +672,15 @@ fn ui(ctx: &egui::Context, m: &mut VegasMenu, dirty: bool) {
                         m.asks.push(Ask::Revert);
                     }
                     let any = m.rows.iter().any(|r| r.on && !r.later);
-                    if switch(ui, ui.id().with("all"), any, any || !m.held.is_empty()) {
+                    if switch(ui, ui.id().with("all"), any, true) {
                         m.asks.push(Ask::All(!any));
                     }
                     ui.label(RichText::new("All effects").size(18.0).color(shade(rgb, NORMAL)));
                 });
             });
+            if let Some(line) = lacking(m.ships, nvf_assets::authored::physical_pbr()) {
+                ui.label(RichText::new(line).size(17.0).color(shade(rgb, BRIGHT)));
+            }
             ui.separator();
             // The line under it and the last row, or the window would grow by the rest each frame.
             let foot = 58.0;
@@ -792,6 +780,13 @@ mod tests {
         h.settle(|ctx| ui(ctx, &mut m, false));
         let texts = h.texts(|ctx| ui(ctx, &mut m, false));
         assert!(texts.iter().any(|t| t == "Sand streaks") && !texts.iter().any(|t| t == "How far you see" || t == "Lamps"), "{texts:?}");
+    }
+
+    #[test]
+    fn what_is_missing_from_the_look_is_told() {
+        assert_eq!(lacking(26, true), None);
+        assert!(lacking(3, true).unwrap().starts_with("3 of the 26"));
+        assert!(lacking(26, false).unwrap().contains("Physical lighting is off"));
     }
 
     #[test]
