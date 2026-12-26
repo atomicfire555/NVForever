@@ -11,11 +11,12 @@ use bevy::core_pipeline::prepass::{DepthPrepass, MotionVectorPrepass, NormalPrep
 use bevy::prelude::*;
 use bevy::render::error_handler::{RenderErrorHandler, RenderErrorPolicy};
 use bevy::render::globals::VegasFrame;
-use bevy::render::render_resource::{CachedPipelineState, PipelineCache, TextureFormat, TextureUsages};
+use bevy::render::render_resource::{CachedPipelineState, Extent3d, PipelineCache, TextureDimension, TextureFormat, TextureUsages};
 use bevy::render::settings::{Backends, WgpuSettings};
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
 use bevy::render::RenderApp;
 use nvf_assets::nif_material::{NifMaterial, NifMaterialPlugin};
+use std::f32::consts::PI;
 use std::sync::Mutex;
 
 static FAULTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -52,11 +53,12 @@ fn device(on: &[&str]) -> App {
 }
 
 fn app(on: &[&str], hdr: bool, msaa: Msaa, indoors: bool) -> App {
-    yard(crate::sky::authored_session_sky(), on, hdr, msaa, indoors)
+    yard(crate::sky::authored_session_sky(), on, hdr, msaa, indoors, |_| {})
 }
 
-fn yard(mut sky: crate::sky::SkyState, on: &[&str], hdr: bool, msaa: Msaa, indoors: bool) -> App {
+fn yard(mut sky: crate::sky::SkyState, on: &[&str], hdr: bool, msaa: Msaa, indoors: bool, before: impl FnOnce(&mut App)) -> App {
     let mut app = device(on);
+    before(&mut app);
     if indoors {
         sky.interior = Some(default());
     }
@@ -117,9 +119,26 @@ fn yard(mut sky: crate::sky::SkyState, on: &[&str], hdr: bool, msaa: Msaa, indoo
         world.entity_mut(camera).insert(VegasLook::default());
     }
     app.insert_resource(Target(target));
+    live(&app);
     app.finish();
     app.cleanup();
     app
+}
+
+/// With `VEGAS_LIVE` the shaders here are the source's as it is now, not as it was built in.
+fn live(app: &App) {
+    if std::env::var_os("VEGAS_LIVE").is_none() {
+        return;
+    }
+    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let (inside, server) = (app.world().resource::<bevy::asset::io::embedded::EmbeddedAssetRegistry>(), app.world().resource::<AssetServer>());
+    for file in std::fs::read_dir(&folder).unwrap().flatten() {
+        let name = file.file_name().into_string().unwrap();
+        if name.starts_with("vegas_") && (name.ends_with(".wesl") || name.ends_with(".wgsl")) {
+            inside.insert_asset(file.path(), &std::path::Path::new("nvforever").join(&name), std::fs::read(file.path()).unwrap());
+            server.reload(format!("embedded://nvforever/{name}"));
+        }
+    }
 }
 
 #[derive(Resource)]
@@ -235,7 +254,7 @@ fn vegas_gpu_every_page_of_the_menu_draws() {
         start();
         on.iter().for_each(|(p, v)| (0..p.get().start.len()).for_each(|k| p.set(k, *v)));
         // A clear afternoon.
-        let mut app = yard(crate::vegas_sun::clear_mojave(14.5, 0.0), &[], hdr, msaa, false);
+        let mut app = yard(crate::vegas_sun::clear_mojave(14.5, 0.0), &[], hdr, msaa, false, |_| {});
         extra(&mut app, on.iter().any(|(p, _)| *p == P::UnderOn));
         if name == "look-blood" {
             let mut frame = VegasFrame::default();
@@ -498,4 +517,283 @@ fn vegas_gpu_light_is_as_bright_as_in_new_vegas() {
 /// The darkest 4 by 4 block, which is in shade.
 fn least(data: &[u8]) -> f32 {
     (0..45).flat_map(|y| (0..80).map(move |x| (x, y))).map(|(x, y)| mean(data, x * 4..x * 4 + 4, y * 4..y * 4 + 4)).fold(f32::MAX, f32::min)
+}
+
+/// Starts a value over as it was.
+fn back(p: nvf_assets::vegas_values::P) {
+    (0..p.get().start.len()).for_each(|k| p.set(k, p.get().start[k]));
+}
+
+/// A picture of squares, four by four: two colours, or a colour and holes.
+fn squares(app: &mut App, one: [u8; 4], two: [u8; 4]) -> Handle<Image> {
+    let data = (0..64 * 64).flat_map(|i| if (i % 64 / 16 + i / 64 / 16) % 2 == 0 { one } else { two }).collect();
+    let mut image = Image::new(Extent3d { width: 64, height: 64, depth_or_array_layers: 1 }, TextureDimension::D2, data, TextureFormat::Rgba8UnormSrgb, bevy::asset::RenderAssetUsages::RENDER_WORLD);
+    image.sampler = bevy::image::ImageSampler::nearest();
+    app.world_mut().resource_mut::<Assets<Image>>().add(image)
+}
+
+/// The engine's own sun, sky light and Physical lighting, as `lit` has them.
+fn own_light(app: &mut App) {
+    use crate::environment_light as env;
+    app.init_asset::<crate::sky::SkyMaterial>();
+    crate::lights::patch_shaders(app);
+    app.add_plugins((
+        crate::physical_ibl::PhysicalIblPlugin,
+        env::EnvironmentLightPlugin(env::EnvironmentLightRun { lighting: env::Lighting::Physical, rows: env::Rows { reflections: false, authored: false, scene: false }, reflecting_sets: false, gate: || nvf_assets::reflection_cube::GateState::Pending }),
+    ))
+    .add_systems(Update, crate::sky::update_sky);
+}
+
+/// What a mirror before the eye shows of what is behind it, at `hour`, or in a room without a sun (below 0): a red block
+/// by a lamp, a glowing green one, one with squares on it and a fence full of holes. `straight`:
+/// no mirror, but the eye where the mirror's picture of it would be, the other way about.
+fn hall(name: &str, straight: bool, hour: f32) -> Vec<u8> {
+    hall_with(name, straight, hour, |_| ())
+}
+
+fn hall_with(name: &str, straight: bool, hour: f32, more: impl FnOnce(&mut App)) -> Vec<u8> {
+    use nvf_assets::vegas_values::P;
+    // Settings to try by hand: `Section|Key=value`, one after another with `;`.
+    for set in std::env::var("VEGAS_SET").unwrap_or_default().split(';').filter(|s| !s.is_empty()) {
+        let (section, rest) = set.split_once('|').expect("Section|Key=value");
+        let (key, v) = rest.split_once('=').expect("Section|Key=value");
+        let (p, k) = nvf_assets::vegas_values::P::named(section, key).expect("a setting");
+        p.set(k, v.parse().expect("a number"));
+    }
+    for p in [P::RayIn, P::RayOut] {
+        p.set(0, 1.0);
+    }
+    let mut app = yard(crate::vegas_sun::clear_mojave(hour.max(0.0), 0.0), &[], true, Msaa::Off, hour < 0.0, own_light);
+    // (Dry: wet walls are no mirrors.)
+    app.insert_resource(VegasFrame::default());
+    // (The yard's near block would stand before the straight view.)
+    let near: Vec<Entity> = app.world_mut().query_filtered::<(Entity, &Transform), With<Mesh3d>>().iter(app.world()).filter(|t| t.1.translation.z == -420.0).map(|t| t.0).collect();
+    near.into_iter().for_each(|e| assert!(app.world_mut().despawn(e)));
+    let lamps: Vec<Entity> = app.world_mut().query_filtered::<Entity, With<PointLight>>().iter(app.world()).collect();
+    lamps.into_iter().for_each(|e| assert!(app.world_mut().despawn(e)));
+    let sun = app.world_mut().query_filtered::<Entity, With<crate::sky::Sun>>().single(app.world()).unwrap();
+    if hour < 0.0 {
+        app.world_mut().despawn(sun);
+    } else {
+        app.world_mut().entity_mut(sun).insert(bevy::light::CascadeShadowConfigBuilder { maximum_distance: 3000.0, first_cascade_far_bound: 400.0, ..default() }.build());
+    }
+    // (The ground gives back no gloss, which a ray's end has none of.)
+    let mut materials = app.world_mut().resource_mut::<Assets<NifMaterial>>();
+    let all: Vec<_> = materials.ids().collect();
+    for id in all {
+        let mut m = materials.get_mut(id).unwrap();
+        (m.base.reflectance, m.base.perceptual_roughness) = (0.0, 0.55);
+    }
+    let block = app.world_mut().resource_mut::<Assets<Mesh>>().add(Cuboid::new(1.0, 1.0, 1.0));
+    let put = |app: &mut App, at: Vec3, size: Vec3, base: StandardMaterial| {
+        let material = app.world_mut().resource_mut::<Assets<NifMaterial>>().add(NifMaterial { base, ..default() });
+        app.world_mut().spawn((Mesh3d(block.clone()), MeshMaterial3d(material), Transform::from_translation(at).with_scale(size)));
+    };
+    let plain = |r: f32, g: f32, b: f32| StandardMaterial { base_color: Color::srgb(r, g, b), perceptual_roughness: 0.55, reflectance: 0.0, ..default() };
+    if straight {
+        for mut t in app.world_mut().query_filtered::<&mut Transform, With<FlyCam>>().iter_mut(app.world_mut()) {
+            *t = Transform::from_xyz(0.0, 110.0, -396.0).with_rotation(Quat::from_rotation_y(PI));
+        }
+    } else {
+        put(&mut app, Vec3::new(0.0, 110.0, -200.0), Vec3::new(260.0, 200.0, 4.0), StandardMaterial { perceptual_roughness: 0.03, ..plain(0.7, 0.7, 0.7) });
+    }
+    let (checks, holes) = (squares(&mut app, [230, 200, 60, 255], [40, 60, 160, 255]), squares(&mut app, [200, 200, 200, 255], [200, 200, 200, 0]));
+    put(&mut app, Vec3::new(0.0, 90.0, 260.0), Vec3::new(100.0, 180.0, 100.0), plain(0.9, 0.05, 0.05));
+    put(&mut app, Vec3::new(-150.0, 60.0, 150.0), Vec3::new(60.0, 120.0, 60.0), StandardMaterial { emissive: LinearRgba::rgb(1.0, 1.0, 1.0), ..plain(0.05, 0.6, 0.05) });
+    put(&mut app, Vec3::new(150.0, 60.0, 180.0), Vec3::new(90.0, 120.0, 90.0), StandardMaterial { base_color_texture: Some(checks), ..plain(1.0, 1.0, 1.0) });
+    put(&mut app, Vec3::new(110.0, 140.0, 90.0), Vec3::new(90.0, 90.0, 2.0), StandardMaterial { base_color_texture: Some(holes), alpha_mode: AlphaMode::Mask(0.5), ..plain(1.0, 1.0, 1.0) });
+    // Someone whose upper half leans, by their bones alone.
+    let body = {
+        let mut m = Mesh::from(Cuboid::new(24.0, 110.0, 24.0));
+        let up: Vec<bool> = m.attribute(Mesh::ATTRIBUTE_POSITION).and_then(|p| p.as_float3()).expect("corners").iter().map(|p| p[1] > 0.0).collect();
+        m.insert_attribute(Mesh::ATTRIBUTE_JOINT_INDEX, bevy::mesh::VertexAttributeValues::Uint16x4(up.iter().map(|u| [u16::from(*u), 0, 0, 0]).collect()));
+        m.insert_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, vec![[1.0f32, 0.0, 0.0, 0.0]; up.len()]);
+        app.world_mut().resource_mut::<Assets<Mesh>>().add(m)
+    };
+    let binds = app.world_mut().resource_mut::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>().add(bevy::mesh::skinning::SkinnedMeshInverseBindposes::from(vec![Mat4::IDENTITY, Mat4::IDENTITY]));
+    let joints = [Vec3::new(75.0, 55.0, 60.0), Vec3::new(45.0, 75.0, 60.0)].map(|at| app.world_mut().spawn(Transform::from_translation(at)).id());
+    let material = app.world_mut().resource_mut::<Assets<NifMaterial>>().add(NifMaterial { base: plain(0.8, 0.2, 0.7), ..default() });
+    app.world_mut().spawn((Mesh3d(body), MeshMaterial3d(material), Transform::default(), bevy::mesh::skinning::SkinnedMesh { inverse_bindposes: binds, joints: joints.to_vec() }, bevy::camera::visibility::NoFrustumCulling));
+    app.world_mut().spawn((
+        PointLight { intensity: crate::lights::lumens(1.0, crate::sky::light_unit()), range: 260.0, color: crate::lights::display_color([1.0, 0.9, 0.7]), ..default() },
+        Transform::from_xyz(0.0, 120.0, 130.0),
+    ));
+    more(&mut app);
+    for _ in 0..24 {
+        app.update();
+    }
+    take(name, &mut app)
+}
+
+/// How a picture's part differs from another's mirrored one: the mean of it, and the share of
+/// pixels that are quite another colour.
+fn mirrored(a: &[u8], b: &[u8], x: std::ops::Range<usize>, y: std::ops::Range<usize>) -> (f32, f32) {
+    let (mut sum, mut off, mut n) = (0.0, 0.0, 0.0);
+    for y in y {
+        for x in x.clone() {
+            let (i, j) = ((y * 320 + x) * 4, (y * 320 + 319 - x) * 4);
+            let apart = (0..3).map(|k| f32::from(a[i + k].abs_diff(b[j + k]))).sum::<f32>() / 3.0;
+            sum += apart;
+            off += f32::from(apart > 30.0);
+            n += 1.0;
+        }
+    }
+    (sum / n, off / n)
+}
+
+/// A mirror shows by rays what stands behind the eye, and nothing of it by the screen alone.
+#[test]
+#[ignore = "needs a Vulkan device that traces rays"]
+fn vegas_gpu_rays_show_what_is_behind_you_in_a_mirror() {
+    use nvf_assets::vegas_values::P;
+    let _alone = alone();
+    nvf_assets::authored::set_physical_pbr(true);
+    let _ = nvf_assets::vegas_materials::set_enabled(true, None);
+    let straight = hall("mirror-straight", true, 16.0);
+    // (Only the smooth is a mirror: the slab.)
+    for (p, v) in [(P::MirrorOn, 1.0), (P::MirrorKnown, 2.0), (P::MirrorMuch, 1.0), (P::MirrorRough, 0.02)] {
+        p.set(0, v);
+    }
+    let screen = hall("mirror-screen", false, 16.0);
+    P::RayMirrorOn.set(0, 1.0);
+    let rays = hall("mirror-rays", false, 16.0);
+    [P::MirrorOn, P::MirrorKnown, P::MirrorMuch, P::MirrorRough, P::RayMirrorOn].into_iter().for_each(back);
+    // (Inside the mirror, but for its rim and the sky, which is not drawn here.)
+    let (by_screen, by_rays) = (mirrored(&screen, &straight, 24..296, 93..172), mirrored(&rays, &straight, 24..296, 93..172));
+    eprintln!("the mirror against what it shows: by the screen {by_screen:.3?}, by rays {by_rays:.3?}");
+    assert!(by_rays.0 < 20.0 && by_rays.1 < 0.15, "the rays show something else: {by_rays:?}");
+    assert!(by_screen.0 > 2.0 * by_rays.0, "the screen alone cannot have it: {by_screen:?}");
+}
+
+/// Traced shadows lie where the shadow maps have them, and lamps without a map cast some too.
+#[test]
+#[ignore = "needs a Vulkan device that traces rays"]
+fn vegas_gpu_rays_cast_the_suns_and_the_lamps_shadows() {
+    use nvf_assets::vegas_values::P;
+    let _alone = alone();
+    nvf_assets::authored::set_physical_pbr(true);
+    let _ = nvf_assets::vegas_materials::set_enabled(true, None);
+    let maps = hall("shade-maps", true, 16.0);
+    P::RaySunOn.set(0, 1.0);
+    let sun = hall("shade-sun", true, 16.0);
+    for p in [P::RayLampOn, P::RayLampOut] {
+        p.set(0, 1.0);
+    }
+    // In a room the lamp's alone.
+    let lamp = hall("shade-lamp", true, -1.0);
+    P::RayLampOn.set(0, 0.0);
+    let none = hall("shade-none", true, -1.0);
+    [P::RaySunOn, P::RayLampOn, P::RayLampOut].into_iter().for_each(back);
+    let apart = |a: &[u8], b: &[u8]| {
+        let far = a.chunks(4).zip(b.chunks(4)).map(|(a, b)| (0..3).map(|k| f32::from(a[k].abs_diff(b[k]))).sum::<f32>() / 3.0);
+        (far.clone().sum::<f32>() / (320.0 * 180.0), far.filter(|d| *d > 24.0).count())
+    };
+    let (by_sun, by_lamp) = (apart(&maps, &sun), apart(&none, &lamp));
+    eprintln!("the sun's shadows by rays against the maps' {by_sun:?}; with the lamp's {by_lamp:?}");
+    assert!(by_sun.0 < 3.0 && by_sun.1 < 150, "{by_sun:?}");
+    assert!(by_lamp.1 > 25, "the lamp casts none: {by_lamp:?}");
+}
+
+/// Grass and the leaves of trees, which rays only know by what stands in their place, cast shadows.
+#[test]
+#[ignore = "needs a Vulkan device that traces rays"]
+fn vegas_gpu_rays_meet_grass_and_leaves() {
+    use nvf_assets::vegas_values::P;
+    let _alone = alone();
+    nvf_assets::authored::set_physical_pbr(true);
+    let _ = nvf_assets::vegas_materials::set_enabled(true, None);
+    for (p, v) in [(P::RaySunOn, 1.0), (P::RayLeaves, 2.0)] {
+        p.set(0, v);
+    }
+    // Upright: the game's up is z.
+    let up = Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
+    let green = |grass: bool, leaves: bool| {
+        move |app: &mut App| {
+            let holes = squares(app, [90, 160, 60, 255], [90, 160, 60, 0]);
+            let base = StandardMaterial { base_color_texture: Some(holes), alpha_mode: AlphaMode::Mask(0.5), cull_mode: None, ..default() };
+            if grass {
+                let card = app.world_mut().resource_mut::<Assets<Mesh>>().add(Mesh::from(Cuboid::new(30.0, 0.5, 40.0)).translated_by(Vec3::Z * 20.0));
+                let places = (0..5).map(|i| bevy::math::Affine3A::from_rotation_translation(up, Vec3::new(120.0 - 50.0 * i as f32, 0.0, -80.0))).collect();
+                let tuft = crate::vegas_rays::Tuft::new(card, &base, places).expect("a cut-out");
+                app.world_mut().resource_mut::<crate::vegas_rays::Tufts>().set(vec![tuft]);
+                // (Its material keeps its picture, as the grass's own does.)
+                let kept = app.world_mut().resource_mut::<Assets<StandardMaterial>>().add(base.clone());
+                app.world_mut().spawn(MeshMaterial3d(kept));
+            }
+            if leaves {
+                // One leaf as large as a bush, kept as tree.rs keeps them.
+                let mut kept = Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, default());
+                kept.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0f32, 0.0, 60.0]; 4]);
+                kept.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0f32, 0.0, 1.0]; 4]);
+                kept.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![[1.0f32, 1.0], [0.0, 1.0], [0.0, 0.0], [1.0, 0.0]]);
+                kept.insert_attribute(Mesh::ATTRIBUTE_UV_1, vec![[40.0f32, -40.0], [-40.0, -40.0], [-40.0, 40.0], [40.0, 40.0]]);
+                app.init_asset::<crate::tree::LeafMaterial>();
+                let material = app.world_mut().resource_mut::<Assets<crate::tree::LeafMaterial>>().add(crate::tree::LeafMaterial { base, extension: default() });
+                let drawn = app.world_mut().resource_mut::<Assets<Mesh>>().add(kept.clone().with_inserted_indices(bevy::mesh::Indices::U32(vec![0, 1, 2])));
+                app.world_mut().spawn((Mesh3d(drawn), MeshMaterial3d(material), Transform::from_xyz(-120.0, 0.0, -20.0).with_rotation(up), crate::tree::LeavesKept(std::sync::Arc::new(kept))));
+            }
+        }
+    };
+    let bare = hall("green-none", true, 16.0);
+    let grass = hall_with("green-grass", true, 16.0, green(true, false));
+    let leaves = hall_with("green-leaves", true, 16.0, green(false, true));
+    [P::RaySunOn, P::RayLeaves].into_iter().for_each(back);
+    let darker = |a: &[u8]| bare.chunks(4).zip(a.chunks(4)).filter(|(b, a)| b[0] > a[0].saturating_add(24)).count();
+    eprintln!("darker by the grass: {}, by the leaves: {}", darker(&grass), darker(&leaves));
+    assert!(darker(&grass) > 60 && darker(&leaves) > 60, "{} {}", darker(&grass), darker(&leaves));
+}
+
+/// The traced light in the air is cut where the shadow maps have it cut.
+#[test]
+#[ignore = "needs a Vulkan device that traces rays"]
+fn vegas_gpu_rays_cut_the_light_in_the_air() {
+    use nvf_assets::vegas_values::P;
+    let _alone = alone();
+    nvf_assets::authored::set_physical_pbr(true);
+    let _ = nvf_assets::vegas_materials::set_enabled(true, None);
+    // Thick air, and the sun low before the eye; the rays' scene is there for the sun's shadows.
+    P::RaySunOn.set(0, 1.0);
+    let none = hall("air-none", true, 17.5);
+    for (p, v) in [(P::ShaftsOn, 1.0), (P::ShaftsMuch, 1.0), (P::ShaftsThick, 1.0), (P::RayAirOn, 0.0), (P::RayAirWide, 0.0)] {
+        p.set(0, v);
+    }
+    let maps = hall("air-maps", true, 17.5);
+    P::RayAirOn.set(0, 1.0);
+    let rays = hall("air-rays", true, 17.5);
+    P::RayAirWide.set(0, 1.0);
+    let _ = hall("air-wide", true, 17.5);
+    [P::RaySunOn, P::ShaftsOn, P::ShaftsMuch, P::ShaftsThick, P::RayAirOn, P::RayAirWide].into_iter().for_each(back);
+    let apart = |a: &[u8], b: &[u8]| a.chunks(4).zip(b.chunks(4)).map(|(a, b)| (0..3).map(|k| f32::from(a[k].abs_diff(b[k]))).sum::<f32>() / 3.0).sum::<f32>() / (320.0 * 180.0);
+    let (air, by_rays) = (apart(&none, &maps), apart(&maps, &rays));
+    eprintln!("the light in the air changes the picture by {air}, the rays' by {by_rays} more or less");
+    assert!(air > 4.0 && by_rays < 0.25 * air, "{air} {by_rays}");
+}
+
+/// Traced occlusion darkens where things meet, and traced bounce light carries a red block's colour
+/// onto the ground beside it, neither anywhere else.
+#[test]
+#[ignore = "needs a Vulkan device that traces rays"]
+fn vegas_gpu_rays_shade_corners_and_carry_colour() {
+    use nvf_assets::vegas_values::P;
+    let _alone = alone();
+    nvf_assets::authored::set_physical_pbr(true);
+    let _ = nvf_assets::vegas_materials::set_enabled(true, None);
+    let plain = hall("round-plain", true, 16.0);
+    P::RayOpenOn.set(0, 1.0);
+    let open = hall("round-open", true, 16.0);
+    P::RayOpenOn.set(0, 0.0);
+    P::RayBounceOn.set(0, 1.0);
+    let bounce = hall("round-bounce", true, 16.0);
+    [P::RayOpenOn, P::RayBounceOn].into_iter().for_each(back);
+    // By the red block's foot, and on open ground.
+    let at = |data: &[u8], x: std::ops::Range<usize>, y: std::ops::Range<usize>| {
+        let n = (x.len() * y.len()) as f32;
+        [0, 1, 2].map(|k| y.clone().flat_map(|y| x.clone().map(move |x| (y * 320 + x) * 4 + k)).map(|i| f32::from(data[i])).sum::<f32>() / n)
+    };
+    let (foot, away) = ((145..175, 131..134), (20..60, 150..170));
+    let seen = [&plain, &open, &bounce].map(|d| (at(d, foot.0.clone(), foot.1.clone()), at(d, away.0.clone(), away.1.clone())));
+    eprintln!("foot and open ground: plain {:.1?}, occlusion {:.1?}, bounce {:.1?}", seen[0], seen[1], seen[2]);
+    let [plain, open, bounce] = seen;
+    assert!(open.0[0] < 0.99 * plain.0[0] && (open.1[0] - plain.1[0]).abs() < 3.0, "occlusion");
+    assert!(bounce.0[0] - plain.0[0] > 2.0 && bounce.0[0] / bounce.0[1] > plain.0[0] / plain.0[1], "the red does not reach the ground");
 }

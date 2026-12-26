@@ -134,8 +134,9 @@ fn facing(uv: vec2<f32>, p: vec3<f32>) -> vec3<f32> {
     let left = p - place_of(px - vec2(1.0, 0.0), size);
     let up = place_of(px - vec2(0.0, 1.0), size) - p;
     let down = p - place_of(px + vec2(0.0, 1.0), size);
-    let x = select(left, r, abs(r.z) < abs(left.z));
-    let y = select(down, up, abs(up.z) < abs(down.z));
+    // (At the picture's rim the one inside it.)
+    let x = select(left, r, px.x < size.x - 1.0 && (px.x < 1.0 || abs(r.z) < abs(left.z)));
+    let y = select(down, up, px.y > 0.0 && (px.y > size.y - 2.0 || abs(up.z) < abs(down.z)));
     let across = cross(x, y);
     let long = length(across);
     if !(long > 1.0e-12) {
@@ -560,7 +561,7 @@ fn light_pass(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let base = floor(at);
     let f = at - base;
     var sum = vec4(0.0);
-    var weights = 1.0e-5;
+    var weights = 1.0e-9;
     for (var y = 0; y < 2; y += 1) {
         for (var x = 0; x < 2; x += 1) {
             let o = vec2(f32(x), f32(y));
@@ -651,9 +652,8 @@ fn light_pass(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     return textureSampleCompareLevel(shadow_maps, shadow_sampler, ndc.xy * vec2(0.5, -0.5) + 0.5, i32(lights.directional_lights[light].depth_texture_base_index + i), ndc.z);
 }
 
-@if(SHAFTS && !APPLY && !KEEP && !BLUR) @fragment
-fn light_pass(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
-    // The sun's or the moon's light: the one whose shadows reach farthest.
+// The sun's or the moon's light: the one whose shadows reach farthest; -1: none has any.
+@if(SHAFTS && !APPLY && !KEEP && !BLUR) fn sun_of() -> i32 {
     var light = -1;
     var reach = 0.0;
     for (var i = 0u; i < lights.n_directional_lights; i += 1u) {
@@ -667,6 +667,25 @@ fn light_pass(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
             light = i32(i);
         }
     }
+    return light;
+}
+
+// How much light the clouds let through to a place `t` along a ray (the wide look).
+@if(SHAFTS && !APPLY && !KEEP && !BLUR) fn cloud_over(eye: vec3<f32>, ray: vec3<f32>, t: f32) -> f32 {
+    if l.wide.w <= 0.0 {
+        return 1.0;
+    }
+    let range = val(vv::CLOUD_SHADE_RANGE);
+    let grain = range / f32(textureDimensions(cloud_shade).x);
+    let at = (ray.xz * t + l.day.xz / max(l.day.y, 0.1) * max(-ray.y * t, 0.0)) / 70.0;
+    let uv = (at + eye.xz / 70.0 - floor(eye.xz / 70.0 / grain) * grain) / range + 0.5;
+    let border = min(uv, 1.0 - uv);
+    return mix(1.0, textureSampleLevel(cloud_shade, picture_sampler, uv, 0.0).r, saturate(min(border.x, border.y) * 10.0) * l.wide.w);
+}
+
+@if(SHAFTS && !APPLY && !KEEP && !BLUR) @fragment
+fn light_pass(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
+    let light = sun_of();
     let size = vec2<f32>(textureDimensions(depth));
     let deep = min(depth_of(vec2<i32>(in.uv * size)), l.air.w);
     let one = place(in.uv, 1.0);
@@ -687,15 +706,7 @@ fn light_pass(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         if light >= 0 {
             share = lit_at(u32(light), eye + ray * t, t);
         }
-        if l.wide.w > 0.0 {
-            let range = val(vv::CLOUD_SHADE_RANGE);
-            let grain = range / f32(textureDimensions(cloud_shade).x);
-            let at = (ray.xz * t + l.day.xz / max(l.day.y, 0.1) * max(-ray.y * t, 0.0)) / 70.0;
-            let uv = (at + eye.xz / 70.0 - floor(eye.xz / 70.0 / grain) * grain) / range + 0.5;
-            let border = min(uv, 1.0 - uv);
-            share *= mix(1.0, textureSampleLevel(cloud_shade, picture_sampler, uv, 0.0).r, saturate(min(border.x, border.y) * 10.0) * l.wide.w);
-        }
-        lit += share * left;
+        lit += share * cloud_over(eye, ray, t) * left;
         all += left;
     }
     return vec4(vec2(lit, all) * sigma * stride, 0.0, 1.0);
@@ -901,81 +912,68 @@ fn light_pass(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     return clamp(textureSampleLevel(cube, picture_sampler, dir, rough * l.cube.y).rgb * l.cube.x, vec3(0.0), vec3(64.0));
 }
 
-// rgb what the ray finds, times a how sure it is.
-@if(MIRROR && !APPLY && !KEEP && !BLUR) @fragment
-fn light_pass(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
-    let p = place_at(in.uv);
-    if p.z >= FAR {
-        return vec4(0.0);
-    }
-    let s = shine(in.uv, p);
-    if s.amount <= 0.001 {
-        return vec4(0.0);
-    }
+// A ray for this pixel, spread by the roughness, in the eye's space.
+@if(MIRROR && !APPLY && !KEEP && !BLUR) fn way_of(s: Shine, v: vec3<f32>, turn: vec2<f32>) -> vec3<f32> {
     let n = s.n;
-    let v = normalize(-p);
-    let indoors = globals.vegas.snow.z > 0.5;
-    // A ray for this pixel, spread by the roughness.
-    let turn = noise(floor(in.position.xy));
     let a = turn.x * 2.0 * PI;
     let spread = s.rough * s.rough * sqrt(turn.y / max(1.0 - turn.y, 0.05)) * 0.5;
     let side = normalize(cross(n, select(vec3(1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0), abs(n.x) > 0.9)));
     let bent = normalize(n + (side * cos(a) + cross(n, side) * sin(a)) * spread);
     let plain = reflect(-v, n);
-    var r = reflect(-v, bent);
-    r = select(r, plain, dot(r, n) <= 0.02);
-    var hit = vec3(-1.0);
-    if s.ray {
-        let steps = l.rays.y;
-        let far = l.rays.x;
-        // Steps that grow, from a thumb's width to the ray's reach.
-        let grow = pow(far / 8.0, 1.0 / steps);
-        var before = 0.0;
-        var t = 8.0 * (0.6 + 0.8 * turn.x);
-        let start = p + n * (0.002 * p.z);
-        for (var i = 0.0; i < steps; i += 1.0) {
-            let q = start + r * t;
-            if q.z <= l.proj.z {
-                break;
-            }
-            let uv = on_screen(q);
-            if any(uv < vec2(0.0)) || any(uv > vec2(1.0)) {
-                break;
-            }
-            let behind = q.z - place_at(uv).z;
-            if behind > 0.0 && behind < (t - before) * 1.5 * max(abs(r.z), 0.3) + l.rays.w {
-                // Narrow it down between the last two steps.
-                var lo = before;
-                var hi = t;
-                for (var k = 0; k < 5; k += 1) {
-                    let m = (lo + hi) * 0.5;
-                    let w = start + r * m;
-                    if w.z > place_at(on_screen(w)).z {
-                        hi = m;
-                    } else {
-                        lo = m;
-                    }
-                }
-                hit = vec3(on_screen(start + r * hi), 1.0);
-                break;
-            }
-            before = t;
-            t *= grow;
+    let r = reflect(-v, bent);
+    return select(r, plain, dot(r, n) <= 0.02);
+}
+
+// What the ray finds on screen, and how far to trust it.
+@if(MIRROR && !APPLY && !KEEP && !BLUR) fn march(p: vec3<f32>, n: vec3<f32>, r: vec3<f32>, turn: f32) -> vec4<f32> {
+    let steps = l.rays.y;
+    let far = l.rays.x;
+    // Steps that grow, from a thumb's width to the ray's reach.
+    let grow = pow(far / 8.0, 1.0 / steps);
+    var before = 0.0;
+    var t = 8.0 * (0.6 + 0.8 * turn);
+    let start = p + n * (0.002 * p.z);
+    for (var i = 0.0; i < steps; i += 1.0) {
+        let q = start + r * t;
+        if q.z <= l.proj.z {
+            break;
         }
+        let uv = on_screen(q);
+        if any(uv < vec2(0.0)) || any(uv > vec2(1.0)) {
+            break;
+        }
+        let behind = q.z - place_at(uv).z;
+        if behind > 0.0 && behind < (t - before) * 1.5 * max(abs(r.z), 0.3) + l.rays.w {
+            // Narrow it down between the last two steps.
+            var lo = before;
+            var hi = t;
+            for (var k = 0; k < 5; k += 1) {
+                let m = (lo + hi) * 0.5;
+                let w = start + r * m;
+                if w.z > place_at(on_screen(w)).z {
+                    hi = m;
+                } else {
+                    lo = m;
+                }
+            }
+            let hit = on_screen(start + r * hi);
+            let border = min(hit, 1.0 - hit);
+            let trust = saturate(min(border.x, border.y) / l.pools.w);
+            return vec4(clamp(textureSampleLevel(picture, picture_sampler, hit, 0.0).rgb, vec3(0.0), vec3(8.0)), trust);
+        }
+        before = t;
+        t *= grow;
     }
-    var trust = 0.0;
-    var light = vec3(0.0);
-    if hit.z > 0.0 {
-        let border = min(hit.xy, 1.0 - hit.xy);
-        trust = saturate(min(border.x, border.y) / l.pools.w);
-        light = clamp(textureSampleLevel(picture, picture_sampler, hit.xy, 0.0).rgb, vec3(0.0), vec3(8.0));
-    }
-    // Nothing on screen: the surroundings, else the light grid, else the sky, where the ray goes
-    // up to it.
-    let world_r = normalize(from_eye(r));
+    return vec4(0.0);
+}
+
+// What there is where a ray finds nothing: the surroundings, else the light grid, else the sky,
+// where the ray goes up to it. `world_r`: the ray's way in the world.
+@if(MIRROR && !APPLY && !KEEP && !BLUR) fn elsewhere(p: vec3<f32>, n: vec3<f32>, world_r: vec3<f32>, rough: f32) -> vec4<f32> {
+    let indoors = globals.vegas.snow.z > 0.5;
     var other = vec4(0.0);
     if l.pools.x > 0.5 && val(vv::MIRROR_CUBE) > 0.5 && l.cube.z > 0.5 {
-        other = vec4(surroundings(world_r, s.rough) * val(vv::MIRROR_CUBE_MUCH), 1.0);
+        other = vec4(surroundings(world_r, rough) * val(vv::MIRROR_CUBE_MUCH), 1.0);
     } else {
         if val(vv::MIRROR_GRID) > 0.5 && grid.origin.w > 0.0 {
             other = along(grid, grid_light, grid_colour, picture_sampler, from_eye(p), world_r, val(vv::GRID_COLOUR));
@@ -991,8 +989,29 @@ fn light_pass(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         let seen = roof(eye_at() + from_eye(p), normalize(from_eye(n)));
         other = vec4(other.rgb * mix(1.0, mix(val(vv::ROOF_MIRROR_LEAST), 1.0, seen), smoothstep(0.0, 0.15, world_r.y)), other.a);
     }
-    let sure = trust + (1.0 - trust) * other.a;
-    return vec4(light * trust + other.rgb * other.a * (1.0 - trust), sure);
+    return other;
+}
+
+// rgb what the ray finds, times a how sure it is.
+@if(MIRROR && !APPLY && !KEEP && !BLUR) @fragment
+fn light_pass(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
+    let p = place_at(in.uv);
+    if p.z >= FAR {
+        return vec4(0.0);
+    }
+    let s = shine(in.uv, p);
+    if s.amount <= 0.001 {
+        return vec4(0.0);
+    }
+    let turn = noise(floor(in.position.xy));
+    let r = way_of(s, normalize(-p), turn);
+    var found = vec4(0.0);
+    if s.ray {
+        found = march(p, s.n, r, turn.x);
+    }
+    let other = elsewhere(p, s.n, normalize(from_eye(r)), s.rough);
+    let sure = found.a + (1.0 - found.a) * other.a;
+    return vec4(found.rgb * found.a + other.rgb * other.a * (1.0 - found.a), sure);
 }
 
 @if(MIRROR && APPLY) @fragment

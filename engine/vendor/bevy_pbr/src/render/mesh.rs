@@ -3833,6 +3833,11 @@ impl SpecializedMeshPipeline for MeshPipeline {
             shader_defs.push("DEPTH_PREPASS".into());
         }
 
+        // Vegas Shaders' ray traced shadows (nvforever vegas_ray_shade.rs).
+        if key.contains(MeshPipelineKey::NVF_RT_EFFECTS) && NVF_RAY_SHADOWS.load(Ordering::Relaxed) {
+            shader_defs.push("NVF_RT_VEGAS".into());
+        }
+
         // Transparent meshes don't contribute to the depth prepass, so SSAO should not be applied.
         if key.contains(MeshPipelineKey::SCREEN_SPACE_AMBIENT_OCCLUSION) && depth_write_enabled {
             shader_defs.push("SCREEN_SPACE_AMBIENT_OCCLUSION".into());

@@ -32,6 +32,8 @@ import bevy_render::maths::{E, powsafe};
 // with weights of 1, which only the hooks read).
 // NVForever RT lamp shadows (nvforever rt_shadows.rs).
 @if(NVF_LIGHTS_RT_SHADOWS && NVF_RT_SHADOWS) import nvforever::rt_shadows::{nvf_rt_visibility, nvf_rt_slot_of, nvf_rt_debug, nvf_rt_debug_colour};
+// Vegas Shaders' ray traced shadows (nvforever vegas_ray_shade.rs), under Physical lighting.
+@if(NVF_LIGHTS_PHYSICAL && NVF_RT_VEGAS && !FIRST_PERSON_DEPTH) import nvforever::vegas_ray_shadows::{ray_shade, ray_lamp, ray_sun};
 // NVForever RTGI volume (nvforever rtgi_volume.rs).
 @if(NVF_LIGHTS_DISPLAY && NVF_RTGI_VOLUME) import nvforever::rtgi_volume::{nvf_rtgi_light, nvf_rtgi_view};
 @if(NVF_LIGHTS_DISPLAY && NVF_RTGI_VOLUME && NVF_RT_CONTACT_AO) import nvforever::rt_shadows::{nvf_contact_albedo, nvf_contact_material_ao};
@@ -729,6 +731,8 @@ fn nvf_apply_pbr_lighting(
     let nvf_rt_vis = nvf_rt_visibility(in.frag_coord.xy, -view_z);
     @if(NVF_LIGHTS_RT_SHADOWS && NVF_RT_SHADOWS && FIRST_PERSON_DEPTH)
     let nvf_rt_vis = vec4<f32>(1.0);
+    @if(NVF_LIGHTS_PHYSICAL && NVF_RT_VEGAS && !FIRST_PERSON_DEPTH)
+    let nvf_ray_shade = ray_shade(in.frag_coord.xy, -view_z);
 
     @if(NVF_VEGAS_FRAME) let nvf_before_lamps = direct_light;
     // Point lights (direct)
@@ -779,6 +783,11 @@ fn nvf_apply_pbr_lighting(
         @if(NVF_LIGHTS_RT_SHADOWS && NVF_RT_SHADOWS)
         if nvf_rt_slot < 4u && nvf_lit && (in.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) != 0u {
             shadow = min(shadow, nvf_rt_vis[nvf_rt_slot]);
+        }
+        // Vegas Shaders' ray traced lamp shadows (nvforever vegas_ray_shade.rs).
+        @if(NVF_LIGHTS_PHYSICAL && NVF_RT_VEGAS && !FIRST_PERSON_DEPTH)
+        if nvf_lit && (in.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) != 0u {
+            shadow = ray_lamp(nvf_ray_shade, light_id, shadow);
         }
 
         @if(CONTACT_SHADOWS && DEPTH_PREPASS)
@@ -976,6 +985,11 @@ fn nvf_apply_pbr_lighting(
         @if(NVF_LIGHTS_RT_SHADOWS && NVF_RT_SHADOWS)
         if nvf_rt_slot < 4u && nvf_lit && (in.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) != 0u {
             shadow = min(shadow, nvf_rt_vis[nvf_rt_slot]);
+        }
+        // Vegas Shaders' ray traced lamp shadows (nvforever vegas_ray_shade.rs).
+        @if(NVF_LIGHTS_PHYSICAL && NVF_RT_VEGAS && !FIRST_PERSON_DEPTH)
+        if nvf_lit && (in.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) != 0u {
+            shadow = ray_lamp(nvf_ray_shade, light_id, shadow);
         }
 
         @if(CONTACT_SHADOWS && DEPTH_PREPASS)
@@ -1180,6 +1194,11 @@ fn nvf_apply_pbr_lighting(
                 shadow = shadows::fetch_directional_shadow(i, in.world_position, in.world_normal, view_z, in.frag_coord.xy);
             } else {
                 shadow = 0.0;
+            }
+            // Vegas Shaders' ray traced sun shadow (nvforever vegas_ray_shade.rs).
+            @if(NVF_LIGHTS_PHYSICAL && NVF_RT_VEGAS && !FIRST_PERSON_DEPTH)
+            if nvf_faces {
+                shadow = ray_sun(nvf_ray_shade, (*light).direction_to_light, -view_z, shadow);
             }
             shadow *= in.directional_shadow_factor;
             // NVForever sun contact shadow (nvforever ssao_lighting.rs, Physical lighting).

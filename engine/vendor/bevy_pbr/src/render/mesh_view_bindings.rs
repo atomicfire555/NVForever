@@ -215,6 +215,12 @@ pub struct NvfRtEffectsBindings {
     pub depth: TextureView,
 }
 
+/// Vegas Shaders' ray traced shadows (nvforever `vegas_ray_shade.rs`): the main-pass pipelines of
+/// views with [`NvfRtEffectsBindings`] get the shader def `NVF_RT_VEGAS`, under which the light loops
+/// read bindings 59-61 as that pass writes them. Set before the first view is given the bindings by
+/// it; never without, so that the shaders of a run without it are as they were.
+pub static NVF_RAY_SHADOWS: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
 /// NVForever RT effects: how many mesh view bind groups were made with [`NvfRtEffectsBindings`]
 /// in this process (what a run says at its end, nvforever `rtgi_volume.rs`).
 pub static NVF_RT_EFFECTS_VIEW_BIND_GROUPS: AtomicU64 = AtomicU64::new(0);

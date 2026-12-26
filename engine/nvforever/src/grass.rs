@@ -486,6 +486,8 @@ struct ShapeGpu {
     buckets: [Option<Handle<Mesh>>; BUCKETS.len()],
     /// Bytes of the bucket meshes made and of the model's vertex records.
     mesh_bytes: usize,
+    /// One tuft of it, for rays ([`tufts_for_rays`]), made when first wanted.
+    tuft: Option<Handle<Mesh>>,
     /// Its clumps of blades, whole and thin (vegas_blades.rs), made when first wanted.
     clumps: [Option<BladeClump>; 2],
 }
@@ -500,7 +502,7 @@ struct BladeClump {
 
 impl ShapeGpu {
     fn new(instances: Handle<ShaderBuffer>, vertices: usize) -> Self {
-        Self { instances, pool: RecordPool::default(), buckets: Default::default(), mesh_bytes: vertices * RECORD_BYTES, clumps: [None, None] }
+        Self { instances, pool: RecordPool::default(), buckets: Default::default(), mesh_bytes: vertices * RECORD_BYTES, tuft: None, clumps: [None, None] }
     }
 
     /// The shape's index mesh for bucket `bucket`, made on first use.
@@ -642,7 +644,7 @@ impl Plugin for GrassPlugin {
             // Before the fades are applied, so the new meshes get their cell's range.
             .add_systems(Update, grow_owed.after(crate::world::stream).before(crate::fade::fade_cells).before(cull))
             // Once the frame's cells are in.
-            .add_systems(PostUpdate, upload_instances);
+            .add_systems(PostUpdate, (upload_instances, tufts_for_rays.after(bevy::transform::TransformSystems::Propagate)));
     }
 }
 
@@ -898,6 +900,91 @@ fn blades(
             material.0 = with;
         }
     }
+}
+
+/// The place of a record's plant in its cell ([`plant_record`], as grass.wesl reads it).
+fn plant_of(r: &Record) -> Affine3A {
+    let lean = if r[11] > 0.5 { Quat::from_rotation_arc(Vec3::Z, Vec3::new(r[4], r[5], r[6])) } else { Quat::IDENTITY };
+    Affine3A::from_scale_rotation_translation(Vec3::new(r[7], r[7], r[10]), lean * Quat::from_rotation_z(r[9].atan2(r[8])), Vec3::new(r[0], r[1], r[2]))
+}
+
+/// The tufts near the eye for the rays of the Vegas Shaders port (vegas_rays.rs; its
+/// `[Main.Main.RayTracing] Grass`): each type's tuft once, and where every one stands. The cards,
+/// where 3D grass is drawn too, and with no sway, as the original has them.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn tufts_for_rays(
+    config: Res<GrassConfig>,
+    camera: Query<&GlobalTransform, crate::fly::WorldCamera>,
+    mut cache: ResMut<GrassCache>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    materials: Res<Assets<GrassInstancedMaterial>>,
+    chunks: Query<(&GrassChunk, &GlobalTransform)>,
+    mut tufts: ResMut<crate::vegas_rays::Tufts>,
+    mut last: Local<Option<(Vec3, usize, u32)>>,
+) {
+    use nvf_assets::vegas_values::P;
+    let (far, most) = (P::RayGrassFar.v(), P::RayGrassMost.v() as usize);
+    let wanted = crate::vegas_rays::wanted() && P::RayGrass.on() && P::RayTested.on() && config.enabled && most > 0;
+    let (true, Ok(cam)) = (wanted, camera.single()) else {
+        if last.take().is_some() {
+            tufts.set(Vec::new());
+        }
+        return;
+    };
+    let eye = cam.translation();
+    let settings = far.to_bits() ^ (most as u32).rotate_left(16);
+    let now = (eye, chunks.iter().count(), settings);
+    if last.is_some_and(|l| l.0.distance_squared(eye) < 64.0 * 64.0 && (l.1, l.2) == (now.1, now.2)) {
+        return;
+    }
+    *last = Some(now);
+    let game = bevy_to_game(eye);
+    let cache = &mut *cache;
+    let mut near: Vec<(f32, (usize, usize), Affine3A)> = Vec::new();
+    for (chunk, at) in &chunks {
+        let Some(block) = chunk.block.filter(|_| game.distance(chunk.centre) - chunk.radius <= far) else { continue };
+        let Some(gpu) = cache.instanced.get(&(block.kind, block.shape)) else { continue };
+        let cell = at.affine();
+        for r in &gpu.pool.records[block.offset as usize..(block.offset + block.plants) as usize] {
+            let place = cell * plant_of(r);
+            let away = eye.distance_squared(place.translation.into());
+            if away <= far * far && r[7] > 0.0 && r[10] > 0.0 {
+                near.push((away, (block.kind, block.shape), place));
+            }
+        }
+    }
+    if near.len() > most {
+        near.select_nth_unstable_by(most, |a, b| a.0.total_cmp(&b.0));
+        near.truncate(most);
+    }
+    let mut kinds: HashMap<(usize, usize), Vec<Affine3A>> = HashMap::new();
+    for (_, kind, place) in near {
+        kinds.entry(kind).or_default().push(place);
+    }
+    let all = kinds
+        .into_iter()
+        .filter_map(|((kind, k), at)| {
+            let model = cache.models.get(&kind).cloned().flatten()?;
+            let shape = model.shapes.get(k)?;
+            let ShapeDraw::Instanced(cards) = &shape.draw else { return None };
+            let base = &materials.get(&cards.material)?.base;
+            let gpu = cache.instanced.get_mut(&(kind, k))?;
+            let mesh = gpu.tuft.get_or_insert_with(|| meshes.add(tuft_mesh(shape))).clone();
+            crate::vegas_rays::Tuft::new(mesh, base, at)
+        })
+        .collect();
+    tufts.set(all);
+}
+
+/// One tuft of a shape, lit as the ground it stands on.
+fn tuft_mesh(shape: &GrassShape) -> Mesh {
+    let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, shape.positions.clone());
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0f32, 0.0, 1.0]; shape.positions.len()]);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, shape.uvs.clone());
+    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, shape.colors.iter().map(|c| [c[0], c[1], c[2], 1.0]).collect::<Vec<_>>());
+    mesh.insert_indices(Indices::U32(shape.indices.clone()));
+    mesh
 }
 
 /// Blades drawn beside the cards of the chunk above them ([`blades`]).

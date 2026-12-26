@@ -389,9 +389,10 @@ tables, Coloring, Cinema, Image Adjust, sky dither). They took over from the cod
 
 `vegas/SETTINGS.md` has every setting by name. In short:
 
-- **Ray and path tracing** of Vegas Shaders' 64-bit Vulkan helper: its ray-traced reflections, sun
-  shadows, occlusion, lamps, water and the path tracer (408 settings). NVForever has ray-traced bounce
-  light of its own; nothing else here is ray traced.
+- **Of the ray tracing** (section 19), not yet: water and the gun in your hands by rays, and the fog's
+  glow round lamps.
+- **The path tracer**, left out for good: it needs what wgpu does not offer (reordering of rays, opacity
+  micromaps) and a denoiser like DLSS Ray Reconstruction to be playable.
 - **Tessellation** (34): neither renderer path has a stage for it. Parallax does the near ground.
 - **What repairs or works round the 2010 engine** (319): its memory, its render targets, its shaders'
   names, its shadow maps' own drawing. There is nothing here for them to act on.
@@ -459,3 +460,30 @@ light. With `vegas-materials` on.
 
 The last vectors: `[449]` the textures' gamma, the way to the sky's light for the land (y) and all else (w);
 `[450]` how wet, frosted, dusty and muddy the gear is; `[451]` a clock, snow and sand now, bare skin's share.
+
+## 19. Ray tracing
+
+Vegas Shaders traces rays in a 64-bit program beside the game; the port traces them in the engine, by
+wgpu's ray queries. All of it starts off. Page **Ray Tracing**: `RTInteriors` and `RTExteriors` let it act
+indoors and outdoors, each part has its own switch, and most go with their own page (Reflections,
+Volumetric Light). It needs Physical lighting, a card and driver with ray queries, and one restart after
+the first of the two is turned on: the engine's mesh memory is only made readable for rays at the start
+(`VegasRaysPlugin::finish`), and never on a card that cannot trace.
+
+- **What the rays know** (`vegas_rays.rs`): every solid or cut-out thing drawn within `SceneRadius`, a
+  structure for each mesh from the engine's own vertices, one a frame of where they stand, nine words a
+  triangle (`vegas_rays_feed.wgsl`) and a small picture of each texture. People and creatures are posed
+  by their bones into a buffer of their own and made anew each time (`Actors`). Grass is a tuft a type
+  (grass.rs `tufts_for_rays`), leaves are crossed cards that stand still (tree.rs `standing_cards`,
+  `LeafCards`), the distance is out to `FarRadius` where asked. Shaders read it through `vegas_rays.wesl`.
+- **Reflections, corners and bounce light** (`vegas_ray_mirror.rs`): rays, then what earlier frames
+  found, then a smoothing. They take the place of the screen's own first passes in `vegas_light.rs`.
+- **The sun's and the lamps' shadows** (`vegas_ray_shade.rs`): worked out before the main pass and read
+  by the light loops, through the bindings of the engine's own ray traced effects (which never act under
+  Physical lighting).
+- **Light in the air** (`vegas_ray_air.rs`): only while another of these is traced, as theirs.
+
+The rays are cast in compute passes: Mesa's software rays, which the tests use, read past a ray's end
+for a fragment's helper lanes. The tests (`vegas_gpu_rays_*`, ignored without such a device) compare a
+mirror with what stands before it, traced shadows and light in the air with the shadow maps', and look
+for the shade of people, grass and leaves. Nothing of it has been timed on a real card.

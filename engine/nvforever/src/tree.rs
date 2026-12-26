@@ -299,6 +299,49 @@ pub struct TreePart {
     pub aabb: Aabb,
     /// Leaf cards: the same cards in each draw order ([`LeafOrder`]); `mesh` is the first.
     pub leaf_orders: Option<Arc<[Handle<Mesh>; LEAF_ORDERS]>>,
+    /// Leaf cards: what [`standing_cards`] makes cards that stand still of, for rays.
+    pub cards: Option<Arc<Mesh>>,
+}
+
+/// The leaf cards of a tree as they are kept, on the entity that draws them (vegas_rays.rs).
+#[derive(Component, Clone)]
+pub struct LeavesKept(pub Arc<Mesh>);
+
+/// Cards that stand still, in the place of ones that turn to whoever looks (Vegas Shaders'
+/// `[Main.Main.RayTracing] LeafCards`): two upright ones crossed for each leaf, and a level one too
+/// from 3 `sides`.
+pub fn standing_cards(kept: &Mesh, sides: usize) -> Option<Mesh> {
+    use bevy::mesh::VertexAttributeValues as V;
+    let places = kept.attribute(Mesh::ATTRIBUTE_POSITION)?.as_float3()?;
+    let (Some(V::Float32x2(uvs)), Some(V::Float32x2(corners))) = (kept.attribute(Mesh::ATTRIBUTE_UV_0), kept.attribute(Mesh::ATTRIBUTE_UV_1)) else { return None };
+    let normals = kept.attribute(Mesh::ATTRIBUTE_NORMAL)?.as_float3()?;
+    let colours = match kept.attribute(Mesh::ATTRIBUTE_COLOR) {
+        Some(V::Float32x4(c)) => Some(c),
+        _ => None,
+    };
+    // Right and up of each card, in the tree's own space (z up).
+    let ways = [(Vec3::X, Vec3::Z), (Vec3::Y, Vec3::Z), (Vec3::X, Vec3::Y)];
+    let ways = &ways[..sides.clamp(1, 3)];
+    let n = places.len() * ways.len();
+    let (mut at, mut nor, mut uv, mut colour) = (Vec::with_capacity(n), Vec::with_capacity(n), Vec::with_capacity(n), Vec::with_capacity(n));
+    for (right, up) in ways {
+        for (i, place) in places.iter().enumerate() {
+            at.push((Vec3::from(*place) + *right * corners[i][0] + *up * corners[i][1]).to_array());
+            nor.push(normals[i]);
+            uv.push(uvs[i]);
+            colour.extend(colours.map(|c| c[i]));
+        }
+    }
+    let mut mesh = Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, bevy::asset::RenderAssetUsages::RENDER_WORLD);
+    let cards = at.len() as u32 / 4;
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, at);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, nor);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uv);
+    if colours.is_some() {
+        mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colour);
+    }
+    mesh.insert_indices(bevy::mesh::Indices::U32((0..cards).map(|k| 4 * k).flat_map(|f| [f, f + 1, f + 2, f, f + 2, f + 3]).collect()));
+    Some(mesh)
 }
 
 /// Headings around the trunk that leaf cards have a draw order for.
@@ -466,7 +509,7 @@ fn build(
             },
             extension: BarkWind { wind },
         });
-        parts.push(TreePart { mesh: models.meshes.add(mesh), material: PartMaterial::Bark(mat), aabb, leaf_orders: None });
+        parts.push(TreePart { mesh: models.meshes.add(mesh), material: PartMaterial::Bark(mat), aabb, leaf_orders: None, cards: None });
     }
 
     if !g.leaves.is_empty() {
@@ -577,7 +620,7 @@ fn build(
             },
             extension: LeafCards { wind: WindParams { crown, ..wind } },
         });
-        parts.push(TreePart { mesh: orders[0].clone(), material: PartMaterial::Leaves(mat), aabb, leaf_orders: Some(Arc::new(orders)) });
+        parts.push(TreePart { mesh: orders[0].clone(), material: PartMaterial::Leaves(mat), aabb, leaf_orders: Some(Arc::new(orders)), cards: Some(Arc::new(mesh)) });
     }
     (!parts.is_empty()).then_some(TreeVisual { parts, scale })
 }
@@ -673,16 +716,13 @@ pub fn spawn(commands: &mut Commands, parent: Entity, v: &TreeVisual, rt: Mat4, 
             // and the sun's shadow from other objects is taken outside the crown
             // (`NVF_CROWN_SHADOW`, tree.wesl).
             PartMaterial::Leaves(m) => {
-                let mut leaves = commands.entity(parent);
-                match &p.leaf_orders {
-                    Some(orders) => leaves.with_child((
-                        common,
-                        MeshMaterial3d(m.clone()),
-                        bevy::light::NotShadowReceiver,
-                        LeafOrder { meshes: orders.clone(), current: 0 },
-                    )),
-                    None => leaves.with_child((common, MeshMaterial3d(m.clone()), bevy::light::NotShadowReceiver)),
-                };
+                let mut leaves = commands.spawn((common, MeshMaterial3d(m.clone()), bevy::light::NotShadowReceiver, ChildOf(parent)));
+                if let Some(orders) = &p.leaf_orders {
+                    leaves.insert(LeafOrder { meshes: orders.clone(), current: 0 });
+                }
+                if let Some(cards) = &p.cards {
+                    leaves.insert(LeavesKept(cards.clone()));
+                }
             }
         }
     }
@@ -727,6 +767,23 @@ mod tests {
         assert_eq!(super::leaf_heading(&tree, Vec3::new(0.0, -5.0, 0.0)), 4);
         assert_eq!(super::leaf_heading(&GlobalTransform::IDENTITY, Vec3::new(-3.0, 0.1, 0.0)), 4);
         assert_eq!(super::leaf_heading(&GlobalTransform::IDENTITY, Vec3::new(1.0, 1.0, 0.0)), 1);
+    }
+
+    #[test]
+    fn leaves_stand_crossed_for_rays() {
+        use bevy::prelude::*;
+        let mut kept = Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, default());
+        kept.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[5.0f32, 6.0, 70.0]; 4]);
+        kept.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0f32, 0.0, 1.0]; 4]);
+        kept.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![[1.0f32, 1.0], [0.0, 1.0], [0.0, 0.0], [1.0, 0.0]]);
+        kept.insert_attribute(Mesh::ATTRIBUTE_UV_1, vec![[2.0f32, -3.0], [-2.0, -3.0], [-2.0, 3.0], [2.0, 3.0]]);
+        let made = |sides| super::standing_cards(&kept, sides).unwrap();
+        let two = made(2);
+        let at = two.attribute(Mesh::ATTRIBUTE_POSITION).unwrap().as_float3().unwrap().to_vec();
+        assert_eq!((at.len(), at[0], at[4]), (8, [7.0, 6.0, 67.0], [5.0, 8.0, 67.0]));
+        assert_eq!(two.indices().unwrap().iter().collect::<Vec<_>>(), [0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7]);
+        assert_eq!(made(3).attribute(Mesh::ATTRIBUTE_POSITION).unwrap().as_float3().unwrap()[8], [7.0, 3.0, 70.0]);
+        assert!(super::standing_cards(&Mesh::from(Cuboid::default()), 2).is_none(), "no corners");
     }
 
     #[test]

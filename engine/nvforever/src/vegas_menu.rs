@@ -554,6 +554,9 @@ fn content(ui: &mut egui::Ui, m: &mut VegasMenu, find: &str) {
         });
     });
     ui.label(RichText::new(page.about).size(18.0).color(shade(rgb, NORMAL)));
+    if page.name == "Ray Tracing" {
+        ui.label(RichText::new(crate::vegas_rays::word()).size(18.0).color(shade(rgb, BRIGHT)));
+    }
     if let Some(why) = row.why {
         ui.label(RichText::new(why).size(18.0).color(shade(rgb, BRIGHT)));
     } else if row.later {

@@ -1238,8 +1238,18 @@ pub fn update_lod(
     }
 }
 
+/// A piece of the distance: its land, or what stands there (for the Vegas Shaders port's rays,
+/// vegas_rays.rs).
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Distant {
+    Land,
+    Things,
+}
+
 fn spawn_entity(commands: &mut Commands, root: Entity, mesh: Handle<Mesh>, material: Handle<NifMaterial>, t: Transform, fade: Option<VisibilityRange>) -> Entity {
-    let e = commands.spawn((Mesh3d(mesh), MeshMaterial3d(material), t)).id();
+    // (Only the land is drawn without fading into the loaded cells.)
+    let kind = if fade.is_some() { Distant::Things } else { Distant::Land };
+    let e = commands.spawn((Mesh3d(mesh), MeshMaterial3d(material), t, kind)).id();
     if let Some(r) = fade {
         commands.entity(e).insert(r);
     }

@@ -115,6 +115,7 @@ fn all_of_it() {
         crate::tree::TreePlugin,
         crate::terrain::TerrainPlugin,
         crate::flashlight::FlashlightPlugin,
+        crate::grass::GrassPlugin(crate::grass::GrassConfig { enabled: true, fade_start: 7000.0, fade_range: 1000.0, light: (1.0, 1.0), generate: default() }),
     );
     app.add_systems(Update, (crate::sky::update_sky, crate::sky::update_clouds, crate::sky::update_night_sky));
     wrong.extend(ready(app.world_mut(), "the game"));
@@ -125,6 +126,6 @@ fn all_of_it() {
     for _ in 0..3 {
         app.main_mut().run_default_schedule();
     }
-    let faults: Vec<String> = FAULTS.lock().unwrap().iter().filter(|f| f.contains("vegas_")).cloned().collect();
+    let faults: Vec<String> = FAULTS.lock().unwrap().iter().filter(|f| f.contains("vegas_") || f.contains("for_rays")).cloned().collect();
     assert!(faults.is_empty(), "{}", faults.join("\n\n"));
 }

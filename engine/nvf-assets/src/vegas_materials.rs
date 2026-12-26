@@ -482,6 +482,14 @@ pub fn pack(class: &Class, mask: Mask) -> f32 {
     bits as f32
 }
 
+/// How metal and how rough a shape of a class that is metal all over is, for the rays that meet it
+/// (`NvrRtProtocol.h`, the record's material rule); none of any other.
+pub fn all_metal(rule: f32) -> Option<(f32, f32)> {
+    let bits = rule as u32;
+    let (lo, hi) = (bits >> 2 & 63, bits >> 8 & 63);
+    (bits >> 14 & 31 == 31 && lo <= hi).then_some((1.0, (lo + hi) as f32 / 126.0))
+}
+
 /// The packed class of the landscape's own draws: never metal, as rough as its highlight mask is
 /// dark (Vegas Shaders' Terrain.hlsl `getSunLighting`: roughness 1 - gloss, reflectance 0.04).
 /// `gloss`: the ground texture has a highlight ([`fnv_world`]'s `specular_exponent`) and a mask.

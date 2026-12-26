@@ -1057,6 +1057,9 @@ docs/design/graphics-enhanced.md §3.17 "Rewrite of 2026-11-24"):
   - `src/render/pbr_functions.wesl`: `nvf_vegas_shade` (how dark lamps' shadows are) and the private
     `nvf_lamp_share` (how much of the lamps' light grass takes).
   - `src/render/pbr_fragment.wesl`: `nvf_relief` (how deep parallax goes).
+  - `src/render/mesh_view_bindings.rs`: the static `NVF_RAY_SHADOWS`, set while the port traces the
+    sun's or the lamps' shadows (vegas_ray_shade.rs); `src/render/mesh.rs` then gives the def
+    `NVF_RT_VEGAS`, under which the light loops of `pbr_functions.wesl` take those shadows.
 - **ALCS unready casters**, marked `NVForever ALCS unready casters`, in
   `src/render/light.rs`: `queue_shadows` counts, for each point or spot light view drawn
   this frame while the hold is active, the casters it could not queue or that will be

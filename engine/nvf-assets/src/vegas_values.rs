@@ -1173,6 +1173,37 @@ table! {
         HeldRough "WeaponRoughness" "Its roughness" [0.28] 0.02 1.0 n "";
         HeldHands "WeaponHands" "Hands and gloves too" [0.0] 0.0 1.0 b "";
     }
+    "Reflections.RT#Rays" {
+        RayMirrorOn "Enabled" "Trace rays" [0.0] 0.0 1.0 b "Reflects what is off the screen too: behind you, round a corner.";
+        RayMirrorOnly "RaysOnly" "By rays alone" [1.0] 0.0 1.0 b "Off: the screen's own picture first.";
+        RayMirrorMetal "MetalBounce" "Shining metal in it reflects too" [0.5] 0.0 1.0 n "Up to this roughness. 0: it does not.";
+        RayMirrorRough "MaxRoughness" "Rays up to a roughness of" [0.5] 0.02 1.0 n "";
+        RayMirrorFar "Distance" "Reach of a ray traced" [6000.0] 200.0 30000.0 n "In game units.";
+        RayMirrorNear "ScreenTolerance" "The screen's colour within" [0.02] 0.002 0.2 n "Taken where what a ray meets is on screen, this share of its distance.";
+        RayMirrorLight "EstimateBrightness" "Brightness of what is off screen" [1.0] 0.0 4.0 n "";
+        RayMirrorSun "SunShadows" "The sun's shadows there" [1.0] 0.0 1.0 b "";
+        RayMirrorLamps "HitLamps" "Lamps there" [1.0] 0.0 1.0 b "";
+        RayMirrorTorch "HitFlashlight" "Your flashlight there" [1.0] 0.0 1.0 b "";
+        RayMirrorSeen "VisibleNormals" "Even gloss" [1.0] 0.0 1.0 b "Less noise on rough things.";
+        RayMirrorShare "RayReuse" "Rough pixels share rays" [0.0] 0.0 1.0 b "";
+        RayMirrorShareFrom "ReuseRoughness" "From a roughness of" [0.2] 0.0 1.0 n "";
+        RayMirrorSky "SkyPanorama" "The real sky" [1.0] 0.0 1.0 b "Where a ray meets nothing. Off: its plain colours.";
+        RayMirrorGrid "HitAmbientGrid" "The light grid lights it" [1.0] 0.0 1.0 b "Needs Ambient Light's.";
+        RayMirrorPictures "HitTextures" "Textures there" [1.0] 0.0 1.0 b "Off: plain colours.";
+        RayMirrorOwn "ShadeOffscreen" "Lit where it stands" [1.0] 0.0 1.0 b "Off: by the surroundings round you.";
+        RayMirrorGlow "GlowBrightness" "Glowing things" [3.0] 0.0 16.0 n "";
+        RayMirrorTouch "ContactSharpness" "Blur where things touch" [0.3] 0.05 1.0 n "";
+        RayMirrorTouchBy "ContactSpread" "Blurred in full from" [0.5] 0.01 4.0 n "A share of your distance.";
+        RayMirrorQuarter "RoughShare" "A quarter of the rays from" [0.3] 0.0 1.0 n "A roughness.";
+        RayMirrorReach "RoughReach" "Reach on rough things" [0.35] 0.0 0.99 n "0: the whole of it.";
+        RayMirrorClean "Denoiser" "Clean the noise" [1.0] 0.0 1.0 b "";
+        RayMirrorKeep "DenoiserHistory" "Over frames" [32.0] 1.0 128.0 n "";
+        RayMirrorKeepSmooth "DenoiserMirrorHistory" "Over frames on mirrors" [4.0] 1.0 128.0 n "";
+        RayMirrorBlur "DenoiserBlur" "Widest blur" [10.0] 0.0 32.0 n "";
+        RayMirrorLag "DenoiserAntiLag" "Lets go of old light at" [2.5] 0.5 16.0 n "";
+        RayMirrorEdges "MirrorJitter" "Fine edges in mirrors" [1.0] 0.0 2.0 w "";
+        RayMirrorEdgesKeep "MirrorJitterHistory" "Over frames there" [8.0] 2.0 32.0 n "";
+    }
     "~Main.Quality" {
         GearSkin "GearWeatherSkin" "Of it on bare skin" [0.5] 0.0 1.0 n "";
         GearSize "GearWeatherScale" "Size of the blotches" [3.0] 0.5 20.0 n "In game units.";
@@ -1180,6 +1211,54 @@ table! {
     "CloudShadows.Main" {
         FlatShadeWater "WaterShadows" "On water too" [0.0] 0.0 1.0 b "";
         FlatShadeDeep "WaterDeepShare" "Of it on deep water" [0.2] 0.0 1.0 n "";
+    }
+    "ShadowsExteriors.RT" {
+        RaySunFar "Range" "Traced up to" [6000.0] 500.0 30000.0 n "In game units; the shadow maps take over there.";
+        RaySunOff "NormalBias" "Rays start off the surface by" [2.0] 0.0 16.0 n "";
+        RaySunOffFar "NormalBiasPerUnit" "And by the distance times" [0.0005] 0.0 0.01 n "";
+        RaySunStart "StartBias" "And toward the sun by" [1.0] 0.0 16.0 n "";
+        RaySunLong "RayLength" "Reach of a ray" [30000.0] 1000.0 60000.0 n "";
+        RaySunNearest "NearestBlocker" "Edges by the nearest thing" [0.0] 0.0 1.0 b "A little slower.";
+        RaySunLeaves "LeafTransmission" "Light through leaves" [0.0] 0.0 1.0 n "";
+        RaySunTouch "ContactShadows" "Small shadows where things touch" [1.0] 0.0 1.0 n "";
+        RaySunTouchLong "ContactLength" "Reach of those" [24.0] 1.0 128.0 n "In pixels.";
+        RaySunKeep "DenoiserHistory" "Smoothed over frames" [32.0] 1.0 64.0 n "";
+        RaySunBlur "DenoiserMaxRadius" "Widest soft edge" [32.0] 1.0 64.0 n "In pixels.";
+    }
+    "ShadowsInteriors.RT" {
+        RayLampTouch "ContactShadows" "Small shadows where things touch" [1.0] 0.0 1.0 n "";
+        RayLampTouchLong "ContactLength" "Reach of those" [24.0] 1.0 128.0 n "In pixels.";
+        RayLampKeep "DenoiserHistory" "Smoothed over frames" [32.0] 1.0 64.0 n "";
+        RayLampKeepRest "ManyLightsHistory" "The other lamps' over frames" [16.0] 1.0 64.0 n "";
+        RayLampBlur "DenoiserMaxRadius" "Widest soft edge" [32.0] 1.0 64.0 n "In pixels.";
+    }
+    "AmbientOcclusion.RT" {
+        RayOpenOn "Enabled" "Trace the occlusion" [0.0] 0.0 1.0 b "By what is really round a place, on screen or not.";
+        RayOpenRays "RayCount" "Rays a pixel" [2.0] 1.0 16.0 w "";
+        RayOpenFar "Distance" "Reach" [120.0] 8.0 1000.0 n "In game units.";
+        RayOpenCuts "AOAlpha" "Fences and leaves" [1.0] 0.0 2.0 w "0: left out, 1: as if they had no holes, 2: by their holes.";
+        RayOpenPart "Interleave" "A pixel in" [1.0] 1.0 4.0 w "1, 2 or 4 a frame; the others keep their last.";
+        RayRoundClean "Denoise" "Clean the noise" [1.0] 0.0 1.0 b "";
+        RayRoundWide "DenoiseKernel" "Width of that" [3.0] 3.0 5.0 w "3 or 5.";
+        RayRoundFade "RtFarFade" "Fades out far away" [1.0] 0.0 1.0 b "";
+        RayBounceOn "GI" "Trace the bounce light" [0.0] 0.0 1.0 b "Sunlit walls tint what is beside them, on screen or not.";
+        RayBounceFar "GIDistance" "Reach of its rays" [1500.0] 100.0 8000.0 n "In game units.";
+        RayBounceOff "GIOffscreen" "By the sun and the lamps" [1.0] 0.0 1.0 n "";
+        RayBounceScreen "GIScreenLight" "Take the picture's light" [0.0] 0.0 1.0 b "Where a ray ends on screen.";
+        RayBounceLamps "GIGameLamps" "Lamps too" [1.0] 0.0 1.0 b "";
+        RayBounceMost "GIClamp" "Brightest a ray brings" [1.0] 0.05 4.0 n "";
+        RayBounceGlow "GlowGI" "Glowing things light too" [0.0] 0.0 4.0 n "";
+        RayBounceAround "GIAmbient" "The light round about bounces" [0.0] 0.0 1.0 n "";
+        RayBounceSky "GISky" "The sky's light" [0.0] 0.0 1.0 n "Where a ray meets nothing.";
+        RayBounceLag "GIDenoiseAntiLag" "Lets go of old light at" [3.0] 0.0 16.0 n "";
+        RayBounceAgain "RadianceCache" "Light that bounces more than once" [0.0] 0.0 1.0 b "From the light grid; needs Ambient Light's.";
+        RayBounceAgainMuch "CacheStrength" "Of it" [1.0] 0.0 2.0 n "";
+    }
+    "VolumetricLight.RT#Rays" {
+        RayAirRays "RaysPerCell" "Rays a pixel" [2.0] 1.0 8.0 w "";
+        RayAirFar "Range" "Traced up to" [8000.0] 500.0 20000.0 n "In game units; the shadow maps beyond.";
+        RayAirFade "FadeLength" "Gives way over" [1000.0] 1.0 8000.0 n "In game units.";
+        RayAirLong "RayLength" "Reach of its rays" [20000.0] 100.0 60000.0 n "In game units.";
     }
     "PBR.Main/Night/Interiors/Rain/NightRain" {
         SkyLightScale "SkylightingScale" "Sky light" [0.5, 0.5, 0.0, 0.5, 0.5] 0.0 3.0 n "Light in the sky's own colours, over the ambient light.";
@@ -1567,6 +1646,12 @@ table! {
         WideTight "ExpandedGlowSharpness" "Tightness of the glow" [0.85] 0.6 0.95 n "";
         WideClouds "ExpandedClouds" "Clouds shade it" [1.0] 0.0 1.0 b "";
     }
+    "VolumetricLight.RT#Rays" {
+        RayAirOn "Enabled" "Trace it" [1.0] 0.0 1.0 b "While another ray traced effect is on: hills, trees and fences cut the light beyond the shadow maps too.";
+        RayAirKeep "Temporal" "Steady from frame to frame" [0.9] 0.0 0.97 n "Where it is traced.";
+        RayAirKeepMoving "TemporalMoving" "The same as you move" [0.7] 0.0 0.97 n "";
+        RayAirWide "Expanded" "The wide look where it is traced" [1.0] 0.0 1.0 b "";
+    }
     "Reflections.Main" {
         MirrorKeep "Temporal" "Steady from frame to frame" [0.85] 0.0 0.95 n "";
         MirrorBlur "BlurRadius" "Smoothing" [8.0] 0.0 8.0 n "";
@@ -1638,6 +1723,70 @@ table! {
         EdgeClip "ClipGamma" "How far it may differ" [1.25] 0.5 2.5 n "Less: no ghosts, more shimmer.";
         EdgeHeld "WeaponTAA" "On your hands and gun" [1.0] 0.0 1.0 n "";
         EdgeMip "MipBias" "Texture detail" [-0.5] -1.5 0.0 n "With TAA. Less than 0: sharper.";
+    }
+    "~Main.RayTracing" {
+        RayReach "SceneRadius" "Rays know things within" [8192.0] 1000.0 40000.0 n "In game units, round you.";
+        RaySmall "CullSmallAngle" "Leave out what looks smaller than" [0.0] 0.0 0.05 n "In radians. 0: nothing.";
+        RayBudget "BuildTrianglesPerFrame" "Triangles made ready a frame" [0.0] 0.0 4000000.0 w "0: all that come.";
+        RayBudgetNear "BuildNearRadius" "At once within" [2048.0] 0.0 10000.0 n "";
+        RayTested "AlphaTested" "Fences and leaves" [1.0] 0.0 1.0 b "By their textures' holes.";
+        RayPictures "AlbedoDetail" "Texture detail" [128.0] 64.0 256.0 w "64, 128 or 256. Needs a restart.";
+        RayCuts "AlphaDetail" "Detail of holes" [256.0] 64.0 256.0 w "64, 128 or 256. Needs a restart.";
+        RayHair "BlendedHair" "Hair" [1.0] 0.0 1.0 b "";
+        RayDecals "Decals" "Posters and stains" [1.0] 0.0 1.0 b "";
+        RayGlows "GlowTextures" "Glowing parts" [1.0] 0.0 1.0 b "";
+        RayActors "Actors" "People and creatures" [1.0] 0.0 1.0 b "As they stand, every frame.";
+        RayActorsFar "ActorRadius" "Of them within" [3000.0] 500.0 20000.0 n "In game units.";
+        RayActorsEach "ActorUpdateInterval" "Their pose every" [1.0] 1.0 8.0 w "Frames. 1: always as they stand now.";
+        RayActorsStill "ActorStillSkip" "Leave alone who stands still" [0.0] 0.0 1.0 b "Faster in towns.";
+        RayActorsStir "ActorStillThreshold" "Still means under" [0.05] 0.0 4.0 n "In game units.";
+        RayGrass "Grass" "Grass" [1.0] 0.0 1.0 b "The tufts near you.";
+        RayGrassFar "GrassRadius" "Of it within" [1500.0] 100.0 8000.0 n "In game units.";
+        RayGrassMost "GrassMaxTufts" "Tufts at most" [8192.0] 0.0 65536.0 w "The nearest.";
+        RayLeaves "LeafCards" "Leaves of trees" [0.0] 0.0 3.0 w "0: none. 2: two crossed cards a leaf, 3: a level one too.";
+        RayFarThings "FarObjectLOD" "Distant buildings and rocks" [0.0] 0.0 1.0 b "Out to the reach below.";
+        RayFarLand "FarLandLOD" "Distant land" [0.0] 0.0 1.0 b "The mountains on the skyline.";
+        RayFar "FarRadius" "Of the distance within" [40000.0] 8192.0 200000.0 n "In game units.";
+    }
+    "ShadowsExteriors.RT" {
+        RaySunOn "Enabled" "Trace the sun's shadows" [0.0] 0.0 1.0 b "Far hills, fences and people, each as sharp as it should be.";
+        RaySunDisc "SunAngle" "Width of the sun" [0.0] 0.0 5.0 n "In degrees. 0: the real one, half a degree.";
+        RaySunHalf "HalfResolution" "At half size" [0.0] 0.0 1.0 b "Faster, softer.";
+        RaySunInstead "Mode" "In place of the shadow maps" [1.0] 0.0 1.0 b "Off: beside them.";
+        RaySunMuch "Strength" "How dark beside them" [1.0] 0.0 1.0 n "";
+        RaySunClean "ShadowDenoiser" "Real soft edges" [1.0] 0.0 1.0 b "Sharp where things touch, softer further off.";
+        RaySunPenumbra "Penumbra" "Real soft edges, the older way" [0.0] 0.0 1.0 b "The same here as the one above.";
+        RaySunSame "ForwardDepthTolerance" "Same surface within" [0.02] 0.002 0.2 n "A share of its distance.";
+    }
+    "ShadowsInteriors.RT" {
+        RayLampOn "Enabled" "Trace the lamps' shadows" [0.0] 0.0 1.0 b "Every lamp near you, not the few with shadow maps.";
+        RayLampMost "MaxLamps" "Lamps with shadows" [63.0] 0.0 254.0 w "The nearest.";
+        RayLampEach "LampsPerPixel" "Lamps traced a pixel" [2.0] 1.0 3.0 w "Its brightest.";
+        RayLampRest "ManyLights" "All the other lamps too" [0.0] 0.0 1.0 b "One ray for all of them.";
+        RayLampSize "LampRadius" "Size of a lamp" [1.0] 0.0 32.0 n "Larger: softer edges.";
+        RayLampUnseen "InvisibleLightRadius" "Of lights with no lamp" [24.0] -1.0 128.0 n "-1: as the others.";
+        RayLampReal "PhysicalLampSize" "As large as its glass" [1.0] 0.0 1.0 b "";
+        RayLampScale "PhysicalLampScale" "Times" [1.0] 0.25 4.0 n "";
+        RayLampLeast "PhysicalLampMin" "At least" [2.0] 0.0 16.0 n "";
+        RayLampLargest "PhysicalLampMax" "At most" [24.0] 1.0 64.0 n "";
+        RayLampUnknown "PhysicalLampUnknown" "Of lamps without one" [0.0] 0.0 64.0 n "0: the sizes above.";
+        RayLampPerReach "PhysicalLampPerReach" "And their reach times" [0.0] 0.0 0.25 n "";
+        RayLampOff "StartOffset" "Rays start off the surface by" [0.5] 0.0 31.0 n "";
+        RayLampOffFar "StartOffsetPerUnit" "And by the distance times" [0.002] 0.0 0.02 n "";
+        RayLampShort "LampStop" "Stop short of the lamp by" [12.0] 0.0 64.0 n "";
+        RayLampShortOut "ExteriorLampStop" "Outdoors by" [40.0] 0.0 200.0 n "";
+        RayLampSkip "SkipLampModels" "A lamp's model stops no light" [1.0] 0.0 1.0 b "";
+        RayLampOut "Exteriors" "Outdoors too" [0.0] 0.0 1.0 b "Street lamps and fires at night.";
+        RayLampTorch "Flashlight" "Your flashlight's too" [0.0] 0.0 1.0 b "";
+        RayLampClean "ShadowDenoiser" "Real soft edges" [1.0] 0.0 1.0 b "";
+        RayLampSame "DepthTolerance" "Same surface within" [0.02] 0.0 0.2 n "A share of its distance.";
+    }
+    "AmbientOcclusion.RT" {
+        RayBounceMuch "GIStrength" "How much bounce light" [1.0] 0.0 20.0 n "";
+    }
+    "~Main.RayTracing#Where" {
+        RayIn "RTInteriors" "Ray tracing indoors" [0.0] 0.0 1.0 b "Needs a card that traces rays, and one restart. The parts below then act at once.";
+        RayOut "RTExteriors" "Ray tracing outdoors" [0.0] 0.0 1.0 b "The same outdoors, where it costs the most.";
     }
 }
 
@@ -1720,6 +1869,7 @@ pub const PAGES: &[Page] = &[
     page("Light", "Volumetric Light", Value(P::ShaftsOn), "Sun and moonlight in the air, cut by what throws a shadow. NVForever's own rests meanwhile.", &[("VolumetricLight.Main", "By day"), ("VolumetricLight.Night", "By night"), ("VolumetricLight.Status", ""), ("VolumetricLight.RT", "The wide look")]),
     page("Light", "Flashlight", Value(P::TorchOn), "Your light as Vegas Shaders has it: in your Pip-Boy's colour, on the gun, with a beam in the air.", &[("Flashlight.Main", ""), ("Flashlight.Interiors", "Indoors"), ("Flashlight.Deferred", ""), ("Flashlight.Status", "")]),
     page("Light", "Reflections", Value(P::MirrorOn), "Wet streets mirror the neon, the lamps and the sky; dry ground and floors can too.", &[("Reflections.Main", ""), ("Reflections.Status", ""), ("Reflections.RT", "The gun in your hands")]),
+    page("Light", "Ray Tracing", Always, "Shadows, mirrors and light by rays through the world round you, on screen or not. Needs an RTX card or one like it, and Physical lighting. Each part goes with its own page.", &[("~Main.RayTracing#Where", ""), ("Reflections.RT#Rays", "Reflections"), ("ShadowsExteriors.RT", "The sun's shadows"), ("ShadowsInteriors.RT", "The lamps' shadows"), ("AmbientOcclusion.RT", "Corners and bounce light"), ("VolumetricLight.RT#Rays", "Light in the air"), ("~Main.RayTracing", "What the rays know of")]),
     page("Light", "Dust Motes", Row("vegas-dust-motes"), "Specks of dust floating in lamplight.", &[("DustMotes.Main", "")]),
     page("Light", "God Rays", Value(P::RaysOn), "Rays of light from the sun past what stands before it. NVForever's own sun shafts rest meanwhile.", &[("GodRays.Main", ""), ("GodRays.Coloring", "Colour"), ("GodRays.Status", "")]),
     page("Light", "Sun Glare", Value(P::GlareOn), "The sun as a lens sees it: a halo, a star and a streak.", &[("SunGlare.Main", ""), ("SunGlare.Status", "")]),

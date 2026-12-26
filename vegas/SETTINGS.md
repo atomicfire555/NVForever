@@ -5,21 +5,24 @@ UNOFFICIAL port; this list is written by a script from Vegas Shaders 1.1.8's own
 
 | What | Settings |
 |---|---|
-| **In the O menu**: ported, under the same names; your own `VegasShaders.toml` is read | 1,528 |
+| **In the O menu**: ported, under the same names; your own `VegasShaders.toml` is read | 1,654 |
 | **NVForever's own does it**: the engine has the same thing already, and its own setting for it is shown on the page named | 345 |
-| **Ray tracing of the old helper program**: Vegas Shaders traced rays in a program of its own (`NvrRtHelper.exe`) beside the old 32-bit game, and its path tracer with it. That program is not here. NVForever traces rays itself for lamp shadows and bounce light (pages Lamps, Ambient Light, Bounce Light). **Not here at all**: ray-traced sun shadows, ray-traced reflections, ray-traced ambient occlusion and the path tracer. All of them are off to start with in Vegas Shaders | 408 |
+| **Ray tracing: not here yet, or of the old helper program**: Vegas Shaders traces rays in a program of its own (`NvrRtHelper.exe`) beside the old 32-bit game. Here the engine traces them itself (page Ray Tracing): reflections, the sun's and the lamps' shadows, corners, bounce light and the light in the air. **Not yet**: water and the gun in your hands by rays, and the fog's glow round lamps. **Left out**: the path tracer (`PT...`), too slow here to play with. The rest are the helper program's own workings | 284 |
 | **Needs tessellation**: real bumps on the ground and on rocks. The graphics layer NVForever draws with (wgpu) cannot split triangles on the graphics card. Off to start with in Vegas Shaders | 34 |
 | **Of the old engine**: speeds up or repairs the old game's own renderer, which is not here | 317 |
 | **A test or a log** for its makers | 195 |
-| **Does nothing in Vegas Shaders 1.1.8 either** | 44 |
-| **Not here**, for the reason given | 23 |
+| **Does nothing in Vegas Shaders 1.1.8 either** | 41 |
+| **Not here**, for the reason given | 24 |
 
 ## Where the port differs
 
 - **Grass shadows and each view's own depth of field start on** here where theirs start off by a
   mistake of that version's defaults.
 - **Volumetric Light, "The wide look"** is what theirs has only while it traces rays; here the shadow
-  maps do, so it is a switch of its own and starts off.
+  maps can do it too, by a switch of its own that starts off.
+- **Ray tracing**: people are made anew for the rays each time they move, where theirs moves what it
+  made; the light in the air is traced for each half-size pixel, where theirs asks a coarser grid; a
+  ray's end has no highlights, as theirs has none.
 - **The light grid** learns by day too from what the screen has shown; theirs draws a map from the sun.
 - **Reflections by the surfaces' materials** (roughness, metal, bumps) need one restart after the page is first turned
   on: the engine keeps that picture only when it is asked for at the start. Until then the shape alone counts.
@@ -291,198 +294,198 @@ UNOFFICIAL port; this list is written by a script from Vegas Shaders 1.1.8's own
 
 | Setting | Starts at | Here |
 |---|---|---|
-| RTInteriors | false | Ray tracing of the old helper program |
-| RTExteriors | false | Ray tracing of the old helper program |
-| SceneRadius | 8192 | Ray tracing of the old helper program |
-| FarObjectLOD | false | Ray tracing of the old helper program |
-| FarLandLOD | false | Ray tracing of the old helper program |
-| FarRadius | 40000 | Ray tracing of the old helper program |
-| ActorUpdateInterval | 1 | Ray tracing of the old helper program |
-| ActorRadius | 3000.0 | Ray tracing of the old helper program |
-| FirstPersonBody | true | Ray tracing of the old helper program |
-| ActorStillSkip | false | Ray tracing of the old helper program |
-| ActorStillThreshold | 0.05 | Ray tracing of the old helper program |
-| ActorRebuildInterval | 8 | Ray tracing of the old helper program |
-| FaceMorphs | true | Ray tracing of the old helper program |
-| FaceMorphRadius | 800.0 | Ray tracing of the old helper program |
-| Actors | true | Ray tracing of the old helper program |
-| AlphaTested | true | Ray tracing of the old helper program |
-| BlendedHair | true | Ray tracing of the old helper program |
-| PTScreenOwn | true | Ray tracing of the old helper program |
-| PTOwnShadows | true | Ray tracing of the old helper program |
-| PTAlbedoGamma | true | Ray tracing of the old helper program |
-| PTScreenOwnNarrow | true | Ray tracing of the old helper program |
-| PTWaterMask | true | Ray tracing of the old helper program |
-| PTGrassOwnPixel | true | Ray tracing of the old helper program |
-| PTAlbedoCoverage | true | Ray tracing of the old helper program |
-| PTHairOverSky | true | Ray tracing of the old helper program |
-| PTFlashOwnPixels | true | Ray tracing of the old helper program |
-| PTFlashRasterShape | false | Ray tracing of the old helper program |
-| PTGlowTexel | 0.02 | Ray tracing of the old helper program |
-| PTBumpNormals | true | Ray tracing of the old helper program |
-| PTBumpDetail | 1.0 | Ray tracing of the old helper program |
-| PTMatteNoHighlight | true | Ray tracing of the old helper program |
-| PTRoughFresnel | 1.0 | Ray tracing of the old helper program |
-| Decals | true | Ray tracing of the old helper program |
-| AlphaDetail | 256 | Ray tracing of the old helper program |
-| AlbedoDetail | 128 | Ray tracing of the old helper program |
-| RealTextures | true | Ray tracing of the old helper program |
+| RTInteriors | false | In the O menu: Ray Tracing |
+| RTExteriors | false | In the O menu: Ray Tracing |
+| SceneRadius | 8192 | In the O menu: Ray Tracing |
+| FarObjectLOD | false | In the O menu: Ray Tracing |
+| FarLandLOD | false | In the O menu: Ray Tracing |
+| FarRadius | 40000 | In the O menu: Ray Tracing |
+| ActorUpdateInterval | 1 | In the O menu: Ray Tracing |
+| ActorRadius | 3000.0 | In the O menu: Ray Tracing |
+| FirstPersonBody | true | Ray tracing: not here yet, or of the old helper program |
+| ActorStillSkip | false | In the O menu: Ray Tracing |
+| ActorStillThreshold | 0.05 | In the O menu: Ray Tracing |
+| ActorRebuildInterval | 8 | Not here: the graphics library makes a structure anew each time, never moves one |
+| FaceMorphs | true | Ray tracing: not here yet, or of the old helper program |
+| FaceMorphRadius | 800.0 | Ray tracing: not here yet, or of the old helper program |
+| Actors | true | In the O menu: Ray Tracing |
+| AlphaTested | true | In the O menu: Ray Tracing |
+| BlendedHair | true | In the O menu: Ray Tracing |
+| PTScreenOwn | true | Ray tracing: not here yet, or of the old helper program |
+| PTOwnShadows | true | Ray tracing: not here yet, or of the old helper program |
+| PTAlbedoGamma | true | Ray tracing: not here yet, or of the old helper program |
+| PTScreenOwnNarrow | true | Ray tracing: not here yet, or of the old helper program |
+| PTWaterMask | true | Ray tracing: not here yet, or of the old helper program |
+| PTGrassOwnPixel | true | Ray tracing: not here yet, or of the old helper program |
+| PTAlbedoCoverage | true | Ray tracing: not here yet, or of the old helper program |
+| PTHairOverSky | true | Ray tracing: not here yet, or of the old helper program |
+| PTFlashOwnPixels | true | Ray tracing: not here yet, or of the old helper program |
+| PTFlashRasterShape | false | Ray tracing: not here yet, or of the old helper program |
+| PTGlowTexel | 0.02 | Ray tracing: not here yet, or of the old helper program |
+| PTBumpNormals | true | Ray tracing: not here yet, or of the old helper program |
+| PTBumpDetail | 1.0 | Ray tracing: not here yet, or of the old helper program |
+| PTMatteNoHighlight | true | Ray tracing: not here yet, or of the old helper program |
+| PTRoughFresnel | 1.0 | Ray tracing: not here yet, or of the old helper program |
+| Decals | true | In the O menu: Ray Tracing |
+| AlphaDetail | 256 | In the O menu: Ray Tracing |
+| AlbedoDetail | 128 | In the O menu: Ray Tracing |
+| RealTextures | true | Ray tracing: not here yet, or of the old helper program |
 | OpacityMicromaps | true | Does nothing in Vegas Shaders 1.1.8 either |
-| RealTextureMaxSize | 0 | Ray tracing of the old helper program |
-| RealTextureBudgetMB | 0 | Ray tracing of the old helper program |
-| VramWatch | true | Ray tracing of the old helper program |
-| AtlasSlotReuse | true | Ray tracing of the old helper program |
-| RealTextureKeepFrames | 3600 | Ray tracing of the old helper program |
-| IdleStopMinutes | 5.0 | Ray tracing of the old helper program |
-| RidersWithSameFrame | true | Ray tracing of the old helper program |
-| DisplaceTextureRelease | true | Ray tracing of the old helper program |
-| ActorFlushPerSpace | true | Ray tracing of the old helper program |
-| SceneLogCap | 3000 | Ray tracing of the old helper program |
-| AtlasPipelineRetry | 600 | Ray tracing of the old helper program |
-| OverlapExchange | 0 | Ray tracing of the old helper program |
-| HelperRestarts | 0 | Ray tracing of the old helper program |
-| RealTextureCompressed | true | Ray tracing of the old helper program |
-| RealNormalMaps | true | Ray tracing of the old helper program |
-| Displacement | true | Ray tracing of the old helper program |
-| DisplaceSpacing | 16.0 | Ray tracing of the old helper program |
-| DisplaceMaxSplit | 8 | Ray tracing of the old helper program |
-| DisplaceRefresh | 32.0 | Ray tracing of the old helper program |
-| DisplaceTrianglesPerFrame | 2000000 | Ray tracing of the old helper program |
-| DisplaceMaxTriangles | 262144 | Ray tracing of the old helper program |
-| GlowTextures | true | Ray tracing of the old helper program |
-| NormalTextures | false | Ray tracing of the old helper program |
-| HitTextures | true | Ray tracing of the old helper program |
-| Compact | false | Ray tracing of the old helper program |
-| DenoiseBackbone | false | Ray tracing of the old helper program |
-| DenoiseTimeBased | true | Ray tracing of the old helper program |
-| DenoiseMaxHistorySeconds | 0.0 | Ray tracing of the old helper program |
-| BuildTrianglesPerFrame | 0 | Ray tracing of the old helper program |
-| BuildNearRadius | 2048.0 | Ray tracing of the old helper program |
-| LeafCards | 0 | Ray tracing of the old helper program |
-| LeafCardsOpaque | false | Ray tracing of the old helper program |
-| PlantSway | true | Ray tracing of the old helper program |
-| CullSmallAngle | 0.0 | Ray tracing of the old helper program |
-| Grass | true | Ray tracing of the old helper program |
-| GrassRadius | 1500.0 | Ray tracing of the old helper program |
-| GrassMaxTufts | 8192 | Ray tracing of the old helper program |
-| ArenaMB | 32 | Ray tracing of the old helper program |
-| HelperWait | 1 | Ray tracing of the old helper program |
-| HelperGpuPriority | 1 | Ray tracing of the old helper program |
-| PTRealtime | false | Ray tracing of the old helper program |
-| ReferencePT | false | Ray tracing of the old helper program |
-| PTBounces | 4 | Ray tracing of the old helper program |
-| PTSamples | 1 | Ray tracing of the old helper program |
-| PTMaxSamples | 4096 | Ray tracing of the old helper program |
-| PTSky | 0.25 | Ray tracing of the old helper program |
-| PTAmbient | 0.0 | Ray tracing of the old helper program |
-| PTGlow | 1.0 | Ray tracing of the old helper program |
-| PTClamp | 0.0 | Ray tracing of the old helper program |
-| PTExposure | 1.0 | Ray tracing of the old helper program |
-| PTSplit | 0.0 | Ray tracing of the old helper program |
+| RealTextureMaxSize | 0 | Ray tracing: not here yet, or of the old helper program |
+| RealTextureBudgetMB | 0 | Ray tracing: not here yet, or of the old helper program |
+| VramWatch | true | Ray tracing: not here yet, or of the old helper program |
+| AtlasSlotReuse | true | Ray tracing: not here yet, or of the old helper program |
+| RealTextureKeepFrames | 3600 | Ray tracing: not here yet, or of the old helper program |
+| IdleStopMinutes | 5.0 | Ray tracing: not here yet, or of the old helper program |
+| RidersWithSameFrame | true | Ray tracing: not here yet, or of the old helper program |
+| DisplaceTextureRelease | true | Ray tracing: not here yet, or of the old helper program |
+| ActorFlushPerSpace | true | Ray tracing: not here yet, or of the old helper program |
+| SceneLogCap | 3000 | Ray tracing: not here yet, or of the old helper program |
+| AtlasPipelineRetry | 600 | Ray tracing: not here yet, or of the old helper program |
+| OverlapExchange | 0 | Ray tracing: not here yet, or of the old helper program |
+| HelperRestarts | 0 | Ray tracing: not here yet, or of the old helper program |
+| RealTextureCompressed | true | Ray tracing: not here yet, or of the old helper program |
+| RealNormalMaps | true | Ray tracing: not here yet, or of the old helper program |
+| Displacement | true | Ray tracing: not here yet, or of the old helper program |
+| DisplaceSpacing | 16.0 | Ray tracing: not here yet, or of the old helper program |
+| DisplaceMaxSplit | 8 | Ray tracing: not here yet, or of the old helper program |
+| DisplaceRefresh | 32.0 | Ray tracing: not here yet, or of the old helper program |
+| DisplaceTrianglesPerFrame | 2000000 | Ray tracing: not here yet, or of the old helper program |
+| DisplaceMaxTriangles | 262144 | Ray tracing: not here yet, or of the old helper program |
+| GlowTextures | true | In the O menu: Ray Tracing |
+| NormalTextures | false | Ray tracing: not here yet, or of the old helper program |
+| HitTextures | true | Ray tracing: not here yet, or of the old helper program |
+| Compact | false | Ray tracing: not here yet, or of the old helper program |
+| DenoiseBackbone | false | Ray tracing: not here yet, or of the old helper program |
+| DenoiseTimeBased | true | Ray tracing: not here yet, or of the old helper program |
+| DenoiseMaxHistorySeconds | 0.0 | Ray tracing: not here yet, or of the old helper program |
+| BuildTrianglesPerFrame | 0 | In the O menu: Ray Tracing |
+| BuildNearRadius | 2048.0 | In the O menu: Ray Tracing |
+| LeafCards | 0 | In the O menu: Ray Tracing |
+| LeafCardsOpaque | false | Ray tracing: not here yet, or of the old helper program |
+| PlantSway | true | Ray tracing: not here yet, or of the old helper program |
+| CullSmallAngle | 0.0 | In the O menu: Ray Tracing |
+| Grass | true | In the O menu: Ray Tracing |
+| GrassRadius | 1500.0 | In the O menu: Ray Tracing |
+| GrassMaxTufts | 8192 | In the O menu: Ray Tracing |
+| ArenaMB | 32 | Ray tracing: not here yet, or of the old helper program |
+| HelperWait | 1 | Ray tracing: not here yet, or of the old helper program |
+| HelperGpuPriority | 1 | Ray tracing: not here yet, or of the old helper program |
+| PTRealtime | false | Ray tracing: not here yet, or of the old helper program |
+| ReferencePT | false | Ray tracing: not here yet, or of the old helper program |
+| PTBounces | 4 | Ray tracing: not here yet, or of the old helper program |
+| PTSamples | 1 | Ray tracing: not here yet, or of the old helper program |
+| PTMaxSamples | 4096 | Ray tracing: not here yet, or of the old helper program |
+| PTSky | 0.25 | Ray tracing: not here yet, or of the old helper program |
+| PTAmbient | 0.0 | Ray tracing: not here yet, or of the old helper program |
+| PTGlow | 1.0 | Ray tracing: not here yet, or of the old helper program |
+| PTClamp | 0.0 | Ray tracing: not here yet, or of the old helper program |
+| PTExposure | 1.0 | Ray tracing: not here yet, or of the old helper program |
+| PTSplit | 0.0 | Ray tracing: not here yet, or of the old helper program |
 | PTDebugView | 0 | A test or a log |
-| PTPrimary | true | Ray tracing of the old helper program |
-| PTSpecular | true | Ray tracing of the old helper program |
-| PTDenoise | false | Ray tracing of the old helper program |
-| PTReplace | false | Ray tracing of the old helper program |
-| PTGameLamps | 4 | Ray tracing of the old helper program |
-| PTGlowLights | false | Ray tracing of the old helper program |
-| PTGlowFromFrame | true | Ray tracing of the old helper program |
-| PTLightGrid | true | Ray tracing of the old helper program |
-| PTLightGridMinLamps | 40 | Ray tracing of the old helper program |
-| PTBounceAlpha | 1 | Ray tracing of the old helper program |
-| PTBounceDistance | 0 | Ray tracing of the old helper program |
-| PTIndirectClamp | 0 | Ray tracing of the old helper program |
-| PTRealtimeClamp | 4 | Ray tracing of the old helper program |
-| PTBounceRoughen | -1 | Ray tracing of the old helper program |
-| PTBlendedLayer | 0 | Ray tracing of the old helper program |
-| PTRealtimeLevel | 0 | Ray tracing of the old helper program |
-| PTCacheShort | 0 | Ray tracing of the old helper program |
-| PTRouletteFrom | 0 | Ray tracing of the old helper program |
-| PTDenoiseIterations | 2 | Ray tracing of the old helper program |
-| PTDenoiseHistory | 32 | Ray tracing of the old helper program |
-| PTDenoiseClamp | 0.0 | Ray tracing of the old helper program |
-| PTDenoiseCeiling | 200 | Ray tracing of the old helper program |
-| PTEarlyLook | 0 | Ray tracing of the old helper program |
-| PTStandDownRT | true | Ray tracing of the old helper program |
-| PTReflectionsOff | true | Ray tracing of the old helper program |
-| PTFarBlend | true | Ray tracing of the old helper program |
-| PTFarBlendWidth | 0.2 | Ray tracing of the old helper program |
-| PTFarBlendShadows | false | Ray tracing of the old helper program |
+| PTPrimary | true | Ray tracing: not here yet, or of the old helper program |
+| PTSpecular | true | Ray tracing: not here yet, or of the old helper program |
+| PTDenoise | false | Ray tracing: not here yet, or of the old helper program |
+| PTReplace | false | Ray tracing: not here yet, or of the old helper program |
+| PTGameLamps | 4 | Ray tracing: not here yet, or of the old helper program |
+| PTGlowLights | false | Ray tracing: not here yet, or of the old helper program |
+| PTGlowFromFrame | true | Ray tracing: not here yet, or of the old helper program |
+| PTLightGrid | true | Ray tracing: not here yet, or of the old helper program |
+| PTLightGridMinLamps | 40 | Ray tracing: not here yet, or of the old helper program |
+| PTBounceAlpha | 1 | Ray tracing: not here yet, or of the old helper program |
+| PTBounceDistance | 0 | Ray tracing: not here yet, or of the old helper program |
+| PTIndirectClamp | 0 | Ray tracing: not here yet, or of the old helper program |
+| PTRealtimeClamp | 4 | Ray tracing: not here yet, or of the old helper program |
+| PTBounceRoughen | -1 | Ray tracing: not here yet, or of the old helper program |
+| PTBlendedLayer | 0 | Ray tracing: not here yet, or of the old helper program |
+| PTRealtimeLevel | 0 | Ray tracing: not here yet, or of the old helper program |
+| PTCacheShort | 0 | Ray tracing: not here yet, or of the old helper program |
+| PTRouletteFrom | 0 | Ray tracing: not here yet, or of the old helper program |
+| PTDenoiseIterations | 2 | Ray tracing: not here yet, or of the old helper program |
+| PTDenoiseHistory | 32 | Ray tracing: not here yet, or of the old helper program |
+| PTDenoiseClamp | 0.0 | Ray tracing: not here yet, or of the old helper program |
+| PTDenoiseCeiling | 200 | Ray tracing: not here yet, or of the old helper program |
+| PTEarlyLook | 0 | Ray tracing: not here yet, or of the old helper program |
+| PTStandDownRT | true | Ray tracing: not here yet, or of the old helper program |
+| PTReflectionsOff | true | Ray tracing: not here yet, or of the old helper program |
+| PTFarBlend | true | Ray tracing: not here yet, or of the old helper program |
+| PTFarBlendWidth | 0.2 | Ray tracing: not here yet, or of the old helper program |
+| PTFarBlendShadows | false | Ray tracing: not here yet, or of the old helper program |
 | PTGameFog | 1.0 | Does nothing in Vegas Shaders 1.1.8 either |
-| PTFarMatch | 0 | Ray tracing of the old helper program |
-| PTFarMatchLimit | 2.0 | Ray tracing of the old helper program |
-| PTFarMatchReach | 0.5 | Ray tracing of the old helper program |
-| PTFarView | 0 | Ray tracing of the old helper program |
-| PTDenoisePeopleHistory | 4.0 | Ray tracing of the old helper program |
-| PTDenoiseAntiLag | 3.0 | Ray tracing of the old helper program |
-| PTDenoiseGuide | 0.35 | Ray tracing of the old helper program |
-| PTDenoiseSplit | true | Ray tracing of the old helper program |
-| PTDenoiseSplitSun | true | Ray tracing of the old helper program |
-| PTDenoiseVirtual | true | Ray tracing of the old helper program |
-| PTDenoiseMirrorHistory | 12.0 | Ray tracing of the old helper program |
-| PTDenoiseMirrorSurface | 0.1 | Ray tracing of the old helper program |
-| PTDenoiseObjectMotion | true | Ray tracing of the old helper program |
-| PTDenoiseMovingHistory | 8 | Ray tracing of the old helper program |
-| PTDenoiseUnderRr | 0 | Ray tracing of the old helper program |
-| PTDenoiseHistoryFix | 3.0 | Ray tracing of the old helper program |
-| PTDenoiseMeanVariance | 2.0 | Ray tracing of the old helper program |
-| PTDenoiseAntiFirefly | -1 | Ray tracing of the old helper program |
-| PTDenoiseFireflyK | 2.0 | Ray tracing of the old helper program |
-| PTDenoiseFireflySpread | 4 | Ray tracing of the old helper program |
-| PTDenoiseConfidence | 0.0 | Ray tracing of the old helper program |
-| GIDenoiseConfidence | 2.5 | Ray tracing of the old helper program |
-| RRMirrorMotion | false | Ray tracing of the old helper program |
-| PTDetail | 1.0 | Ray tracing of the old helper program |
-| PTDetailRadius | 4.0 | Ray tracing of the old helper program |
-| PTDetailEdge | 2.0 | Ray tracing of the old helper program |
-| PTViewModel | true | Ray tracing of the old helper program |
-| PTContactShadows | 1.0 | Ray tracing of the old helper program |
-| PTContactLength | 24.0 | Ray tracing of the old helper program |
-| PTGlass | 2 | Ray tracing of the old helper program |
-| PTGlassTint | 0.5 | Ray tracing of the old helper program |
-| PTGlassSurface | 1.0 | Ray tracing of the old helper program |
-| PTFoliage | 0.4 | Ray tracing of the old helper program |
-| PTSkin | 1.0 | Ray tracing of the old helper program |
-| PTClothSheen | 0.5 | Ray tracing of the old helper program |
-| TessStartSlack | true | Ray tracing of the old helper program |
-| PTDenoiseSigma | 1.0 | Ray tracing of the old helper program |
-| PTBounceHalf | -1 | Ray tracing of the old helper program |
-| PTLastSky | -1 | Ray tracing of the old helper program |
-| PTLastBounce | -1 | Ray tracing of the old helper program |
-| PTLampFalloff | 0 | Ray tracing of the old helper program |
-| PTLampGain | 1.6 | Ray tracing of the old helper program |
-| PTRestirGI | false | Ray tracing of the old helper program |
-| PTRestirMaxM | 20 | Ray tracing of the old helper program |
-| PTRestirSpatial | 4 | Ray tracing of the old helper program |
-| PTRestirRadius | 16 | Ray tracing of the old helper program |
-| PTRestirDepth | 0.03 | Ray tracing of the old helper program |
-| PTRestirNormal | 0.9 | Ray tracing of the old helper program |
-| PTAllLamps | -1 | Ray tracing of the old helper program |
-| PTRadianceCache | -1 | Ray tracing of the old helper program |
-| PTCacheCell | 8 | Ray tracing of the old helper program |
-| PTCacheMaxSamples | 256 | Ray tracing of the old helper program |
-| PTCacheMaxFrames | 8 | Ray tracing of the old helper program |
-| PTCacheMinSamples | 8 | Ray tracing of the old helper program |
-| PTCacheMaxAge | 120 | Ray tracing of the old helper program |
-| PTCacheEntriesLog2 | 20 | Ray tracing of the old helper program |
-| PTEmissive | -1 | Ray tracing of the old helper program |
-| PTEmissiveMax | 64 | Ray tracing of the old helper program |
-| PTEmissiveTriangles | 65536 | Ray tracing of the old helper program |
-| PTEmissiveCut | 0.02 | Ray tracing of the old helper program |
-| PTEmissiveFloor | 0.0 | Ray tracing of the old helper program |
-| PTEmissiveHits | 0 | Ray tracing of the old helper program |
-| PTEmissiveRoulette | 0.0 | Ray tracing of the old helper program |
-| PTRestirDI | -1 | Ray tracing of the old helper program |
-| PTRestirDILampMatch | 32.0 | Ray tracing of the old helper program |
-| PTRestirDISpatial | 2 | Ray tracing of the old helper program |
-| PTRestirDIRadius | 16 | Ray tracing of the old helper program |
-| PTRestirDIMaxM | 20 | Ray tracing of the old helper program |
-| PTRestirDINormal | 0.9 | Ray tracing of the old helper program |
-| PTRestirDIPlane | 0.05 | Ray tracing of the old helper program |
-| PTRestirDIRays | 0 | Ray tracing of the old helper program |
-| PTRestirCGNS | 0 | Ray tracing of the old helper program |
-| PTRestirDupMap | false | Ray tracing of the old helper program |
-| PTBounceLights | 0 | Ray tracing of the old helper program |
+| PTFarMatch | 0 | Ray tracing: not here yet, or of the old helper program |
+| PTFarMatchLimit | 2.0 | Ray tracing: not here yet, or of the old helper program |
+| PTFarMatchReach | 0.5 | Ray tracing: not here yet, or of the old helper program |
+| PTFarView | 0 | Ray tracing: not here yet, or of the old helper program |
+| PTDenoisePeopleHistory | 4.0 | Ray tracing: not here yet, or of the old helper program |
+| PTDenoiseAntiLag | 3.0 | Ray tracing: not here yet, or of the old helper program |
+| PTDenoiseGuide | 0.35 | Ray tracing: not here yet, or of the old helper program |
+| PTDenoiseSplit | true | Ray tracing: not here yet, or of the old helper program |
+| PTDenoiseSplitSun | true | Ray tracing: not here yet, or of the old helper program |
+| PTDenoiseVirtual | true | Ray tracing: not here yet, or of the old helper program |
+| PTDenoiseMirrorHistory | 12.0 | Ray tracing: not here yet, or of the old helper program |
+| PTDenoiseMirrorSurface | 0.1 | Ray tracing: not here yet, or of the old helper program |
+| PTDenoiseObjectMotion | true | Ray tracing: not here yet, or of the old helper program |
+| PTDenoiseMovingHistory | 8 | Ray tracing: not here yet, or of the old helper program |
+| PTDenoiseUnderRr | 0 | Ray tracing: not here yet, or of the old helper program |
+| PTDenoiseHistoryFix | 3.0 | Ray tracing: not here yet, or of the old helper program |
+| PTDenoiseMeanVariance | 2.0 | Ray tracing: not here yet, or of the old helper program |
+| PTDenoiseAntiFirefly | -1 | Ray tracing: not here yet, or of the old helper program |
+| PTDenoiseFireflyK | 2.0 | Ray tracing: not here yet, or of the old helper program |
+| PTDenoiseFireflySpread | 4 | Ray tracing: not here yet, or of the old helper program |
+| PTDenoiseConfidence | 0.0 | Ray tracing: not here yet, or of the old helper program |
+| GIDenoiseConfidence | 2.5 | Ray tracing: not here yet, or of the old helper program |
+| RRMirrorMotion | false | Ray tracing: not here yet, or of the old helper program |
+| PTDetail | 1.0 | Ray tracing: not here yet, or of the old helper program |
+| PTDetailRadius | 4.0 | Ray tracing: not here yet, or of the old helper program |
+| PTDetailEdge | 2.0 | Ray tracing: not here yet, or of the old helper program |
+| PTViewModel | true | Ray tracing: not here yet, or of the old helper program |
+| PTContactShadows | 1.0 | Ray tracing: not here yet, or of the old helper program |
+| PTContactLength | 24.0 | Ray tracing: not here yet, or of the old helper program |
+| PTGlass | 2 | Ray tracing: not here yet, or of the old helper program |
+| PTGlassTint | 0.5 | Ray tracing: not here yet, or of the old helper program |
+| PTGlassSurface | 1.0 | Ray tracing: not here yet, or of the old helper program |
+| PTFoliage | 0.4 | Ray tracing: not here yet, or of the old helper program |
+| PTSkin | 1.0 | Ray tracing: not here yet, or of the old helper program |
+| PTClothSheen | 0.5 | Ray tracing: not here yet, or of the old helper program |
+| TessStartSlack | true | Ray tracing: not here yet, or of the old helper program |
+| PTDenoiseSigma | 1.0 | Ray tracing: not here yet, or of the old helper program |
+| PTBounceHalf | -1 | Ray tracing: not here yet, or of the old helper program |
+| PTLastSky | -1 | Ray tracing: not here yet, or of the old helper program |
+| PTLastBounce | -1 | Ray tracing: not here yet, or of the old helper program |
+| PTLampFalloff | 0 | Ray tracing: not here yet, or of the old helper program |
+| PTLampGain | 1.6 | Ray tracing: not here yet, or of the old helper program |
+| PTRestirGI | false | Ray tracing: not here yet, or of the old helper program |
+| PTRestirMaxM | 20 | Ray tracing: not here yet, or of the old helper program |
+| PTRestirSpatial | 4 | Ray tracing: not here yet, or of the old helper program |
+| PTRestirRadius | 16 | Ray tracing: not here yet, or of the old helper program |
+| PTRestirDepth | 0.03 | Ray tracing: not here yet, or of the old helper program |
+| PTRestirNormal | 0.9 | Ray tracing: not here yet, or of the old helper program |
+| PTAllLamps | -1 | Ray tracing: not here yet, or of the old helper program |
+| PTRadianceCache | -1 | Ray tracing: not here yet, or of the old helper program |
+| PTCacheCell | 8 | Ray tracing: not here yet, or of the old helper program |
+| PTCacheMaxSamples | 256 | Ray tracing: not here yet, or of the old helper program |
+| PTCacheMaxFrames | 8 | Ray tracing: not here yet, or of the old helper program |
+| PTCacheMinSamples | 8 | Ray tracing: not here yet, or of the old helper program |
+| PTCacheMaxAge | 120 | Ray tracing: not here yet, or of the old helper program |
+| PTCacheEntriesLog2 | 20 | Ray tracing: not here yet, or of the old helper program |
+| PTEmissive | -1 | Ray tracing: not here yet, or of the old helper program |
+| PTEmissiveMax | 64 | Ray tracing: not here yet, or of the old helper program |
+| PTEmissiveTriangles | 65536 | Ray tracing: not here yet, or of the old helper program |
+| PTEmissiveCut | 0.02 | Ray tracing: not here yet, or of the old helper program |
+| PTEmissiveFloor | 0.0 | Ray tracing: not here yet, or of the old helper program |
+| PTEmissiveHits | 0 | Ray tracing: not here yet, or of the old helper program |
+| PTEmissiveRoulette | 0.0 | Ray tracing: not here yet, or of the old helper program |
+| PTRestirDI | -1 | Ray tracing: not here yet, or of the old helper program |
+| PTRestirDILampMatch | 32.0 | Ray tracing: not here yet, or of the old helper program |
+| PTRestirDISpatial | 2 | Ray tracing: not here yet, or of the old helper program |
+| PTRestirDIRadius | 16 | Ray tracing: not here yet, or of the old helper program |
+| PTRestirDIMaxM | 20 | Ray tracing: not here yet, or of the old helper program |
+| PTRestirDINormal | 0.9 | Ray tracing: not here yet, or of the old helper program |
+| PTRestirDIPlane | 0.05 | Ray tracing: not here yet, or of the old helper program |
+| PTRestirDIRays | 0 | Ray tracing: not here yet, or of the old helper program |
+| PTRestirCGNS | 0 | Ray tracing: not here yet, or of the old helper program |
+| PTRestirDupMap | false | Ray tracing: not here yet, or of the old helper program |
+| PTBounceLights | 0 | Ray tracing: not here yet, or of the old helper program |
 
 ### Main.Main.Quality
 
@@ -779,80 +782,80 @@ UNOFFICIAL port; this list is written by a script from Vegas Shaders 1.1.8's own
 
 | Setting | Starts at | Here |
 |---|---|---|
-| Enabled | false | Does nothing in Vegas Shaders 1.1.8 either |
-| RayCount | 2 | Ray tracing of the old helper program |
-| Distance | 120.0 | Ray tracing of the old helper program |
-| Sky | false | Ray tracing of the old helper program |
-| SkyRays | 16 | Ray tracing of the old helper program |
-| SkyInsideFix | true | Ray tracing of the old helper program |
-| GIAmbientUnits | true | Ray tracing of the old helper program |
-| SkySoftEdges | true | Ray tracing of the old helper program |
-| RtFarFade | true | Ray tracing of the old helper program |
-| SkyDistance | 800.0 | Ray tracing of the old helper program |
+| Enabled | false | In the O menu: Ray Tracing |
+| RayCount | 2 | In the O menu: Ray Tracing |
+| Distance | 120.0 | In the O menu: Ray Tracing |
+| Sky | false | Ray tracing: not here yet, or of the old helper program |
+| SkyRays | 16 | Ray tracing: not here yet, or of the old helper program |
+| SkyInsideFix | true | Ray tracing: not here yet, or of the old helper program |
+| GIAmbientUnits | true | Ray tracing: not here yet, or of the old helper program |
+| SkySoftEdges | true | Ray tracing: not here yet, or of the old helper program |
+| RtFarFade | true | In the O menu: Ray Tracing |
+| SkyDistance | 800.0 | Ray tracing: not here yet, or of the old helper program |
 | DebugView | 0 | A test or a log |
-| GI | false | Ray tracing of the old helper program |
-| GIDistance | 1500.0 | Ray tracing of the old helper program |
-| GIStrength | 1.0 | Ray tracing of the old helper program |
-| GIOffscreen | 1.0 | Ray tracing of the old helper program |
-| GIScreenLight | false | Ray tracing of the old helper program |
-| GIGameLamps | true | Ray tracing of the old helper program |
-| GIClamp | 1.0 | Ray tracing of the old helper program |
-| Denoise | true | Ray tracing of the old helper program |
-| Interleave | 1 | Ray tracing of the old helper program |
-| AOAlpha | 1 | Ray tracing of the old helper program |
-| DenoiseKernel | 3 | Ray tracing of the old helper program |
-| GlowGI | 0.0 | Ray tracing of the old helper program |
-| GlowDirect | 0.0 | Ray tracing of the old helper program |
-| GISpatial | 0 | Ray tracing of the old helper program |
-| GIReuse | 8 | Ray tracing of the old helper program |
-| GIInterleave | 1 | Ray tracing of the old helper program |
-| GIAmbient | 0.0 | Ray tracing of the old helper program |
-| GISky | 0.0 | Ray tracing of the old helper program |
-| RadianceCache | false | Ray tracing of the old helper program |
-| CacheStrength | 1.0 | Ray tracing of the old helper program |
-| CacheCellSize | 128.0 | Ray tracing of the old helper program |
-| CacheRays | 8 | Ray tracing of the old helper program |
-| CacheFrames | 16 | Ray tracing of the old helper program |
-| CacheExteriors | false | Ray tracing of the old helper program |
-| CacheSpread | 8 | Ray tracing of the old helper program |
-| CacheRaysExterior | 4 | Ray tracing of the old helper program |
-| CacheSpreadExterior | 8 | Ray tracing of the old helper program |
-| CacheVisibility | true | Ray tracing of the old helper program |
-| CacheCascades | 2 | Ray tracing of the old helper program |
-| SkyMissSH | true | Ray tracing of the old helper program |
-| GIMovingHistory | 4 | Ray tracing of the old helper program |
-| GIReuseSpread | true | Ray tracing of the old helper program |
-| GIReuseShuffle | true | Ray tracing of the old helper program |
-| GIDenoiseAntiLag | 3.0 | Ray tracing of the old helper program |
-| GIDenoiseAntiFirefly | true | Ray tracing of the old helper program |
-| GIDenoiseFireflyK | 2.0 | Ray tracing of the old helper program |
-| GIDenoiseFireflySpread | 4 | Ray tracing of the old helper program |
-| GIDenoiseSunGI | true | Ray tracing of the old helper program |
-| GIDenoiseRoomGI | true | Ray tracing of the old helper program |
-| RoomGIGlow | 1.0 | Ray tracing of the old helper program |
-| GIDenoiseTune | 2 | Ray tracing of the old helper program |
-| GIGrassDenoise | 2 | Ray tracing of the old helper program |
-| GISamplePoints | false | Ray tracing of the old helper program |
-| GIScreenAmbientOut | false | Ray tracing of the old helper program |
-| GIValidate | true | Ray tracing of the old helper program |
-| SampleLockFix | true | Ray tracing of the old helper program |
-| NormalGuard | true | Ray tracing of the old helper program |
-| OcclusionOnD3D9 | true | Ray tracing of the old helper program |
-| GIStrengthNight | -1.0 | Ray tracing of the old helper program |
-| GISkyNight | -1.0 | Ray tracing of the old helper program |
-| GlowGINight | -1.0 | Ray tracing of the old helper program |
-| GIClampNight | -1.0 | Ray tracing of the old helper program |
-| SkyMissNightAmbient | -1.0 | Ray tracing of the old helper program |
-| GISunDuskFade | -1.0 | Ray tracing of the old helper program |
-| GILeafTransmission | 0.0 | Ray tracing of the old helper program |
-| GIStrengthInterior | 2.0 | Ray tracing of the old helper program |
-| GIAmbientInterior | -1.0 | Ray tracing of the old helper program |
-| GIClampInterior | -1.0 | Ray tracing of the old helper program |
-| GIDistanceInterior | -1.0 | Ray tracing of the old helper program |
-| GlowGIInterior | 1.5 | Ray tracing of the old helper program |
-| GlowDirectInterior | -1.0 | Ray tracing of the old helper program |
-| LegacyTiltInterior | -1.0 | Ray tracing of the old helper program |
-| LegacyTilt | 0.0 | Ray tracing of the old helper program |
+| GI | false | In the O menu: Ray Tracing |
+| GIDistance | 1500.0 | In the O menu: Ray Tracing |
+| GIStrength | 1.0 | In the O menu: Ray Tracing |
+| GIOffscreen | 1.0 | In the O menu: Ray Tracing |
+| GIScreenLight | false | In the O menu: Ray Tracing |
+| GIGameLamps | true | In the O menu: Ray Tracing |
+| GIClamp | 1.0 | In the O menu: Ray Tracing |
+| Denoise | true | In the O menu: Ray Tracing |
+| Interleave | 1 | In the O menu: Ray Tracing |
+| AOAlpha | 1 | In the O menu: Ray Tracing |
+| DenoiseKernel | 3 | In the O menu: Ray Tracing |
+| GlowGI | 0.0 | In the O menu: Ray Tracing |
+| GlowDirect | 0.0 | Ray tracing: not here yet, or of the old helper program |
+| GISpatial | 0 | Ray tracing: not here yet, or of the old helper program |
+| GIReuse | 8 | Ray tracing: not here yet, or of the old helper program |
+| GIInterleave | 1 | Ray tracing: not here yet, or of the old helper program |
+| GIAmbient | 0.0 | In the O menu: Ray Tracing |
+| GISky | 0.0 | In the O menu: Ray Tracing |
+| RadianceCache | false | In the O menu: Ray Tracing |
+| CacheStrength | 1.0 | In the O menu: Ray Tracing |
+| CacheCellSize | 128.0 | Ray tracing: not here yet, or of the old helper program |
+| CacheRays | 8 | Ray tracing: not here yet, or of the old helper program |
+| CacheFrames | 16 | Ray tracing: not here yet, or of the old helper program |
+| CacheExteriors | false | Ray tracing: not here yet, or of the old helper program |
+| CacheSpread | 8 | Ray tracing: not here yet, or of the old helper program |
+| CacheRaysExterior | 4 | Ray tracing: not here yet, or of the old helper program |
+| CacheSpreadExterior | 8 | Ray tracing: not here yet, or of the old helper program |
+| CacheVisibility | true | Ray tracing: not here yet, or of the old helper program |
+| CacheCascades | 2 | Ray tracing: not here yet, or of the old helper program |
+| SkyMissSH | true | Ray tracing: not here yet, or of the old helper program |
+| GIMovingHistory | 4 | Ray tracing: not here yet, or of the old helper program |
+| GIReuseSpread | true | Ray tracing: not here yet, or of the old helper program |
+| GIReuseShuffle | true | Ray tracing: not here yet, or of the old helper program |
+| GIDenoiseAntiLag | 3.0 | In the O menu: Ray Tracing |
+| GIDenoiseAntiFirefly | true | Ray tracing: not here yet, or of the old helper program |
+| GIDenoiseFireflyK | 2.0 | Ray tracing: not here yet, or of the old helper program |
+| GIDenoiseFireflySpread | 4 | Ray tracing: not here yet, or of the old helper program |
+| GIDenoiseSunGI | true | Ray tracing: not here yet, or of the old helper program |
+| GIDenoiseRoomGI | true | Ray tracing: not here yet, or of the old helper program |
+| RoomGIGlow | 1.0 | Ray tracing: not here yet, or of the old helper program |
+| GIDenoiseTune | 2 | Ray tracing: not here yet, or of the old helper program |
+| GIGrassDenoise | 2 | Ray tracing: not here yet, or of the old helper program |
+| GISamplePoints | false | Ray tracing: not here yet, or of the old helper program |
+| GIScreenAmbientOut | false | Ray tracing: not here yet, or of the old helper program |
+| GIValidate | true | Ray tracing: not here yet, or of the old helper program |
+| SampleLockFix | true | Ray tracing: not here yet, or of the old helper program |
+| NormalGuard | true | Ray tracing: not here yet, or of the old helper program |
+| OcclusionOnD3D9 | true | Ray tracing: not here yet, or of the old helper program |
+| GIStrengthNight | -1.0 | Ray tracing: not here yet, or of the old helper program |
+| GISkyNight | -1.0 | Ray tracing: not here yet, or of the old helper program |
+| GlowGINight | -1.0 | Ray tracing: not here yet, or of the old helper program |
+| GIClampNight | -1.0 | Ray tracing: not here yet, or of the old helper program |
+| SkyMissNightAmbient | -1.0 | Ray tracing: not here yet, or of the old helper program |
+| GISunDuskFade | -1.0 | Ray tracing: not here yet, or of the old helper program |
+| GILeafTransmission | 0.0 | Ray tracing: not here yet, or of the old helper program |
+| GIStrengthInterior | 2.0 | Ray tracing: not here yet, or of the old helper program |
+| GIAmbientInterior | -1.0 | Ray tracing: not here yet, or of the old helper program |
+| GIClampInterior | -1.0 | Ray tracing: not here yet, or of the old helper program |
+| GIDistanceInterior | -1.0 | Ray tracing: not here yet, or of the old helper program |
+| GlowGIInterior | 1.5 | Ray tracing: not here yet, or of the old helper program |
+| GlowDirectInterior | -1.0 | Ray tracing: not here yet, or of the old helper program |
+| LegacyTiltInterior | -1.0 | Ray tracing: not here yet, or of the old helper program |
+| LegacyTilt | 0.0 | Ray tracing: not here yet, or of the old helper program |
 
 ### Shaders.AmbientOcclusion.FastPaths
 
@@ -891,16 +894,16 @@ UNOFFICIAL port; this list is written by a script from Vegas Shaders 1.1.8's own
 | AlbedoFallbackCap | 0.12 | Not here: the engine keeps no picture of the surfaces' own colours; the older reckoning by brightness is used |
 | InteriorBounceShare | 1.0 | In the O menu: Ambient Light |
 | ExteriorBalance | false | In the O menu: Ambient Light |
-| GISingleHistory | true | Ray tracing of the old helper program |
-| GIGrassBlur | true | Ray tracing of the old helper program |
-| AmbientReplace | 0.0 | Ray tracing of the old helper program |
-| AmbientFloor | 0.15 | Ray tracing of the old helper program |
-| AmbientReplaceNight | -1.0 | Ray tracing of the old helper program |
-| AmbientFloorNight | -1.0 | Ray tracing of the old helper program |
-| SunGI | false | Ray tracing of the old helper program |
-| AmbientReplaceInterior | 0.0 | Ray tracing of the old helper program |
-| AmbientFloorInterior | 0.3 | Ray tracing of the old helper program |
-| RoomGI | false | Ray tracing of the old helper program |
+| GISingleHistory | true | Ray tracing: not here yet, or of the old helper program |
+| GIGrassBlur | true | Ray tracing: not here yet, or of the old helper program |
+| AmbientReplace | 0.0 | Ray tracing: not here yet, or of the old helper program |
+| AmbientFloor | 0.15 | Ray tracing: not here yet, or of the old helper program |
+| AmbientReplaceNight | -1.0 | Ray tracing: not here yet, or of the old helper program |
+| AmbientFloorNight | -1.0 | Ray tracing: not here yet, or of the old helper program |
+| SunGI | false | Ray tracing: not here yet, or of the old helper program |
+| AmbientReplaceInterior | 0.0 | Ray tracing: not here yet, or of the old helper program |
+| AmbientFloorInterior | 0.3 | Ray tracing: not here yet, or of the old helper program |
+| RoomGI | false | Ray tracing: not here yet, or of the old helper program |
 | NoEdgeOutline | true | Of the old engine |
 | EdgeReject | true | In the O menu: Ambient Light |
 | TemporalJitterFix | true | Of the old engine |
@@ -2188,38 +2191,38 @@ UNOFFICIAL port; this list is written by a script from Vegas Shaders 1.1.8's own
 
 | Setting | Starts at | Here |
 |---|---|---|
-| SunAngle | 0.0 | Ray tracing of the old helper program |
-| Denoise | true | Ray tracing of the old helper program |
-| DenoiseKernel | 5 | Ray tracing of the old helper program |
-| HalfResolution | false | Ray tracing of the old helper program |
-| Enabled | false | Ray tracing of the old helper program |
-| Mode | 1 | Ray tracing of the old helper program |
-| ForwardLookup | true | Ray tracing of the old helper program |
-| ForwardDepthTolerance | 0.02 | Ray tracing of the old helper program |
-| TraceFixes | false | Ray tracing of the old helper program |
-| NearestBlocker | false | Ray tracing of the old helper program |
-| DenoiserFixes | false | Ray tracing of the old helper program |
-| RealSun | false | Ray tracing of the old helper program |
-| Strength | 1.0 | Ray tracing of the old helper program |
-| Range | 6000 | Ray tracing of the old helper program |
-| NormalBias | 2.0 | Ray tracing of the old helper program |
-| NormalBiasPerUnit | 0.0005 | Ray tracing of the old helper program |
-| StartBias | 1.0 | Ray tracing of the old helper program |
-| CloudShadows | false | Ray tracing of the old helper program |
-| Penumbra | false | Ray tracing of the old helper program |
-| ContactShadows | 1.0 | Ray tracing of the old helper program |
-| ContactLength | 24.0 | Ray tracing of the old helper program |
-| PenumbraMaxRadius | 32.0 | Ray tracing of the old helper program |
-| ShadowDenoiser | true | Ray tracing of the old helper program |
-| DenoiserHistory | 32.0 | Ray tracing of the old helper program |
-| DenoiserMaxRadius | 32.0 | Ray tracing of the old helper program |
-| DenoiserStabilize | 4.0 | Ray tracing of the old helper program |
+| SunAngle | 0.0 | In the O menu: Ray Tracing |
+| Denoise | true | Ray tracing: not here yet, or of the old helper program |
+| DenoiseKernel | 5 | Ray tracing: not here yet, or of the old helper program |
+| HalfResolution | false | In the O menu: Ray Tracing |
+| Enabled | false | In the O menu: Ray Tracing |
+| Mode | 1 | In the O menu: Ray Tracing |
+| ForwardLookup | true | Ray tracing: not here yet, or of the old helper program |
+| ForwardDepthTolerance | 0.02 | In the O menu: Ray Tracing |
+| TraceFixes | false | Ray tracing: not here yet, or of the old helper program |
+| NearestBlocker | false | In the O menu: Ray Tracing |
+| DenoiserFixes | false | Ray tracing: not here yet, or of the old helper program |
+| RealSun | false | Ray tracing: not here yet, or of the old helper program |
+| Strength | 1.0 | In the O menu: Ray Tracing |
+| Range | 6000 | In the O menu: Ray Tracing |
+| NormalBias | 2.0 | In the O menu: Ray Tracing |
+| NormalBiasPerUnit | 0.0005 | In the O menu: Ray Tracing |
+| StartBias | 1.0 | In the O menu: Ray Tracing |
+| CloudShadows | false | Ray tracing: not here yet, or of the old helper program |
+| Penumbra | false | In the O menu: Ray Tracing |
+| ContactShadows | 1.0 | In the O menu: Ray Tracing |
+| ContactLength | 24.0 | In the O menu: Ray Tracing |
+| PenumbraMaxRadius | 32.0 | Ray tracing: not here yet, or of the old helper program |
+| ShadowDenoiser | true | In the O menu: Ray Tracing |
+| DenoiserHistory | 32.0 | In the O menu: Ray Tracing |
+| DenoiserMaxRadius | 32.0 | In the O menu: Ray Tracing |
+| DenoiserStabilize | 4.0 | Ray tracing: not here yet, or of the old helper program |
 | DenoiserDebugView | 0 | A test or a log |
-| DenoiserCore | 0 | Ray tracing of the old helper program |
-| RayLength | 30000 | Ray tracing of the old helper program |
+| DenoiserCore | 0 | Ray tracing: not here yet, or of the old helper program |
+| RayLength | 30000 | In the O menu: Ray Tracing |
 | DebugView | 0 | A test or a log |
-| LeafTransmission | 0.0 | Ray tracing of the old helper program |
-| LeafSoftEdges | false | Ray tracing of the old helper program |
+| LeafTransmission | 0.0 | In the O menu: Ray Tracing |
+| LeafSoftEdges | false | Ray tracing: not here yet, or of the old helper program |
 
 ### Shaders.ShadowsExteriors.SunSmoothing
 
@@ -2582,70 +2585,70 @@ UNOFFICIAL port; this list is written by a script from Vegas Shaders 1.1.8's own
 
 | Setting | Starts at | Here |
 |---|---|---|
-| Enabled | false | Ray tracing of the old helper program |
-| Live | true | Ray tracing of the old helper program |
-| SameFrame | true | Ray tracing of the old helper program |
-| FollowRenderScale | false | Ray tracing of the old helper program |
-| MaxLamps | 63 | Ray tracing of the old helper program |
-| LampsPerPixel | 2 | Ray tracing of the old helper program |
-| ManyLights | false | Ray tracing of the old helper program |
-| ManyLightsMax | 254 | Ray tracing of the old helper program |
-| ManyLightsRays | 1 | Ray tracing of the old helper program |
-| ManyLightsSpatial | 1 | Ray tracing of the old helper program |
-| ManyLightsHistory | 16 | Ray tracing of the old helper program |
-| MovingCasterHistory | 2 | Ray tracing of the old helper program |
-| ManyLightsRestStride | 2 | Ray tracing of the old helper program |
-| ManyLightsOneRay | true | Ray tracing of the old helper program |
-| ManyLightsSampleFix | true | Ray tracing of the old helper program |
-| Rays | 1 | Ray tracing of the old helper program |
-| LampRadius | 1.0 | Ray tracing of the old helper program |
-| InvisibleLightRadius | 24.0 | Ray tracing of the old helper program |
-| ShadowDenoiser | true | Ray tracing of the old helper program |
-| DenoiseLamps | 4 | Ray tracing of the old helper program |
-| PhysicalLampSize | true | Ray tracing of the old helper program |
-| PhysicalLampScale | 1.0 | Ray tracing of the old helper program |
-| PhysicalLampMin | 2.0 | Ray tracing of the old helper program |
-| PhysicalLampMax | 24.0 | Ray tracing of the old helper program |
-| DenoiserHistory | 32.0 | Ray tracing of the old helper program |
-| DenoiserMaxRadius | 32.0 | Ray tracing of the old helper program |
-| DenoiserStabilize | 4.0 | Ray tracing of the old helper program |
+| Enabled | false | In the O menu: Ray Tracing |
+| Live | true | Ray tracing: not here yet, or of the old helper program |
+| SameFrame | true | Ray tracing: not here yet, or of the old helper program |
+| FollowRenderScale | false | Ray tracing: not here yet, or of the old helper program |
+| MaxLamps | 63 | In the O menu: Ray Tracing |
+| LampsPerPixel | 2 | In the O menu: Ray Tracing |
+| ManyLights | false | In the O menu: Ray Tracing |
+| ManyLightsMax | 254 | Ray tracing: not here yet, or of the old helper program |
+| ManyLightsRays | 1 | Ray tracing: not here yet, or of the old helper program |
+| ManyLightsSpatial | 1 | Ray tracing: not here yet, or of the old helper program |
+| ManyLightsHistory | 16 | In the O menu: Ray Tracing |
+| MovingCasterHistory | 2 | Ray tracing: not here yet, or of the old helper program |
+| ManyLightsRestStride | 2 | Ray tracing: not here yet, or of the old helper program |
+| ManyLightsOneRay | true | Ray tracing: not here yet, or of the old helper program |
+| ManyLightsSampleFix | true | Ray tracing: not here yet, or of the old helper program |
+| Rays | 1 | Ray tracing: not here yet, or of the old helper program |
+| LampRadius | 1.0 | In the O menu: Ray Tracing |
+| InvisibleLightRadius | 24.0 | In the O menu: Ray Tracing |
+| ShadowDenoiser | true | In the O menu: Ray Tracing |
+| DenoiseLamps | 4 | Ray tracing: not here yet, or of the old helper program |
+| PhysicalLampSize | true | In the O menu: Ray Tracing |
+| PhysicalLampScale | 1.0 | In the O menu: Ray Tracing |
+| PhysicalLampMin | 2.0 | In the O menu: Ray Tracing |
+| PhysicalLampMax | 24.0 | In the O menu: Ray Tracing |
+| DenoiserHistory | 32.0 | In the O menu: Ray Tracing |
+| DenoiserMaxRadius | 32.0 | In the O menu: Ray Tracing |
+| DenoiserStabilize | 4.0 | Ray tracing: not here yet, or of the old helper program |
 | DenoiserDebugView | 0 | A test or a log |
-| DenoiserCore | 0 | Ray tracing of the old helper program |
-| Jitter | -1 | Ray tracing of the old helper program |
-| StartOffset | 0.5 | Ray tracing of the old helper program |
-| LampStop | 12.0 | Ray tracing of the old helper program |
-| SkipLampModels | true | Ray tracing of the old helper program |
-| SkipLampGlass | true | Ray tracing of the old helper program |
-| ActorsFromCubeMaps | true | Ray tracing of the old helper program |
-| DepthTolerance | 0.02 | Ray tracing of the old helper program |
+| DenoiserCore | 0 | Ray tracing: not here yet, or of the old helper program |
+| Jitter | -1 | Ray tracing: not here yet, or of the old helper program |
+| StartOffset | 0.5 | In the O menu: Ray Tracing |
+| LampStop | 12.0 | In the O menu: Ray Tracing |
+| SkipLampModels | true | In the O menu: Ray Tracing |
+| SkipLampGlass | true | Ray tracing: not here yet, or of the old helper program |
+| ActorsFromCubeMaps | true | Ray tracing: not here yet, or of the old helper program |
+| DepthTolerance | 0.02 | In the O menu: Ray Tracing |
 | DebugView | 0 | A test or a log |
-| SkipTracedCubes | true | Ray tracing of the old helper program |
-| Interleave | 1 | Ray tracing of the old helper program |
-| Denoise | false | Ray tracing of the old helper program |
-| Exteriors | false | Ray tracing of the old helper program |
-| RankBy | 0 | Ray tracing of the old helper program |
-| StartOffsetPerUnit | 0.002 | Ray tracing of the old helper program |
-| ContactShadows | 1.0 | Ray tracing of the old helper program |
-| ContactLength | 24.0 | Ray tracing of the old helper program |
-| ExteriorForward | false | Ray tracing of the old helper program |
-| ExteriorManyLights | true | Ray tracing of the old helper program |
-| AlphaTest | true | Ray tracing of the old helper program |
-| ExteriorLampStop | 40.0 | Ray tracing of the old helper program |
+| SkipTracedCubes | true | Ray tracing: not here yet, or of the old helper program |
+| Interleave | 1 | Ray tracing: not here yet, or of the old helper program |
+| Denoise | false | Ray tracing: not here yet, or of the old helper program |
+| Exteriors | false | In the O menu: Ray Tracing |
+| RankBy | 0 | Ray tracing: not here yet, or of the old helper program |
+| StartOffsetPerUnit | 0.002 | In the O menu: Ray Tracing |
+| ContactShadows | 1.0 | In the O menu: Ray Tracing |
+| ContactLength | 24.0 | In the O menu: Ray Tracing |
+| ExteriorForward | false | Ray tracing: not here yet, or of the old helper program |
+| ExteriorManyLights | true | Ray tracing: not here yet, or of the old helper program |
+| AlphaTest | true | Ray tracing: not here yet, or of the old helper program |
+| ExteriorLampStop | 40.0 | In the O menu: Ray Tracing |
 | ExteriorDebug | 0 | A test or a log |
-| Flashlight | false | Ray tracing of the old helper program |
-| FlashlightStop | 40.0 | Ray tracing of the old helper program |
-| DenoiseHistory | 16.0 | Ray tracing of the old helper program |
-| Filter | -1 | Ray tracing of the old helper program |
-| FilterStep | 2 | Ray tracing of the old helper program |
-| FilterDepthSigma | 1.0 | Ray tracing of the old helper program |
-| FilterNormalPower | 32.0 | Ray tracing of the old helper program |
-| OneSided | false | Ray tracing of the old helper program |
-| DebugLamp | 0 | Ray tracing of the old helper program |
-| PhysicalLampSizeAll | false | Ray tracing of the old helper program |
-| PhysicalLampUnknown | 0.0 | Ray tracing of the old helper program |
-| PhysicalLampPerReach | 0.0 | Ray tracing of the old helper program |
-| DenoiseLampsByCoverage | false | Ray tracing of the old helper program |
-| FillLightShadowStrength | -1.0 | Ray tracing of the old helper program |
+| Flashlight | false | In the O menu: Ray Tracing |
+| FlashlightStop | 40.0 | Ray tracing: not here yet, or of the old helper program |
+| DenoiseHistory | 16.0 | Ray tracing: not here yet, or of the old helper program |
+| Filter | -1 | Ray tracing: not here yet, or of the old helper program |
+| FilterStep | 2 | Ray tracing: not here yet, or of the old helper program |
+| FilterDepthSigma | 1.0 | Ray tracing: not here yet, or of the old helper program |
+| FilterNormalPower | 32.0 | Ray tracing: not here yet, or of the old helper program |
+| OneSided | false | Ray tracing: not here yet, or of the old helper program |
+| DebugLamp | 0 | Ray tracing: not here yet, or of the old helper program |
+| PhysicalLampSizeAll | false | Ray tracing: not here yet, or of the old helper program |
+| PhysicalLampUnknown | 0.0 | In the O menu: Ray Tracing |
+| PhysicalLampPerReach | 0.0 | In the O menu: Ray Tracing |
+| DenoiseLampsByCoverage | false | Ray tracing: not here yet, or of the old helper program |
+| FillLightShadowStrength | -1.0 | Ray tracing: not here yet, or of the old helper program |
 
 ### Shaders.ShadowsInteriors.Status
 
@@ -2817,15 +2820,15 @@ UNOFFICIAL port; this list is written by a script from Vegas Shaders 1.1.8's own
 
 | Setting | Starts at | Here |
 |---|---|---|
-| Enabled | true | Ray tracing of the old helper program |
-| RaysPerCell | 2 | Ray tracing of the old helper program |
-| Temporal | 0.9 | Ray tracing of the old helper program |
-| TemporalMoving | 0.7 | Ray tracing of the old helper program |
-| Range | 8000.0 | Ray tracing of the old helper program |
-| FadeLength | 1000.0 | Ray tracing of the old helper program |
-| RayLength | 20000.0 | Ray tracing of the old helper program |
+| Enabled | true | In the O menu: Ray Tracing |
+| RaysPerCell | 2 | In the O menu: Ray Tracing |
+| Temporal | 0.9 | In the O menu: Ray Tracing |
+| TemporalMoving | 0.7 | In the O menu: Ray Tracing |
+| Range | 8000.0 | In the O menu: Ray Tracing |
+| FadeLength | 1000.0 | In the O menu: Ray Tracing |
+| RayLength | 20000.0 | In the O menu: Ray Tracing |
 | DebugView | 0 | A test or a log |
-| Expanded | true | In the O menu: Volumetric Light: "The wide look", without rays |
+| Expanded | true | In the O menu: Ray Tracing |
 | ExpandedDistance | 8000.0 | In the O menu: Volumetric Light |
 | ExpandedDensity | 0.015 | In the O menu: Volumetric Light |
 | ExpandedHeight | 1500.0 | In the O menu: Volumetric Light |
@@ -2940,47 +2943,47 @@ UNOFFICIAL port; this list is written by a script from Vegas Shaders 1.1.8's own
 
 | Setting | Starts at | Here |
 |---|---|---|
-| Enabled | false | Does nothing in Vegas Shaders 1.1.8 either |
-| RaysOnly | true | Ray tracing of the old helper program |
-| MetalBounce | 0.5 | Ray tracing of the old helper program |
-| MaxRoughness | 0.5 | Ray tracing of the old helper program |
-| Distance | 6000.0 | Ray tracing of the old helper program |
-| ScreenTolerance | 0.02 | Ray tracing of the old helper program |
-| EstimateBrightness | 1.0 | Ray tracing of the old helper program |
-| SunShadows | true | Ray tracing of the old helper program |
-| AlphaSolid | false | Ray tracing of the old helper program |
-| HitLamps | true | Ray tracing of the old helper program |
-| HitFlashlight | true | Ray tracing of the old helper program |
-| VisibleNormals | true | Ray tracing of the old helper program |
+| Enabled | false | In the O menu: Ray Tracing |
+| RaysOnly | true | In the O menu: Ray Tracing |
+| MetalBounce | 0.5 | In the O menu: Ray Tracing |
+| MaxRoughness | 0.5 | In the O menu: Ray Tracing |
+| Distance | 6000.0 | In the O menu: Ray Tracing |
+| ScreenTolerance | 0.02 | In the O menu: Ray Tracing |
+| EstimateBrightness | 1.0 | In the O menu: Ray Tracing |
+| SunShadows | true | In the O menu: Ray Tracing |
+| AlphaSolid | false | Ray tracing: not here yet, or of the old helper program |
+| HitLamps | true | In the O menu: Ray Tracing |
+| HitFlashlight | true | In the O menu: Ray Tracing |
+| VisibleNormals | true | In the O menu: Ray Tracing |
 | Weapon | 0.65 | In the O menu: Reflections |
 | WeaponMetal | 1.0 | In the O menu: Reflections |
 | WeaponRoughness | 0.28 | In the O menu: Reflections |
 | WeaponHands | false | In the O menu: Reflections |
-| RayReuse | false | Ray tracing of the old helper program |
-| Water | false | Ray tracing of the old helper program |
-| SkyPanorama | true | Ray tracing of the old helper program |
-| WaterSkipPlanar | false | Ray tracing of the old helper program |
-| WaterPlanarRefresh | 8 | Ray tracing of the old helper program |
-| WaterRoughness | 0.02 | Ray tracing of the old helper program |
-| ReuseRoughness | 0.2 | Ray tracing of the old helper program |
-| HitAmbientGrid | true | Ray tracing of the old helper program |
-| HitTextures | true | Does nothing in Vegas Shaders 1.1.8 either |
-| ShadeOffscreen | true | Ray tracing of the old helper program |
-| GlowBrightness | 3.0 | Ray tracing of the old helper program |
-| ContactSharpness | 0.3 | Ray tracing of the old helper program |
-| ContactSpread | 0.5 | Ray tracing of the old helper program |
-| RoughShare | 0.3 | Ray tracing of the old helper program |
-| RoughReach | 0.35 | Ray tracing of the old helper program |
-| Denoiser | true | Ray tracing of the old helper program |
-| DenoiserCore | 0 | Ray tracing of the old helper program |
-| DenoiserHistory | 32.0 | Ray tracing of the old helper program |
-| DenoiserMirrorHistory | 4.0 | Ray tracing of the old helper program |
-| DenoiserBlur | 10.0 | Ray tracing of the old helper program |
-| DenoiserAntiLag | 2.5 | Ray tracing of the old helper program |
-| MirrorJitter | 1 | Ray tracing of the old helper program |
-| MirrorJitterHistory | 8.0 | Ray tracing of the old helper program |
-| RideMainExchange | true | Ray tracing of the old helper program |
-| FollowRenderScale | true | Ray tracing of the old helper program |
+| RayReuse | false | In the O menu: Ray Tracing |
+| Water | false | Ray tracing: not here yet, or of the old helper program |
+| SkyPanorama | true | In the O menu: Ray Tracing |
+| WaterSkipPlanar | false | Ray tracing: not here yet, or of the old helper program |
+| WaterPlanarRefresh | 8 | Ray tracing: not here yet, or of the old helper program |
+| WaterRoughness | 0.02 | Ray tracing: not here yet, or of the old helper program |
+| ReuseRoughness | 0.2 | In the O menu: Ray Tracing |
+| HitAmbientGrid | true | In the O menu: Ray Tracing |
+| HitTextures | true | In the O menu: Ray Tracing |
+| ShadeOffscreen | true | In the O menu: Ray Tracing |
+| GlowBrightness | 3.0 | In the O menu: Ray Tracing |
+| ContactSharpness | 0.3 | In the O menu: Ray Tracing |
+| ContactSpread | 0.5 | In the O menu: Ray Tracing |
+| RoughShare | 0.3 | In the O menu: Ray Tracing |
+| RoughReach | 0.35 | In the O menu: Ray Tracing |
+| Denoiser | true | In the O menu: Ray Tracing |
+| DenoiserCore | 0 | Ray tracing: not here yet, or of the old helper program |
+| DenoiserHistory | 32.0 | In the O menu: Ray Tracing |
+| DenoiserMirrorHistory | 4.0 | In the O menu: Ray Tracing |
+| DenoiserBlur | 10.0 | In the O menu: Ray Tracing |
+| DenoiserAntiLag | 2.5 | In the O menu: Ray Tracing |
+| MirrorJitter | 1 | In the O menu: Ray Tracing |
+| MirrorJitterHistory | 8.0 | In the O menu: Ray Tracing |
+| RideMainExchange | true | Ray tracing: not here yet, or of the old helper program |
+| FollowRenderScale | true | Ray tracing: not here yet, or of the old helper program |
 | DenoiserDebugView | 0 | A test or a log |
 | SplitTest | false | A test or a log |
 | DebugView | 0 | A test or a log |
@@ -3925,10 +3928,10 @@ UNOFFICIAL port; this list is written by a script from Vegas Shaders 1.1.8's own
 | LampHazeAnisotropy | 0.3 | In the O menu: Fog |
 | LampHazeCore | 0.1 | In the O menu: Fog |
 | LampHazeMaxLamps | 8 | In the O menu: Fog |
-| LampHazeShadows | false | Ray tracing of the old helper program |
-| LampHazeShadowCell | 8 | Ray tracing of the old helper program |
-| LampHazeShadowSamples | 4 | Ray tracing of the old helper program |
-| LampHazeShadowTemporal | 0.8 | Ray tracing of the old helper program |
+| LampHazeShadows | false | Ray tracing: not here yet, or of the old helper program |
+| LampHazeShadowCell | 8 | Ray tracing: not here yet, or of the old helper program |
+| LampHazeShadowSamples | 4 | Ray tracing: not here yet, or of the old helper program |
+| LampHazeShadowTemporal | 0.8 | Ray tracing: not here yet, or of the old helper program |
 
 ### Shaders.VolumetricFog.Status
 

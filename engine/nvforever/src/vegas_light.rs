@@ -32,6 +32,7 @@ use bevy::render::texture::{CachedTexture, FallbackImage, FallbackImageZero, Gpu
 use bevy::render::view::ViewTarget;
 use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderStartup, RenderSystems};
 use crate::vegas_grid::Grid;
+use crate::vegas_ray_mirror::What;
 use fnv_world::sky::ColorType;
 use nvf_assets::vegas_values::P;
 
@@ -136,23 +137,26 @@ pub fn wants_surfaces() -> bool {
 fn round_about(night: f32, indoors: bool) -> (Vec4, Vec4, f32) {
     // The ray-traced bounce light of this run lights the rooms already (vegas_overlap.rs).
     let traced = if indoors && crate::rt_settings::choice().any() { 0.0 } else { 1.0 };
+    // What rays work out in their place (vegas_ray_mirror.rs `What::Round`).
+    let rays = nvf_assets::authored::physical_pbr() && crate::vegas_rays::wanted();
+    let much = |screen: f32| if rays && P::RayBounceOn.on() { P::RayBounceMuch.v() } else { screen };
     if P::AmbientOn.on() {
         let reach = P::AmbientReach.v();
         return (
             Vec4::new(reach, P::AmbientMuch.v(), P::AmbientLeast.v(), P::AmbientLuma.v()),
-            Vec4::new(P::AmbientBounce.v() * 1.5 * traced, reach, P::AmbientFar.v(), 1.0),
+            Vec4::new(much(P::AmbientBounce.v() * 1.5 * traced), reach, P::AmbientFar.v(), 1.0),
             1.0,
         );
     }
     let at = |p: P| p.at(night, indoors);
-    let shade = if P::OccludeOn.on() && at(P::OccludeHere) > 0.5 { Vec4::new(at(P::OccludeRange), at(P::OccludeMuch), at(P::OccludeLeast), at(P::OccludeLuma)) } else { Vec4::ZERO };
-    let bounce = if P::BounceOn.on() { P::BounceMuch.v() * traced } else { 0.0 };
+    let shade = if P::OccludeOn.on() && at(P::OccludeHere) > 0.5 { Vec4::new(at(P::OccludeRange), at(P::OccludeMuch), at(P::OccludeLeast), at(P::OccludeLuma)) } else if rays && P::RayOpenOn.on() { Vec4::new(P::RayOpenFar.v(), 1.0, 0.0, 1.0) } else { Vec4::ZERO };
+    let bounce = much(if P::BounceOn.on() { P::BounceMuch.v() * traced } else { 0.0 });
     (shade, Vec4::new(bounce, P::BounceReach.v(), P::BounceFar.v(), 0.0), P::BounceOff.v())
 }
 
 /// Whether any of them is on.
 pub fn wanted() -> bool {
-    (P::AmbientOn.on() || P::OccludeOn.on() || P::BounceOn.on() || P::ShaftsOn.on() || P::MirrorOn.on() || P::PoolMirrorOn.on() || P::RoofOn.on() || (P::CloudOn.on() && P::CloudShade.v() > 0.0)) && nvf_assets::authored::physical_pbr()
+    (P::AmbientOn.on() || P::OccludeOn.on() || P::BounceOn.on() || P::ShaftsOn.on() || P::MirrorOn.on() || P::PoolMirrorOn.on() || P::RoofOn.on() || (P::CloudOn.on() && P::CloudShade.v() > 0.0)) && nvf_assets::authored::physical_pbr() || crate::vegas_rays::wanted()
 }
 
 /// The light in the air between the night's values and the day's (VolumetricLight.cpp).
@@ -167,7 +171,7 @@ fn air(day: f32) -> (Vec4, f32) {
 /// The wide look of the light in the air (`VolumetricLight.RT` Expanded): the air's numbers and
 /// `Light::wide`. The night scales its density as it does the plain look's.
 fn wide(plain: Vec4, clouds: bool) -> (Vec4, Vec4) {
-    if !P::WideOn.on() {
+    if !P::WideOn.on() && !(P::RayAirWide.on() && crate::vegas_ray_air::traced()) {
         return (plain, Vec4::ZERO);
     }
     let by_day = P::ShaftsThick.v() * 0.001;
@@ -213,7 +217,7 @@ fn follow(
     mut seen: Local<Seen>,
     frame: Option<Res<bevy::render::globals::VegasFrame>>,
     images: Res<Assets<Image>>,
-    frames: Res<FrameCount>,
+    (frames, time): (Res<FrameCount>, Res<Time>),
     sky: Option<Res<crate::sky::SkyState>>,
     under: Option<Res<crate::underwater::CameraSubmerged>>,
     suns: Query<(&GlobalTransform, &DirectionalLight), With<crate::sky::Sun>>,
@@ -247,6 +251,12 @@ fn follow(
         // Bevy's own way: a place before the eye has a negative z there.
         let clip_from_eye = p.get_clip_from_view() * Mat4::from_quat(rotation.inverse());
         let before = seen.step(frames.0, clip_from_eye, eye);
+        // How far the picture's middle went, in cells of the original's grid of the air (16 pixels).
+        let moved = before.map_or(0.0, |before| {
+            let was = before * (rotation * Vec3::NEG_Z * 2000.0).extend(1.0);
+            (was.truncate().truncate() / was.w.max(1.0e-3) * Vec2::new(60.0, 34.0)).length()
+        });
+        let air_keep = if crate::vegas_ray_air::traced() { crate::vegas_ray_air::keeps(moved, time.delta_secs()) } else { P::ShaftsKeep.v() };
         let keep = |on: bool, much: f32| if on && before.is_some() { much } else { 0.0 };
         // The engine's cube of the surroundings, as its own shading reads it.
         let cube = surroundings.and_then(|light| {
@@ -267,7 +277,7 @@ fn follow(
             kept: Vec4::new(
                 keep(if ambient_on { P::AmbientKeep.on() } else { P::BounceOn.on() && P::BounceKeep.on() }, 0.9),
                 keep(true, P::MirrorKeep.v()),
-                keep(true, P::ShaftsKeep.v()),
+                keep(true, air_keep),
                 0.0,
             ),
             before: before.unwrap_or_default(),
@@ -339,6 +349,16 @@ impl LightPipelines {
     pub(crate) fn shared(&self) -> (&[BindGroupLayoutDescriptor; 2], &RenderPipelineDescriptor, &Sampler) {
         (&self.layouts, &self.base, &self.sampler)
     }
+
+    /// The reflections' second bind group's layout, for the traced ones'.
+    pub(crate) fn mirrors(&self) -> &BindGroupLayoutDescriptor {
+        &self.mirrors
+    }
+
+    /// The second bind group's of the light in the air.
+    pub(crate) fn lights(&self) -> &BindGroupLayoutDescriptor {
+        &self.lights
+    }
 }
 
 #[derive(Component)]
@@ -357,8 +377,9 @@ fn init_pipelines(mut commands: Commands, device: Res<RenderDevice>, assets: Res
         let depth = if multi { texture_depth_2d_multisampled() } else { texture_depth_2d() };
         BindGroupLayoutDescriptor::new(
             "vegas_light_layout",
+            // (The traced reflections read them in a compute pass.)
             &BindGroupLayoutEntries::sequential(
-                ShaderStages::FRAGMENT,
+                ShaderStages::FRAGMENT | ShaderStages::COMPUTE,
                 (picture(), sampler(SamplerBindingType::Filtering), picture(), depth, uniform_buffer::<GlobalsUniform>(false), uniform_buffer::<VegasLight>(true)),
             ),
         )
@@ -387,7 +408,7 @@ fn init_pipelines(mut commands: Commands, device: Res<RenderDevice>, assets: Res
     let lights = BindGroupLayoutDescriptor::new(
         "vegas_light_lights_layout",
         &BindGroupLayoutEntries::sequential(
-            ShaderStages::FRAGMENT,
+            ShaderStages::FRAGMENT | ShaderStages::COMPUTE,
             (uniform_buffer::<GpuLights>(true), texture_2d_array(TextureSampleType::Depth), comparison, picture()),
         ),
     );
@@ -395,7 +416,7 @@ fn init_pipelines(mut commands: Commands, device: Res<RenderDevice>, assets: Res
     let mirrors = BindGroupLayoutDescriptor::new(
         "vegas_light_mirrors_layout",
         &BindGroupLayoutEntries::sequential(
-            ShaderStages::FRAGMENT,
+            ShaderStages::FRAGMENT | ShaderStages::COMPUTE,
             (picture(), picture(), texture_cube(TextureSampleType::Float { filterable: true }), picture(), picture(), uniform_buffer::<Grid>(false)),
         ),
     );
@@ -454,7 +475,8 @@ fn prepare(
                     sample_count: 1,
                     dimension: TextureDimension::D2,
                     format: LIGHT,
-                    usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+                    // (The traced light in the air is written by a compute pass.)
+                    usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING | TextureUsages::STORAGE_BINDING,
                     view_formats: &[],
                 },
             )
@@ -486,8 +508,10 @@ pub(crate) fn light_pass(
         Option<&NvfSurfaceBuffer>,
         Option<&crate::vegas_grid::GridView>,
         Option<&Surroundings>,
+        Option<&crate::vegas_ray_mirror::RayMirrorView>,
     )>,
     (light_meta, samplers): (Res<LightMeta>, Option<Res<ShadowSamplers>>),
+    (scene, traced, air_rays): (Option<Res<crate::vegas_rays::Scene>>, Option<Res<crate::vegas_ray_mirror::Pipelines>>, Option<Res<crate::vegas_ray_air::Pipelines>>),
     (clouds, images, (blank, black)): (Option<Res<crate::vegas_clouds::VegasCloudPictures>>, Res<RenderAssets<GpuImage>>, (Res<FallbackImage>, Res<FallbackImageZero>)),
     pipelines: Res<LightPipelines>,
     cache: Res<PipelineCache>,
@@ -496,7 +520,7 @@ pub(crate) fn light_pass(
     device: Res<RenderDevice>,
     mut ctx: RenderContext,
 ) {
-    let (target, light, index, lv, prepass, shadows, offset, surfaces, grid, surroundings) = view.into_inner();
+    let (target, light, index, lv, prepass, shadows, offset, surfaces, grid, surroundings, rays) = view.into_inner();
     if target.main_texture_format() != LIGHT || crate::ssao::depth_multisampled(prepass) != Some(lv.multi) {
         return;
     }
@@ -526,7 +550,7 @@ pub(crate) fn light_pass(
         _ => None,
     };
     let shade = shade.map(|view| (device.create_bind_group("vegas_light_clouds_bind_group", &cache.get_bind_group_layout(&pipelines.clouds), &BindGroupEntries::single(view)), None));
-    let mut draw = |pipeline: &RenderPipeline, picture: &TextureView, gathered: &TextureView, to: &TextureView, with: Option<&(BindGroup, Option<u32>)>| {
+    let draw = |ctx: &mut RenderContext, pipeline: &RenderPipeline, picture: &TextureView, gathered: &TextureView, to: &TextureView, with: Option<&(BindGroup, Option<u32>)>| {
         let group = device.create_bind_group("vegas_light_bind_group", &layout, &BindGroupEntries::sequential((picture, &pipelines.sampler, gathered, depth, globals.clone(), binding.clone())));
         let mut pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
             label: Some("vegas_light_pass"),
@@ -547,29 +571,40 @@ pub(crate) fn light_pass(
     let [on_surfaces, air, clouds, mirrors] = light.draws();
     if let (true, Some(shade)) = (clouds, &shade) {
         let post = target.post_process_write();
-        draw(ready[CLOUDS], post.source, a, post.destination, Some(shade));
+        draw(&mut ctx, ready[CLOUDS], post.source, a, post.destination, Some(shade));
     }
+    let shared = |device: &RenderDevice, picture: &TextureView, gathered: &TextureView| {
+        device.create_bind_group("vegas_light_bind_group", &layout, &BindGroupEntries::sequential((picture, &pipelines.sampler, gathered, depth, globals.clone(), binding.clone())))
+    };
     // An effect's five passes from `first`: worked out, smoothed twice, with last frame's, laid on.
     // (The first reads no gathered picture but the last frame's, for light that bounces again; the
     // other half-size one stands in where there is none.)
-    let mut effect = |first: usize, kept: &Option<[CachedTexture; 2]>, with: [Option<&(BindGroup, Option<u32>)>; 2]| {
+    let effect = |ctx: &mut RenderContext, first: usize, kept: &Option<[CachedTexture; 2]>, with: [Option<&(BindGroup, Option<u32>)>; 2]| {
         let post = target.post_process_write();
-        draw(ready[first], post.source, kept.as_ref().map_or(b, |k| &k[0].default_view), a, with[0]);
-        draw(ready[first + 1], post.source, a, b, None);
-        draw(ready[first + 2], post.source, b, a, None);
+        let by_rays = (first == AIR).then(|| Some((air_rays.as_deref()?, scene.as_deref()?.group()?, with[0]?))).flatten();
+        if let Some((rays, scene, lights, pipeline)) = by_rays.and_then(|(r, s, l)| Some((r, s, l, r.ready(&cache, lv.multi)?))) {
+            rays.draw(pipeline, ctx.command_encoder(), &device, &cache, scene, (&shared(&device, post.source, b), index.index()), (&lights.0, lights.1), (a, lv.half[0].texture.size()));
+        } else {
+            draw(ctx, ready[first], post.source, kept.as_ref().map_or(b, |k| &k[0].default_view), a, with[0]);
+        }
+        draw(ctx, ready[first + 1], post.source, a, b, None);
+        draw(ctx, ready[first + 2], post.source, b, a, None);
         let done = match kept {
             Some([old, new]) => {
-                draw(ready[first + 3], a, &old.default_view, &new.default_view, None);
+                draw(ctx, ready[first + 3], a, &old.default_view, &new.default_view, None);
                 &new.default_view
             }
             None => a,
         };
-        draw(ready[first + 4], post.source, done, post.destination, with[1]);
+        draw(ctx, ready[first + 4], post.source, done, post.destination, with[1]);
     };
-    if on_surfaces {
-        effect(SURFACES, &lv.kept[0], [None, None]);
-    }
-    if let (true, Some(uniform)) = (mirrors, grid_uniform.0.binding()) {
+    let round_by_rays = rays.and_then(|r| r.of(What::Round)).is_some();
+    // What the traced passes need beside the pictures: the scene and their own pipelines.
+    let trace = |what: What| {
+        let (rays, scene, own) = (rays?.of(what)?, scene.as_deref()?.group()?, traced.as_deref()?);
+        Some((rays, scene, own, rays.ready(&cache)?))
+    };
+    let with = grid_uniform.0.binding().filter(|_| mirrors || round_by_rays).map(|uniform| {
         let black = &black.texture_view;
         let kept = surfaces.and_then(|s| Some((s.reader_view(0)?, s.reader_view(1)?)));
         let cube = surroundings.and_then(|s| images.get(s.0)).map_or(&blank.cube.texture_view, |i| &i.texture_view);
@@ -585,11 +620,30 @@ pub(crate) fn light_pass(
                 uniform,
             )),
         );
-        let with = (group, None);
-        effect(MIRRORS, &lv.kept[1], [Some(&with), Some(&with)]);
+        (group, None)
+    });
+    if on_surfaces {
+        if let (Some((rays, scene, own, ready_rays)), Some(with)) = (trace(What::Round), &with) {
+            let post = target.post_process_write();
+            // What of the two is not traced comes from the screen as before.
+            draw(&mut ctx, ready[SURFACES], post.source, lv.kept[0].as_ref().map_or(b, |k| &k[0].default_view), a, None);
+            let done = rays.draw(ready_rays, ctx.command_encoder(), &device, &cache, own, scene, (&shared(&device, post.source, a), index.index()), &with.0, b);
+            draw(&mut ctx, ready[SURFACES + 4], post.source, done, post.destination, None);
+        } else {
+            effect(&mut ctx, SURFACES, &lv.kept[0], [None, None]);
+        }
+    }
+    if let (true, Some(with)) = (mirrors, &with) {
+        if let Some((rays, scene, own, ready_rays)) = trace(What::Mirrors) {
+            let post = target.post_process_write();
+            let done = rays.draw(ready_rays, ctx.command_encoder(), &device, &cache, own, scene, (&shared(&device, post.source, b), index.index()), &with.0, a);
+            draw(&mut ctx, ready[MIRRORS + 4], post.source, done, post.destination, Some(with));
+        } else {
+            effect(&mut ctx, MIRRORS, &lv.kept[1], [Some(with), Some(with)]);
+        }
     }
     if air && lights.is_some() {
-        effect(AIR, &lv.kept[2], [lights.as_ref(), None]);
+        effect(&mut ctx, AIR, &lv.kept[2], [lights.as_ref(), None]);
     }
 }
 
@@ -608,8 +662,9 @@ pub struct VegasLightPlugin;
 
 impl Plugin for VegasLightPlugin {
     fn build(&self, app: &mut App) {
-        bevy::asset::embedded_asset!(app, "vegas_light.wesl");
-        app.add_plugins(crate::vegas_grid::VegasGridPlugin);
+        // (Kept as a library: the traced reflections read it too.)
+        bevy::shader::load_shader_library!(app, "vegas_light.wesl");
+        app.add_plugins((crate::vegas_grid::VegasGridPlugin, crate::vegas_rays::VegasRaysPlugin, crate::vegas_ray_air::VegasRayAirPlugin));
         app.add_plugins((ExtractComponentPlugin::<VegasLight>::default(), UniformComponentPlugin::<VegasLight>::default())).add_systems(PostUpdate, follow);
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
         render_app
