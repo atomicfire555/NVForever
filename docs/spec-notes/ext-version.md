@@ -265,9 +265,12 @@ low.
     major·10000 + minor·100 + patch [hypothesis: the form 2.3.0 → 20300 suggests].
     Still not reported: the plugins whose registered name no page gives (One111, ppNVSE,
     vheyes-nvse, the smaller ones; §6).
-- **GetIsLAA** (the 4 GB patch): 1 [design, 2026-11-08: NVForever is a 64-bit program with
-  no 2 GB limit; the unpatched original answers 0, observed in the gaps4 set; TTW's check
-  showed "4GB patch missing"].
+- **GetIsLAA** (the 4 GB patch): 0 when the executable is not large address aware, 1 when
+  it is but the test allocation failed, 2 when both tests pass [documented: GetIsLAA].
+  NVForever answers **2** [design, 2026-12-26: a 64-bit program with no 2 GB limit, so both
+  hold]; the unpatched original answers 0 [observed: the gaps4 set]. It answered 1 from
+  2026-11-08: enough for TTW's check for 0 ("4GB patch missing"), but it means "marked, and
+  the memory is not there", so a mod that asks for 2 still warned.
 - Left as it is: TTW's `GetNumericIniSetting "bBackgroundLoadLipFiles:BackgroundLoad"`
   check reads the game's INI as NVForever reads it; its message ("bad INI") shows only
   when that setting is off or missing there. A Mod Organizer 2 profile's
