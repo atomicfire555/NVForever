@@ -162,9 +162,15 @@ fn no_two_nvforever_slots_share_a_number() {
         }
     }
     assert!(!owners.is_empty(), "no NVForever mesh view binding found above Bevy's {bevy_top}");
+    // [fork only] The Vegas Shaders port's traced shadows stand in the place of the engine's own RT lamp
+    // shadows, in the same three bindings of the same kinds (`NvfRtEffectsBindings`): theirs are read under
+    // `NVF_LIGHTS_DISPLAY` runs alone, the port's under `NVF_LIGHTS_PHYSICAL` ones, and a run is one of them.
+    let in_its_place = |binding: u32, distinct: &BTreeSet<&str>| {
+        (59..=61).contains(&binding) && distinct.iter().eq(["nvforever/src/rt_shadows.wesl", "nvforever/src/vegas_ray_shadows.wesl"].iter())
+    };
     for (binding, by) in &owners {
         let distinct: BTreeSet<&str> = by.iter().map(|o| o.split(" (").next().unwrap()).collect();
-        if distinct.len() > 1 {
+        if distinct.len() > 1 && !in_its_place(*binding, &distinct) {
             failures.push(format!("mesh view binding {binding} is declared in more than one file: {by:?}"));
         }
     }

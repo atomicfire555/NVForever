@@ -52,6 +52,18 @@ fn the_ground_compiles_with_every_landscape_switch() {
 /// A faded or cloaked copy of a shape with a `_rmaos` map: the block is off, the map's red is
 /// still its roughness.
 #[test]
+fn the_traced_shadows_compile_in_the_light_loops() {
+    // Under Physical lighting alone, never on the gun in your hands.
+    let mut compiler = Compiler::with_physical_pbr();
+    for shader in ["nvf_assets/nif_material.wesl", "nvforever/terrain.wesl"] {
+        let compiled = compiler.compile(shader, &["NVF_PHYSICAL_PBR", "NVF_VEGAS_FRAME", "NVF_RT_VEGAS"]);
+        assert!(compiled.wgsl.contains("ray_lamp") && compiled.wgsl.contains("ray_sun"), "{shader}");
+        let held = compiler.compile(shader, &["NVF_PHYSICAL_PBR", "NVF_VEGAS_FRAME", "NVF_RT_VEGAS", "FIRST_PERSON_DEPTH"]);
+        assert!(!held.wgsl.contains("ray_lamp") && !held.wgsl.contains("ray_sun"), "{shader}: in your hands");
+    }
+}
+
+#[test]
 fn a_copy_with_a_map_compiles_without_the_block() {
     let mut compiler = Compiler::with_physical_pbr();
     for shape in [&[][..], &["MAY_DISCARD"][..], &["BLEND_MULTIPLY"][..], &["NIF_SURFACE_BLEND", "MESH_TERRAIN_BLEND"][..]] {

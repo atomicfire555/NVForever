@@ -25,8 +25,9 @@ use std::collections::BTreeSet;
 use wesl::syntax::TranslationUnit;
 use wesl::{Feature, Features};
 
-/// [fork only] The def the Vegas Shaders port's hooks stand under.
-const THE_PORT: &str = "NVF_VEGAS_FRAME";
+/// [fork only] The defs the Vegas Shaders port's hooks stand under: its materials, and its ray traced
+/// shadows.
+const THE_PORT: [&str; 2] = ["NVF_VEGAS_FRAME", "NVF_RT_VEGAS"];
 
 const VENDORED: &str = include_str!("../../vendor/bevy_pbr/src/render/pbr_functions.wesl");
 
@@ -139,15 +140,15 @@ fn every_run_composes_what_the_patches_made() {
         assert!(!patched.contains("NVF_LIGHTS_"), "{name}: the patchers never named a run def");
         // Every other condition kept as written.
         let old = translated(patched, &Features { default: Feature::Keep, ..Default::default() });
-        // [fork only] The Vegas Shaders port's own hooks are all under one def, which the patches never
-        // knew: without it the text is the patches' own, here and below.
+        // [fork only] The Vegas Shaders port's own hooks are all under defs of their own, which the patches
+        // never knew: without them the text is the patches' own, here and below.
         let mut kept = keep_all_but(defs);
-        kept.set(THE_PORT, false);
+        THE_PORT.iter().for_each(|def| kept.set(def, false));
         let new = translated(&vendored, &kept);
         assert!(old == new, "{name}, other conditions kept: {}", first_difference(&old, &new));
         // Every flag set: 64 assignments from a fixed seed, the run defs as the run has them.
         let names: Vec<String> =
-            flags(patched).union(&flags(&vendored)).filter(|f| !RUN_DEFS.contains(&f.as_str()) && f.as_str() != THE_PORT).cloned().collect();
+            flags(patched).union(&flags(&vendored)).filter(|f| !RUN_DEFS.contains(&f.as_str()) && !THE_PORT.contains(&f.as_str())).cloned().collect();
         let mut seed = 0x6219_u64;
         for round in 0..64 {
             let mut features = Features::default();
