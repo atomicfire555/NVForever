@@ -2118,6 +2118,7 @@ impl Plugin for VolumetricCloudsPlugin {
             .init_resource::<CloudCoverWanted>()
             .init_resource::<CloudCoverPublished>()
             .init_resource::<VolumeActive>()
+            .init_resource::<LightJumps>()
             .init_resource::<FlatLayersMoved>()
             .init_resource::<crate::underwater::CameraSubmerged>()
             .init_resource::<CloudNoise>()
@@ -2353,6 +2354,8 @@ struct Follow {
     aids_told: bool,
     /// The level last logged since the row turned on.
     told_level: Option<CloudLevel>,
+    /// The light of the last frame that was traced.
+    light: Option<CloudLight>,
 }
 
 /// The weather's flat layers while the main volume draws. The scope and extra cameras see them
@@ -2422,7 +2425,7 @@ fn follow_volume(
     (cover, refused, empty): (Res<CloudCoverPublished>, Option<Res<crate::cloud_shadows::CloudCoverRefused>>, Option<Res<crate::cloud_shadows::CloudCoverEmpty>>),
     sky: Option<Res<SkyState>>,
     (mut materials, mut meshes): (ResMut<Assets<CloudVolumeMaterial>>, ResMut<Assets<Mesh>>),
-    mut request: ResMut<MediumRequest>,
+    (mut request, mut jumps): (ResMut<MediumRequest>, ResMut<LightJumps>),
     cam: Query<Has<TemporalJitter>, (With<FlyCam>, Without<CloudVolumeProxy>)>,
     dome: Query<(&Mesh3d, &Transform), (With<crate::sky::SkyDome>, Without<FlyCam>, Without<CloudVolumeProxy>)>,
     mut proxy: Query<&mut Transform, (With<CloudVolumeProxy>, Without<FlyCam>)>,
@@ -2661,6 +2664,11 @@ fn follow_volume(
         return;
     }
     state.off_reason = None;
+    // Another light than the history was made in: the next frame starts afresh ([`count_sky_jumps`]).
+    let lit = light_of(&input);
+    if state.light.replace(lit).is_some_and(|was| light_jumped(&was, &lit)) {
+        jumps.0 = jumps.0.wrapping_add(1);
+    }
     let mut params = START.frame_uniform(&input);
     if input.view == CloudView::None && START.air > 0.0 {
         if let (Some(probe), Some(mesh)) = (&state.air_dome, meshes.get(&dome_mesh.0)) {
@@ -2819,6 +2827,28 @@ pub fn usable_values(sky: &SkyState, c: &CloudCoverOutput, i: &VolumeInputs) -> 
         && c.weathers.iter().flatten().all(|w| w.mean.is_finite() && w.shares.iter().all(|v| v.is_finite()))
 }
 
+/// How often the light on the clouds jumped from one frame to the next ([`light_jumped`]): a switch or a
+/// slider of the Vegas Shaders menu, a visual preset, a row of the Graphics page. The history is
+/// blended in with no limit while the view is still, so old light would stay beside new in squares, the
+/// edges of the frames it was made in [fork only].
+#[derive(Resource, Default)]
+struct LightJumps(u32);
+
+/// The light a frame's clouds are drawn in: the sun's, the sky's overhead and low, and the ground's.
+type CloudLight = [Vec3; 4];
+
+fn light_of(i: &VolumeInputs) -> CloudLight {
+    let of = |c: [f32; 3], by: f32| Vec3::from_array(c) * by;
+    [of(i.sunlight, i.light_strength * (1.0 + i.moon_extra)), of(i.sky.upper, i.sky_scale), of(i.sky.horizon, i.sky_scale), of(i.ambient, i.sky_scale)]
+}
+
+/// Whether the light is another one than a frame ago: some part of it by more than a tenth of the
+/// brightest there is. The day's own course, dusk and a change of weather move it by far less a frame.
+fn light_jumped(was: &CloudLight, now: &CloudLight) -> bool {
+    let most = was.iter().chain(now).fold(1.0e-4f32, |m, c| m.max(c.max_element()));
+    was.iter().zip(now).any(|(a, b)| (*a - *b).abs().max_element() > 0.1 * most)
+}
+
 /// Each frame the row is on, before [`follow_volume`]: the sky's jumps that drop the medium's
 /// history ([`crate::medium::sky_cut`]: a weather snap, indoors and out, another worldspace's
 /// dome, the game clock stepping back or further than its time scale predicts), counted into the
@@ -2833,6 +2863,7 @@ fn count_sky_jumps(
     mut request: ResMut<MediumRequest>,
     mut last: Local<Option<crate::medium::SkyMark>>,
     mut cuts: Local<u32>,
+    light: Res<LightJumps>,
     #[cfg(any(test, debug_assertions, feature = "dev-aids"))]
     tune: Option<Res<crate::volumetric_clouds_tune::CloudTune>>,
 ) {
@@ -2854,7 +2885,8 @@ fn count_sky_jumps(
         *cuts = cuts.wrapping_add(1);
     }
     *last = Some(mark);
-    let total = *cuts;
+    // The light's own jumps ([`follow_volume`]).
+    let total = cuts.wrapping_add(light.0);
     // Each change of a tune file's effective values drops the history once too (#3032 stage 2e).
     #[cfg(any(test, debug_assertions, feature = "dev-aids"))]
     let total = total.wrapping_add(tune.as_ref().map_or(0, |t| t.edits()));
@@ -2938,6 +2970,19 @@ pub(crate) mod tests {
         ("REFINED_STRIDE", "4"), ("LIGHT_REUSE", "1"), ("AIR", ".82"),
     ];
     const ACCEPTED_TUNE: &str = "SHAPE=1\nEROSION=1.26\nDENSITY=0.76\nWISP=0.52\nSUN=1.30\nLEVEL=1.12\nOCTAVE=1\nBACKSCATTER=1.65\nFORWARD=1\nUPPER=1\nLOWER=1\nGROUND=1\nOCCLUDE=1\nPOWDER=1\nSUNCOLOUR=0\n";
+
+    /// Another light in one frame (a switch of the Vegas Shaders menu, a preset) drops the history; the
+    /// day's own course does not.
+    #[test]
+    fn a_jump_of_the_light_is_told_from_the_days_course() {
+        let sun = |c: [f32; 3]| light_of(&VolumeInputs { sunlight: c, light_strength: 1.0, sky_scale: 1.0, ambient: [0.2; 3], ..VolumeInputs::default() });
+        let noon = sun([1.0, 0.9, 0.8]);
+        assert!(!light_jumped(&noon, &noon) && !light_jumped(&[Vec3::ZERO; 4], &[Vec3::ZERO; 4]));
+        assert!(!light_jumped(&noon, &sun([0.98, 0.87, 0.76])));
+        assert!(light_jumped(&noon, &sun([0.45, 0.4, 0.36])) && light_jumped(&sun([0.45, 0.4, 0.36]), &noon));
+        // At night there is little light, and half of it is a jump all the same.
+        assert!(light_jumped(&[Vec3::splat(0.004); 4], &[Vec3::splat(0.002); 4]));
+    }
 
     /// A run with no start variable and no tune file prepares the uniforms and the light volume's settings
     /// of the accepted launch.
@@ -4468,6 +4513,7 @@ pub(crate) mod tests {
             .init_resource::<Assets<Mesh>>()
             .init_resource::<Assets<Image>>()
             .init_resource::<VolumeActive>()
+            .init_resource::<LightJumps>()
             .init_resource::<FlatLayersMoved>()
             .init_resource::<MediumRequest>()
             .init_resource::<MediumOutput>()
@@ -4616,6 +4662,7 @@ pub(crate) mod tests {
             .init_resource::<Assets<CloudVolumeMaterial>>()
             .init_resource::<Assets<Mesh>>()
             .init_resource::<VolumeActive>()
+            .init_resource::<LightJumps>()
             .init_resource::<MediumRequest>()
             .add_systems(Update, follow_volume.run_if(volume_in_use));
         app.world_mut().resource_mut::<Graphics>().volumetric_clouds = true;
