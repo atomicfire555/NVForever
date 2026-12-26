@@ -74,6 +74,11 @@ pub fn switches() -> Vec<Turns> {
     out
 }
 
+/// Whether NVForever's row `key` is on.
+fn on(ini: &str, key: &str) -> bool {
+    fnv_install::ini_get(ini, SECTION, key).and_then(|v| parse_switch(&v)).unwrap_or(false)
+}
+
 /// Whether the look is still to be set, by the port's file and NVForever's settings.
 fn wanted(toml: Option<&str>, ini: &str) -> bool {
     let Some(toml) = toml else { return true };
@@ -81,17 +86,17 @@ fn wanted(toml: Option<&str>, ini: &str) -> bool {
         return false;
     }
     let values = vegas_settings::read(toml).unwrap_or_default();
-    let on = |t: &Turns| match t {
+    let lit = |t: &Turns| match t {
         Turns::Value(p) => values.iter().rev().find(|v| v.0 == *p && v.1 == 0).map_or(p.get().start[0], |v| v.2) > 0.5,
-        Turns::Row(key) => fnv_install::ini_get(ini, SECTION, key).and_then(|v| parse_switch(&v)).unwrap_or(false),
+        Turns::Row(key) => on(ini, key),
         Turns::Always => true,
     };
-    SHIPS.iter().filter(|t| on(t)).count() < ENOUGH
+    SHIPS.iter().filter(|t| lit(t)).count() < ENOUGH
 }
 
 /// Sets every value and switch of the port that is not one of NVForever's rows, by `theirs` over
 /// what the mod comes with; how many of theirs were read.
-fn set_values(s: &mut VegasSettings, theirs: Option<&str>) -> Result<usize, String> {
+pub(crate) fn set_values(s: &mut VegasSettings, theirs: Option<&str>) -> Result<usize, String> {
     for p in ALL {
         let start = p.get().start;
         (0..start.len()).for_each(|k| p.set(k, start[k]));
@@ -103,6 +108,11 @@ fn set_values(s: &mut VegasSettings, theirs: Option<&str>) -> Result<usize, Stri
     }
     let Some(text) = theirs else { return Ok(0) };
     let read = s.take_in(text, true)?;
+    // The light in the air is wider and glows round the sun while Vegas Shaders traces rays: without them here the
+    // shadow maps do the same look.
+    if P::RayOut.on() && P::RayAirOn.on() && P::RayAirWide.on() {
+        P::WideOn.set(0, 1.0);
+    }
     // Rays cost far more than all else, and no card has been timed: they wait for the player.
     for p in [P::RayIn, P::RayOut, P::RayMaps] {
         p.set(0, 0.0);
@@ -147,13 +157,19 @@ fn set_up(home: &Path, config: &Path, theirs: impl FnOnce() -> Option<String>) -
     let toml = text_at(&path).map_err(why)?;
     let ini = text_at(config).map_err(why)?.unwrap_or_default();
     if !wanted(toml.as_deref(), &ini) {
-        if let Some(t) = toml.filter(|t| !t.contains(MARK)) {
-            put(&path, &format!("{MARK}\n{t}")).map_err(why)?;
+        let Some(t) = toml.filter(|t| !t.contains(MARK)) else { return Ok(None) };
+        put(&path, &format!("{MARK}\n{t}")).map_err(why)?;
+        // Picked in the menu of a build that did not turn on what the light needs: that and the rows that
+        // could not be turned on without it come on now. The rest stays the player's.
+        if on(&ini, NEEDS[0]) {
+            return Ok(None);
         }
-        return Ok(None);
+        let rows = SHIPS.iter().filter_map(|t| if let Turns::Row(key) = t { Some(*key) } else { None });
+        put(config, &NEEDS.into_iter().chain(rows).fold(ini, |ini, key| fnv_install::ini_set(&ini, SECTION, key, "1"))).map_err(why)?;
+        return Ok(Some("the look is your own; Physical lighting, which most of it needs, is on now".into()));
     }
     let mut theirs = theirs();
-    let mut s = VegasSettings { path: Some(path.clone()), ..default() };
+    let mut s = VegasSettings::at(path.clone());
     let from = match set_values(&mut s, theirs.as_deref()) {
         Ok(0) => "as version 1.1.8 comes".to_string(),
         Ok(n) => format!("{n} settings from the Vegas Shaders of your game"),
@@ -225,12 +241,19 @@ mod tests {
         assert_eq!((ini("vegas-materials").as_deref(), ini("vegas-sun").as_deref(), ini("physical-pbr").as_deref()), (Some("0"), Some("1"), Some("1")));
         // A look of the player's own: marked, and nothing else.
         std::fs::remove_file(&path).unwrap();
-        let mut s = VegasSettings { path: Some(path.clone()), ..default() };
+        let mut s = VegasSettings::at(path.clone());
         set_values(&mut s, None).unwrap();
         s.save().unwrap();
         let own = std::fs::read_to_string(&path).unwrap();
         assert_eq!(set_up(&home, &config, || panic!("not asked for")), Ok(None));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), format!("{MARK}\n{own}"));
+        // The same, picked without Physical lighting: that and the rows that wait for it come on.
+        std::fs::write(&path, &own).unwrap();
+        std::fs::write(&config, "[Settings]\nvegas-snow=1\n").unwrap();
+        assert!(set_up(&home, &config, || panic!("not asked for")).unwrap().unwrap().contains("Physical lighting"));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), format!("{MARK}\n{own}"));
+        assert!(NEEDS.iter().chain(&["vegas-sun", "vegas-materials", "vegas-snow"]).all(|k| ini(k).as_deref() == Some("1")));
+        assert_eq!(set_up(&home, &config, || panic!("not asked for")), Ok(None));
         // One that cannot be read: as it comes.
         std::fs::remove_file(&path).unwrap();
         assert!(set_up(&home, &config, || Some("[x".into())).unwrap().unwrap().contains("could not be read"));

@@ -57,6 +57,11 @@ fn words() -> Vec<String> {
 }
 
 impl VegasSettings {
+    /// Kept at `path`; nothing read yet.
+    pub fn at(path: PathBuf) -> VegasSettings {
+        VegasSettings { path: Some(path), ..default() }
+    }
+
     /// Whether something differs from the file.
     pub fn dirty(&self) -> bool {
         !self.kept.is_empty() && (self.kept != now() || self.luts != self.kept_luts || self.kept_words != words())
