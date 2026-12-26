@@ -114,6 +114,22 @@ pub fn sunlight(sky: &SkyState) -> Vec3 {
     out.max(Vec3::ZERO).powf(2.2)
 }
 
+/// The light of the sun or the moon as every effect of Vegas Shaders' takes it (`TESR_SunColor`, which `UpdateMoonlight`
+/// scales with the world's own light): [`sunlight`] outdoors, a room's own light as it is.
+pub fn effects_light(sky: &SkyState) -> Vec3 {
+    if sky.interior.is_none() && nvf_assets::authored::physical_pbr() {
+        return sunlight(sky);
+    }
+    Vec3::from(sky.color_bytes(ColorType::Sunlight).map(|b| (b / 255.0).clamp(0.0, 1.0).powf(2.2)))
+}
+
+/// The moon's own light in the air round it (SKY.pso.hlsl `TESR_MoonAtmo`); w: how thick the air is.
+pub fn sky_glow(sky: &SkyState) -> Vec4 {
+    let moon = moon_now(sky);
+    let (overcast, dust) = weather(sky);
+    (moon.hue * (0.045 * moon.seen * P::MoonGlow.v())).extend((haze() + dust * 3.5 + overcast * 0.8).clamp(0.5, 6.0))
+}
+
 /// What the air leaves of light from height `y` (the sine of its elevation).
 fn through_air(y: f32, haze: f32) -> Vec3 {
     use crate::atmo_luts::{ATMO_H0, ATMO_RE};
@@ -223,9 +239,15 @@ pub(crate) fn clear_mojave(hour: f32, days: f32) -> SkyState {
         (ColorType::Horizon, [[200, 150, 110], [180, 190, 200], [210, 130, 80], [16, 20, 36], [180, 190, 200], [16, 20, 36]]),
         (ColorType::Ambient, [[80, 80, 100], [100, 105, 115], [80, 75, 90], [30, 36, 56], [100, 105, 115], [30, 36, 56]]),
         (ColorType::Sunlight, [[255, 200, 150], [255, 240, 220], [255, 190, 130], [60, 70, 110], [255, 240, 220], [50, 60, 100]]),
+        (ColorType::Stars, [[255, 255, 255]; 6]),
         (ColorType::Sun, [[255, 200, 150], [255, 240, 220], [255, 190, 130], [60, 70, 110], [255, 240, 220], [50, 60, 100]]),
     ] {
+        // (`VEGAS_NIGHT`: the night's colours of the sky and the light all round times that, for a darker weather.)
+        let night = std::env::var("VEGAS_NIGHT").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(1.0);
         colors[ty as usize] = at.to_vec();
+        if !matches!(ty, ColorType::Sunlight | ColorType::Sun) {
+            [3, 5].iter().for_each(|i| colors[ty as usize][*i] = at[*i].map(|v: u8| (f32::from(v) * night) as u8));
+        }
     }
     sky.weather = Weather { classification: 1, fog: [5_000.0, 120_000.0, 5_000.0, 120_000.0, 1.0, 1.0], colors, ..Default::default() };
     sky

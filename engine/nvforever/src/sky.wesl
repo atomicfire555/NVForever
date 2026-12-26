@@ -51,7 +51,7 @@ struct SkyLight {
     // y sky saturation multiplier (1 unchanged).
     preset: vec4<f32>,
     // Vegas Shaders' sky (vegas_sky.rs `Look::packed`); look[8].w 1 while it draws.
-    look: array<vec4<f32>, 10>,
+    look: array<vec4<f32>, 11>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> sky: SkyLight;
@@ -431,6 +431,12 @@ fn vegas_sky(dir: vec3<f32>, sd: vec3<f32>) -> vec3<f32> {
         let hue = min(c / max(dot(c, k), 1.0e-4), vec3(4.0));
         c = mix(c, mix(phys, hue * dot(phys, k), sky.look[3].w), sky.look[4].w);
     }
+    // The moon's light in the air (`TESR_MoonAtmo`), in place of the engine's `lunar_scatter`.
+    let mu = saturate(-dot(dir, sd));
+    let g = 0.82;
+    let mie = (1.0 - g * g) / pow(max(1.0 + g * g - 2.0 * g * mu, 1.0e-3), 1.5);
+    let rayleigh = 0.22 * (1.0 + mu * mu) * (0.4 + 0.6 * pow(1.0 - saturate(dir.y), 3.0));
+    c += sky.look[10].rgb * (rayleigh + mie * 0.035 * sky.look[10].w);
     let grey = vec3(dot(c, k));
     c = max(grey + (c - grey) * sky.look[0].w, vec3(0.0));
     return c * sky.look[0].rgb * mix(sky.look[1].rgb, vec3(1.0), smoothstep(0.0, sky.look[1].w, dir.y)) * sky.look[6].x;
@@ -520,7 +526,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             let weather_sky = scaled_base * mix(0.45, 1.35, day_vis);
             var sky_rad = mix(weather_sky, phys_sky, phys_weight);
             if sky.look[8].w > 0.5 {
-                sky_rad = vegas_sky(dir, sd) + lunar_scatter(dir, sd);
+                sky_rad = vegas_sky(dir, sd);
             }
             sky_rad += sky.glow.rgb;
             let sun_tex = sun_texel(sun_texture, sun_sampler, dir, sky.sun.w, sky.disc.xyz);

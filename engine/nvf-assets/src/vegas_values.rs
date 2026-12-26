@@ -321,6 +321,7 @@ table! {
         SunStrength "PhysicalSunStrength" "Sunlight" [1.0] 0.0 2.5 n "";
         SunBalance "PhysicalSunAmbientBalance" "Sky light by day" [0.6] 0.25 1.0 n "Lower: more contrast.";
         MoonStrength "PhysicalMoonStrength" "Moonlight" [1.0] 0.0 2.5 n "";
+        MoonGlow "PhysicalMoonSkyGlow" "Glow round the moon" [0.65] 0.0 2.0 n "In the sky. Needs the Sky page on.";
         MoonBalance "PhysicalMoonAmbientBalance" "Sky light by night" [0.75] 0.25 1.0 n "";
     }
     "ShadowsInteriors.Deferred" {
@@ -987,7 +988,7 @@ table! {
         GrassWide "ScaleX" "Width" [1.0] 0.1 5.0 n "";
         GrassDeep "ScaleY" "Depth" [1.0] 0.1 5.0 n "";
         GrassTall "ScaleZ" "Height" [1.0] 0.1 5.0 n "";
-        GrassCasts "CastShadows" "Casts shadows" [1.0] 0.0 1.0 b "With Physical lighting.";
+        GrassCasts "CastShadows" "Casts shadows" [0.0] 0.0 1.0 b "With Physical lighting.";
         GrassCastsFar "CastShadowsReach" "Shadows up to" [450.0] 50.0 10000.0 n "In game units.";
     }
     "Grass.GPUGrass" {

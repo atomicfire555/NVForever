@@ -183,6 +183,14 @@ impl FromWorld for GrassBurn {
 /// the darker roots in pictures [engineering choice, #2897 stage two plan §4].
 const GRASS_READS_AMBIENT_OCCLUSION: bool = true;
 
+/// Whether tufts are shaded as a canopy: Physical lighting's own look for grass (rounded normals,
+/// dark roots, light through the blades and round their edges). Not with Vegas Shaders' materials:
+/// there a tuft is lit by the ground's normal, as in the game, with its page's own highlight and
+/// light through the blades, and the engine's came out white against a low sun beside them.
+fn canopy() -> bool {
+    nvf_assets::authored::physical_pbr() && !nvf_assets::vegas_materials::enabled()
+}
+
 /// The pipeline changes both grass materials make: fades, canopy, edges, depth test.
 fn specialize_grass(descriptor: &mut RenderPipelineDescriptor, mesh_key: MeshPipelineKey) {
     // Grass fades in and out with its cell (fade.rs).
@@ -195,7 +203,14 @@ fn specialize_grass(descriptor: &mut RenderPipelineDescriptor, mesh_key: MeshPip
             push_def(&mut fragment.shader_defs, "NVF_VEGAS_FRAME");
         }
     }
-    if nvf_assets::authored::physical_pbr()
+    if !canopy() {
+        // (`enable_foliage_canopy` says two things: Physical lighting's part stays.)
+        descriptor.vertex.shader_defs.retain(|d| *d != "NVF_CANOPY".into());
+        if let Some(fragment) = descriptor.fragment.as_mut() {
+            fragment.shader_defs.retain(|d| *d != "NVF_CANOPY".into());
+        }
+    }
+    if canopy()
         && nvf_assets::authored::sss_enabled()
         && !descriptor.vertex.shader_defs.contains(&"PREPASS_PIPELINE".into())
     {
@@ -259,7 +274,7 @@ fn instanced_defs(prepass: bool, normals_in_prepass: bool, tuft_normals: bool) -
 fn specialize_instanced(descriptor: &mut RenderPipelineDescriptor, layout: &MeshVertexBufferLayoutRef) -> Result<(), SpecializedMeshPipelineError> {
     descriptor.vertex.buffers = vec![layout.0.get_layout(&[ATTRIBUTE_GRASS_VERTEX.at_shader_location(0)])?];
     let has = |d: &'static str| descriptor.vertex.shader_defs.contains(&ShaderDefVal::from(d));
-    let defs = instanced_defs(has("PREPASS_PIPELINE"), has("NORMAL_PREPASS_OR_DEFERRED_PREPASS"), nvf_assets::authored::physical_pbr());
+    let defs = instanced_defs(has("PREPASS_PIPELINE"), has("NORMAL_PREPASS_OR_DEFERRED_PREPASS"), canopy());
     for def in defs {
         push_def(&mut descriptor.vertex.shader_defs, def);
         if let Some(fragment) = descriptor.fragment.as_mut() {
@@ -314,7 +329,7 @@ impl MaterialExtension for GrassInstanced {
             for def in instanced_defs(
                 descriptor.vertex.shader_defs.contains(&"PREPASS_PIPELINE".into()),
                 descriptor.vertex.shader_defs.contains(&"NORMAL_PREPASS_OR_DEFERRED_PREPASS".into()),
-                nvf_assets::authored::physical_pbr(),
+                canopy(),
             ) {
                 push_def(&mut fragment.shader_defs, def);
             }
@@ -1408,7 +1423,7 @@ fn grass_canopy_normal(w: Vec3, foot: Vec3, ground: Vec3, max_h: f32, max_r: f32
 }
 
 fn merged_mesh(shape: &GrassShape, plants: &[&Plant], fit_to_slope: bool) -> (Mesh, Vec3, Vec3) {
-    let tuft_normals = nvf_assets::authored::physical_pbr();
+    let tuft_normals = canopy();
     let shape_max_r = shape.foot_radius.max(4.0);
     let n = shape.positions.len() * plants.len();
     let (mut pos, mut nor, mut uv, mut uv_b, mut col) = (Vec::with_capacity(n), Vec::with_capacity(n), Vec::with_capacity(n), Vec::with_capacity(n), Vec::with_capacity(n));
@@ -1618,6 +1633,57 @@ fn load_model(path: &str, models: &mut ModelCtx, sink: &mut ShapeSink) -> Result
         return Err("no shapes".into());
     }
     Ok(GrassModel { shapes })
+}
+
+/// Tufts of dry grass about the eye for the picture tests (vegas_gpu_tests.rs), drawn as the game's are where a card
+/// cannot take them by the instance: crossed cards of thin blades, darker at the root, on ground of `height`.
+#[cfg(test)]
+pub(crate) fn plant_a_field(app: &mut App, height: impl Fn(f32, f32) -> f32) {
+    use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+    app.add_plugins(MaterialPlugin::<GrassMaterial>::default()).init_resource::<GrassBurn>();
+    embedded_asset!(app, "grass.wesl");
+    // Blades that lean apart from their foot.
+    let blades = (0..128 * 128).flat_map(|i| {
+        let (x, up) = ((i % 128) as f32 / 128.0 - 0.5, 1.0 - (i / 128) as f32 / 128.0);
+        let on = (0..11).any(|b| {
+            let lean = (b as f32 / 10.0 - 0.5) * 0.9;
+            up < 0.55 + 0.42 * (b as f32 * 2.4).sin().abs() && (x - lean * (0.12 + up * up)).abs() < 0.018 * (1.1 - up)
+        });
+        [178, 152, 104, if on { 255 } else { 0 }]
+    });
+    let image = Image::new(Extent3d { width: 128, height: 128, depth_or_array_layers: 1 }, TextureDimension::D2, blades.collect(), TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::RENDER_WORLD);
+    let image = app.world_mut().resource_mut::<Assets<Image>>().add(image);
+    let (mut positions, mut uvs, mut colors, mut indices) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    for turn in 0..3 {
+        let (s, c) = (turn as f32 * std::f32::consts::FRAC_PI_3).sin_cos();
+        let first = positions.len() as u32;
+        for (x, z) in [(-20.0, 0.0), (20.0, 0.0), (20.0, 42.0), (-20.0, 42.0)] {
+            positions.push(Vec3::new(x * c, x * s, z));
+            uvs.push([x / 40.0 + 0.5, 1.0 - z / 42.0]);
+            let shade = if z > 0.0 { 1.0 } else { 0.4 };
+            colors.push([shade, shade, shade, z / 42.0]);
+        }
+        indices.extend([0, 1, 2, 0, 2, 3].map(|k| first + k));
+    }
+    let (foot_radius, low, high) = extent(&positions);
+    let shape = GrassShape { positions, max_height: 42.0, foot_radius, low, high, uvs, colors, indices, draw: ShapeDraw::Merged(Handle::default()), card: None };
+    let of = |i: u32, k: f32| (i as f32 * 12.9898 + k * 78.233).sin() * 43_758.547 % 1.0;
+    let plants: Vec<Plant> = (0..2600)
+        .map(|i| {
+            // (In the game's axes: y is Bevy's -z.)
+            let (way, far) = (of(i, 1.0) * std::f32::consts::PI, 60.0 + 1900.0 * of(i, 2.0).abs().powi(2));
+            let (x, y) = (far * way.cos(), far * way.sin());
+            let slope = |dx: f32, dy: f32| height(x + dx, -(y + dy)) - height(x - dx, -(y - dy));
+            let normal = Vec3::new(-slope(10.0, 0.0), -slope(0.0, 10.0), 20.0).normalize();
+            Plant { kind: 0, position: [x, y, height(x, -y) - 2.0], normal: normal.to_array(), yaw: of(i, 3.0) * 3.0, scale: [1.0 + 0.5 * of(i, 4.0); 2], shade: 0.75 + 0.25 * of(i, 5.0) }
+        })
+        .collect();
+    let (mesh, ..) = merged_mesh(&shape, &plants.iter().collect::<Vec<_>>(), false);
+    let mesh = app.world_mut().resource_mut::<Assets<Mesh>>().add(mesh);
+    let params = GrassParams { motion: Vec4::new(1.0, 7000.0, 1000.0, shape.max_height), light: Vec4::ONE, shape: Vec4::new(foot_radius, 12.0, 0.0, 0.0), ..default() };
+    let burn = app.world().resource::<GrassBurn>().0.clone();
+    let material = app.world_mut().resource_mut::<Assets<GrassMaterial>>().add(GrassMaterial { base: grass_base(Some(image), None), extension: GrassSway { params, burn, bumps: None } });
+    app.world_mut().spawn((Mesh3d(mesh), MeshMaterial3d(material), Transform::from_rotation(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2)), bevy::camera::visibility::NoFrustumCulling));
 }
 
 #[cfg(test)]

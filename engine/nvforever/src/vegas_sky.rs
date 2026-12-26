@@ -72,6 +72,8 @@ pub struct Look {
     one: f32,
     /// How much of a day it is.
     day: f32,
+    /// The moon's light in the air, w how thick that is (sky.wesl alone: the sky's light on things goes without).
+    moon: Vec4,
 }
 
 fn rgb(p: [P; 3]) -> Vec3 {
@@ -130,16 +132,18 @@ impl Look {
             self.sun.extend(self.thick),
             Vec4::new(self.gain, self.glow, 1.0 / self.wide.max(0.01), self.clearness),
             // The flat clouds' brightness and opacity, the stars' and the moon's factors: NVForever
-            // has the stars at 1.35 and the moon's disc at 4.5 of their pictures.
-            Vec4::new(P::SkyCloudLight.v() * self.gain, 1.0 / P::SkyCloudSeen.v().max(0.05), P::SkyStars.v() * self.one / 1.35, P::SkyMoon.v() * self.one / 4.5),
+            // has the stars at 1.35 of a quarter and the moon's disc at 4.5 of their pictures; Vegas Shaders
+            // has both as they are (SKYSHORIZFADE.pso.hlsl; the stars' strength is on stored values).
+            Vec4::new(P::SkyCloudLight.v() * self.gain, 1.0 / P::SkyCloudSeen.v().max(0.05), P::SkyStars.v().max(0.0).powf(2.2) * self.one / (1.35 * crate::sky::STAR_STRENGTH), P::SkyMoon.v() * self.one / 4.5),
             Vec4::new(P::SkyTwinkle.v(), 1.0 / P::SkyGlare.v().max(0.1), self.day, 1.0),
             self.many.extend(f32::from(P::CloudBump.on())),
+            self.moon,
         ]
     }
 }
 
 /// How many vectors sky.wesl takes; all zero without the page.
-pub const LOOK: usize = 10;
+pub const LOOK: usize = 11;
 
 /// The sky as the menu has it now, outdoors, with the page on.
 pub fn look(sky: &SkyState) -> Option<Look> {
@@ -147,6 +151,7 @@ pub fn look(sky: &SkyState) -> Option<Look> {
         return None;
     }
     let mut look = weathers(sky);
+    look.moon = crate::vegas_sun::sky_glow(sky);
     // The air's light comes in as the sun does, so twilight and night stay the weather's.
     let air = if P::SkyAir.on() { smoothstep(-0.105, 0.04, look.sun_dir.y) } else { 0.0 };
     if air > 0.0 {
@@ -207,6 +212,7 @@ pub fn weathers(sky: &SkyState) -> Look {
         gain: 1.0,
         one: 1.0,
         day,
+        moon: Vec4::ZERO,
     }
 }
 
@@ -214,7 +220,7 @@ pub fn weathers(sky: &SkyState) -> Look {
 /// sky changes: the sky's colour is asked for many times a frame.
 fn matched(look: &Look) -> f32 {
     static KEPT: std::sync::Mutex<Option<(Look, f32)>> = std::sync::Mutex::new(None);
-    let key = Look { air_scale: 1.0, air: 0.0, gain: 1.0, one: 1.0, tint: Vec3::ONE, horizon_tint: Vec3::ONE, saturation: 1.0, ..*look };
+    let key = Look { air_scale: 1.0, air: 0.0, gain: 1.0, one: 1.0, tint: Vec3::ONE, horizon_tint: Vec3::ONE, saturation: 1.0, moon: Vec4::ZERO, ..*look };
     let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((_, scale)) = kept.as_ref().filter(|(k, _)| *k == key) {
         return *scale;
@@ -277,6 +283,7 @@ mod tests {
             gain: 1.0,
             one: 1.0,
             day: 1.0,
+            moon: Vec4::ZERO,
         }
     }
 

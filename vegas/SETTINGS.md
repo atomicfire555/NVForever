@@ -5,8 +5,8 @@ UNOFFICIAL port; this list is written by a script from Vegas Shaders 1.1.8's own
 
 | What | Settings |
 |---|---|
-| **In the O menu**: ported, under the same names; your own `VegasShaders.toml` is read | 1,655 |
-| **NVForever's own does it**: the engine has the same thing already, and its own setting for it is shown on the page named | 345 |
+| **In the O menu**: ported, under the same names; your own `VegasShaders.toml` is read | 1,656 |
+| **NVForever's own does it**: the engine has the same thing already, and its own setting for it is shown on the page named | 344 |
 | **Ray tracing: not here yet, or of the old helper program**: Vegas Shaders traces rays in a program of its own (`NvrRtHelper.exe`) beside the old 32-bit game. Here the engine traces them itself (page Ray Tracing): reflections, the sun's and the lamps' shadows, corners, bounce light and the light in the air. **Not yet**: water and the gun in your hands by rays, and the fog's glow round lamps. **Left out**: the path tracer (`PT...`), too slow here to play with. The rest are the helper program's own workings | 284 |
 | **Needs tessellation**: real bumps on the ground and on rocks. The graphics layer NVForever draws with (wgpu) cannot split triangles on the graphics card. Off to start with in Vegas Shaders | 34 |
 | **Of the old engine**: speeds up or repairs the old game's own renderer, which is not here | 317 |
@@ -16,8 +16,8 @@ UNOFFICIAL port; this list is written by a script from Vegas Shaders 1.1.8's own
 
 ## Where the port differs
 
-- **Grass shadows and each view's own depth of field start on** here where theirs start off by a
-  mistake of that version's defaults.
+- **Each view's own depth of field starts on** here where theirs starts off by a mistake of that
+  version's defaults.
 - **Volumetric Light, "The wide look"** is what theirs has only while it traces rays; here the shadow
   maps can do it too, by a switch of its own that starts off.
 - **Ray tracing**: people are made anew for the rays each time they move, where theirs moves what it
@@ -2421,7 +2421,7 @@ UNOFFICIAL port; this list is written by a script from Vegas Shaders 1.1.8's own
 | PhysicalMoon | true | In the O menu: Sun and Moon |
 | PhysicalMoonStrength | 1.0 | In the O menu: Sun and Moon |
 | PhysicalMoonAmbientBalance | 0.75 | In the O menu: Sun and Moon |
-| PhysicalMoonSkyGlow | 0.65 | NVForever's own does it: Physical lighting has its own twilight, moon glow and rough light |
+| PhysicalMoonSkyGlow | 0.65 | In the O menu: Sun and Moon |
 
 ### Shaders.ShadowsInteriors.Main
 

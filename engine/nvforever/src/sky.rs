@@ -3367,7 +3367,7 @@ const ALPHA_TEXTURE: i64 = 1 << 8;
 /// value gives 40, 76, 130); the same value leaves the Big MT's stars about 1.7 × the
 /// original's, as much as our grade lifts that sky's background (world.md §6 "Star
 /// domes")]. The material's emissive multiplier (× 1 Mojave, × 10 Big MT) is not used.
-const STAR_STRENGTH: f32 = 0.25;
+pub(crate) const STAR_STRENGTH: f32 = 0.25;
 
 /// The climate's star model.
 #[derive(Component)]
@@ -3502,6 +3502,34 @@ pub(crate) fn setup_plain_dome(mut commands: Commands, mut meshes: ResMut<Assets
     let smooth = buffers.add(ShaderBuffer::new(vec![smooth_sun_value(sky.sun_light_dir())], RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD));
     commands.insert_resource(SmoothSkySun(smooth.clone()));
     let none = images.add(Image::new_fill(default(), bevy::render::render_resource::TextureDimension::D2, &[0; 4], bevy::render::render_resource::TextureFormat::Rgba8Unorm, RenderAssetUsages::RENDER_WORLD));
+    // Stand-ins for the climate's stars and for the moon's disc, as `setup_sky` has them.
+    let round = (0..64 * 64).flat_map(|i| {
+        let (x, y) = ((i % 64) as f32 - 31.5, (i / 64) as f32 - 31.5);
+        [205, 200, 190, ((29.0 - x.hypot(y)).clamp(0.0, 1.0) * 255.0) as u8]
+    });
+    let size = bevy::render::render_resource::Extent3d { width: 64, height: 64, depth_or_array_layers: 1 };
+    let round = images.add(Image::new(size, bevy::render::render_resource::TextureDimension::D2, round.collect(), bevy::render::render_resource::TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::RENDER_WORLD));
+    let (mut at, mut uv, mut indices) = (Vec::new(), Vec::new(), Vec::new());
+    for i in 0..1500 {
+        let of = |k: f32| (i as f32 * 12.9898 + k * 78.233).sin().abs() * 43_758.547 % 1.0;
+        let (way, up) = (of(1.0) * std::f32::consts::TAU, of(2.0));
+        let to = Vec3::new(way.cos() * (1.0 - up * up).sqrt(), way.sin() * (1.0 - up * up).sqrt(), up);
+        let (side, top) = to.any_orthonormal_pair();
+        let first = at.len() as u32;
+        for (a, b) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+            at.push((to * 16.0 + (side * a + top * b) * (0.018 + 0.022 * of(3.0))).to_array());
+            uv.push([a * 0.5 + 0.5, b * 0.5 + 0.5]);
+        }
+        indices.extend([0, 1, 2, 0, 2, 3].map(|k| first + k));
+    }
+    let stars = SkyShape { texture: None, alpha_texture: true, colors: vec![[1.0; 4]; at.len()], positions: at, uv, indices };
+    let mut m = sky_material(StandardMaterial { base_color: Color::BLACK, base_color_texture: Some(round.clone()), alpha_mode: AlphaMode::Add, depth_bias: SKY_SORT_BIAS - 30.0, ..default() }, 0.0);
+    (m.extension.light.params.y, m.extension.smooth_sun) = (1.0, smooth.clone());
+    let place = Transform { rotation: game_to_bevy().rotation, scale: Vec3::splat(0.9 * SKY_INNER / 16.0), ..default() };
+    commands.spawn((Stars, Mesh3d(meshes.add(sorted_sky_mesh(&stars, stars.colors.clone()))), MeshMaterial3d(materials.add(m)), place, NotShadowCaster, NotShadowReceiver));
+    let mut m = moon_material();
+    m.extension.smooth_sun = smooth.clone();
+    commands.spawn((MoonDisc { phases: vec![Some(round); MOON_PHASES.len()], shown: None }, Mesh3d(meshes.add(Mesh::from(Rectangle::new(MOON_SIZE, MOON_SIZE)))), MeshMaterial3d(materials.add(m)), Transform::from_scale(Vec3::ZERO), NotShadowCaster, NotShadowReceiver));
     let shape = fallback_dome();
     let weights = shape.colors.clone();
     let mut m = sky_material(StandardMaterial::default(), 2.0);

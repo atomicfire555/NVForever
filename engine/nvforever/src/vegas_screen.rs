@@ -53,6 +53,8 @@ pub struct VegasScreen {
     pub snow: Vec4,
     pub fog: Vec4,
     pub fog_colour: Vec4,
+    /// The sun as the fog glows round it (`GetSunColor` of its own disc); w: Vegas Shaders' light in the picture's units.
+    pub fog_sun: Vec4,
     pub horizon: Vec4,
     pub motes: Vec4,
     pub motes_eye: Vec4,
@@ -72,8 +74,13 @@ pub struct VegasScreen {
 }
 
 impl VegasScreen {
-    fn draws(&self) -> bool {
-        self.amount.xyz().max_element() > 0.0 || self.turn.xy() != Vec2::ZERO || self.fog.x + self.fog.y > 0.0 || self.motes.z > 0.0 || self.smoke.xyz().max_element() > 0.01 || self.gun.w > 0.004 || self.gun_air.xy().max_element() > 0.02
+    fn draws(&self, early: bool) -> bool {
+        // The fog is light that Vegas Shaders' exposure, bloom and curve take: while the port draws that curve, it comes before.
+        let fog = self.fog.x > 0.0 && (self.horizon.w > 0.0) == early;
+        if early {
+            return fog;
+        }
+        self.amount.xyz().max_element() > 0.0 || self.turn.xy() != Vec2::ZERO || fog || self.motes.z > 0.0 || self.smoke.xyz().max_element() > 0.01 || self.gun.w > 0.004 || self.gun_air.xy().max_element() > 0.02
     }
 }
 
@@ -343,7 +350,7 @@ pub(crate) fn follow(
     let wind = crate::tree::wind_vector(&sky);
     let level = Vec3::new(wind.x, 0.0, wind.z).try_normalize().unwrap_or(Vec3::X);
     let sun_height = crate::sky::sun_height_and_fade(&sky).0;
-    let sunlight = linear(sky.color_bytes(ColorType::Sunlight));
+    let sunlight = crate::vegas_sun::effects_light(&sky);
     let ambient = match &sky.interior {
         Some(cell) => linear(cell.ambient.map(f32::from)),
         None => linear(sky.color_bytes(ColorType::Ambient)),
@@ -429,6 +436,7 @@ pub(crate) fn follow(
         snow: ambient.max(sunlight).extend(0.0),
         fog: Vec4::new(f32::from(graphics.vegas_fog), day, 0.0, 0.0),
         fog_colour: Vec4::ZERO,
+        fog_sun: (crate::vegas_finish::beam(linear(sky.color_bytes(if P::SkyDisk.on() { ColorType::Sun } else { ColorType::Sunlight })), sky.sun_dir().y.max(0.0), day)).extend(crate::vegas_level::ours(&sky)),
         air: Default::default(),
         horizon: horizon.extend(crate::vegas_level::exposed(&sky)),
         motes: Vec4::new(if motes { P::MotesMany.v() } else { 0.0 }, st.clock, lit as f32, 2.0 / (py * size.y)),
@@ -452,20 +460,20 @@ pub(crate) fn follow(
 }
 
 #[derive(Resource)]
-struct ScreenPipelines {
+pub(crate) struct ScreenPipelines {
     /// With a single-sampled and a multisampled depth.
     layouts: [BindGroupLayoutDescriptor; 2],
     sampler: Sampler,
     base: RenderPipelineDescriptor,
     /// The sun's shadow maps, for its light in the fog.
     lights: BindGroupLayoutDescriptor,
-    /// Without the sun's shadow maps and with them.
-    ids: HashMap<(TextureFormat, bool), [CachedRenderPipelineId; 2]>,
+    /// Without the sun's shadow maps and with them, then the fog alone before Vegas Shaders' curve, likewise.
+    ids: HashMap<(TextureFormat, bool), [CachedRenderPipelineId; 4]>,
 }
 
 #[derive(Component)]
-struct ScreenView {
-    pipelines: [CachedRenderPipelineId; 2],
+pub(crate) struct ScreenView {
+    pipelines: [CachedRenderPipelineId; 4],
     multi: bool,
     format: TextureFormat,
 }
@@ -522,7 +530,7 @@ fn prepare(mut commands: Commands, cache: Res<PipelineCache>, mut pipelines: Res
         let ids = match pipelines.ids.get(&(format, multi)) {
             Some(ids) => *ids,
             None => {
-                let ids = [false, true].map(|shadows| {
+                let ids = [(false, false), (true, false), (false, true), (true, true)].map(|(shadows, early)| {
                     let mut d = pipelines.base.clone();
                     d.layout = vec![pipelines.layouts[multi as usize].clone()];
                     if shadows {
@@ -532,6 +540,9 @@ fn prepare(mut commands: Commands, cache: Res<PipelineCache>, mut pipelines: Res
                         f.targets = vec![Some(ColorTargetState { format, blend: None, write_mask: ColorWrites::ALL })];
                         if multi {
                             f.shader_defs.push("MULTISAMPLED".into());
+                        }
+                        if early {
+                            f.shader_defs.push("EARLY".into());
                         }
                         if shadows {
                             f.shader_defs.push("SUN_SHADOWS".into());
@@ -547,8 +558,9 @@ fn prepare(mut commands: Commands, cache: Res<PipelineCache>, mut pipelines: Res
     }
 }
 
+/// `BEFORE` Vegas Shaders' curve, or after the tone mapping.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-fn screen_pass(
+pub(crate) fn screen_pass<const BEFORE: bool>(
     view: ViewQuery<(
         &ViewTarget,
         &DynamicUniformIndex<VegasScreen>,
@@ -567,20 +579,20 @@ fn screen_pass(
     mut ctx: RenderContext,
 ) {
     let (target, index, screen, sv, prepass, shadows, offset) = view.into_inner();
-    if !screen.draws() || crate::ssao::depth_multisampled(prepass) != Some(sv.multi) || !crate::ssao::format_matches(target, sv.format) {
+    if !screen.draws(BEFORE) || crate::ssao::depth_multisampled(prepass) != Some(sv.multi) || !crate::ssao::format_matches(target, sv.format) {
         return;
     }
     let Some(depth) = prepass.depth_only_view() else { return };
     // The sun's shadow maps, where the fog's sunlight asks for them.
     let lights = match (shadows, offset, samplers.as_deref(), light_meta.as_deref().and_then(|m| m.view_gpu_lights.binding())) {
-        (Some(shadows), Some(offset), Some(samplers), Some(lights)) if screen.fog.x > 0.0 && P::FogShadow.v() > 0.0 => {
+        (Some(shadows), Some(offset), Some(samplers), Some(lights)) if (screen.horizon.w > 0.0) == BEFORE && screen.fog.x > 0.0 && P::FogShadow.v() > 0.0 => {
             let layout = cache.get_bind_group_layout(&pipelines.lights);
             let entries = &BindGroupEntries::sequential((lights, &shadows.directional_light_depth_texture_view, &samplers.directional_light_comparison_sampler));
-            cache.get_render_pipeline(sv.pipelines[1]).map(|p| (p, device.create_bind_group("vegas_screen_lights_bind_group", &layout, entries), offset.offset))
+            cache.get_render_pipeline(sv.pipelines[1 + 2 * usize::from(BEFORE)]).map(|p| (p, device.create_bind_group("vegas_screen_lights_bind_group", &layout, entries), offset.offset))
         }
         _ => None,
     };
-    let Some(pipeline) = lights.as_ref().map(|l| l.0).or_else(|| cache.get_render_pipeline(sv.pipelines[0])) else { return };
+    let Some(pipeline) = lights.as_ref().map(|l| l.0).or_else(|| cache.get_render_pipeline(sv.pipelines[2 * usize::from(BEFORE)])) else { return };
     let (Some(binding), Some(globals)) = (uniforms.uniforms().binding(), globals.buffer.binding()) else { return };
     let post = target.post_process_write();
     let layout = cache.get_bind_group_layout(&pipelines.layouts[sv.multi as usize]);
@@ -611,7 +623,14 @@ impl Plugin for VegasScreenPlugin {
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
         render_app.add_systems(RenderStartup, init_pipelines).add_systems(Render, prepare.in_set(RenderSystems::PrepareResources)).add_systems(
             Core3d,
-            screen_pass
+            screen_pass::<true>
+                .in_set(Core3dSystems::PostProcess)
+                .after(crate::vegas_light::light_pass)
+                .before(crate::vegas_finish::finish_pass::<true>),
+        );
+        render_app.add_systems(
+            Core3d,
+            screen_pass::<false>
                 .in_set(Core3dSystems::PostProcess)
                 .after(tonemapping)
                 .after(crate::ssao::ao_pass)
@@ -648,10 +667,12 @@ mod tests {
 
     #[test]
     fn the_pass_runs_only_with_something_to_draw() {
-        assert!(!VegasScreen { amount: Vec4::new(0.0, 0.0, 0.0, 10.0), ..default() }.draws());
-        assert!(VegasScreen { amount: Vec4::new(0.0, 0.2, 0.0, 10.0), ..default() }.draws());
-        assert!(VegasScreen { smoke: Vec4::X, ..default() }.draws() && VegasScreen { fog: Vec4::X, ..default() }.draws());
-        assert!(VegasScreen { turn: Vec4::new(0.0, 0.01, 0.0, 0.0), ..default() }.draws());
+        assert!(!VegasScreen { amount: Vec4::new(0.0, 0.0, 0.0, 10.0), ..default() }.draws(false));
+        assert!(VegasScreen { amount: Vec4::new(0.0, 0.2, 0.0, 10.0), ..default() }.draws(false));
+        assert!(VegasScreen { smoke: Vec4::X, ..default() }.draws(false) && VegasScreen { fog: Vec4::X, ..default() }.draws(false));
+        let early = VegasScreen { fog: Vec4::X, horizon: Vec4::W, ..default() };
+        assert!(early.draws(true) && !early.draws(false), "the fog comes before Vegas Shaders' curve");
+        assert!(VegasScreen { turn: Vec4::new(0.0, 0.01, 0.0, 0.0), ..default() }.draws(false));
     }
 
     fn at(clock: f32, day: f32, weather: Option<(f32, f32, f32)>) -> [Vec4; AIR] {

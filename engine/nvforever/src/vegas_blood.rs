@@ -242,9 +242,7 @@ impl Pool {
     /// As the shader reads it: half as many cells, the root of each one's share of [`THICK`].
     fn code(&mut self) {
         const HALF: usize = SIDE / 2;
-        for v in &mut self.coded {
-            *v = UVec4::ZERO;
-        }
+        self.coded.fill(UVec4::ZERO);
         for i in 0..HALF * HALF {
             let (x, y) = (2 * (i % HALF), 2 * (i / HALF));
             let h = (self.film[y * SIDE + x] + self.film[y * SIDE + x + 1] + self.film[(y + 1) * SIDE + x] + self.film[(y + 1) * SIDE + x + 1]) * 0.25;

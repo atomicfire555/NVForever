@@ -145,6 +145,10 @@ fn live(app: &App) {
 #[derive(Resource)]
 struct Target(Handle<Image>);
 
+/// The picture's size, where it is not 320 by 180.
+#[derive(Resource, Clone, Copy)]
+struct Size(usize, usize);
+
 /// Some frames with a turn and a shot in them, then the picture.
 fn draw(name: &str, on: &[&str], hdr: bool, msaa: Msaa, indoors: bool) -> Vec<u8> {
     let mut app = app(on, hdr, msaa, indoors);
@@ -182,10 +186,11 @@ fn take(name: &str, app: &mut App) -> Vec<u8> {
     }
     let shot = app.world_mut().resource_mut::<Shot>().0.take().unwrap_or_else(|| panic!("{name}: no picture"));
     let data = shot.data.expect("read back");
-    assert_eq!(data.len(), 320 * 180 * 4, "{name}");
+    let Size(wide, high) = app.world().get_resource::<Size>().copied().unwrap_or(Size(320, 180));
+    assert_eq!(data.len(), wide * high * 4, "{name}");
     if let Ok(folder) = std::env::var("VEGAS_SHOTS") {
         let file = std::fs::File::create(std::path::Path::new(&folder).join(format!("{name}.png"))).unwrap();
-        let mut png = png::Encoder::new(file, 320, 180);
+        let mut png = png::Encoder::new(file, wide as u32, high as u32);
         png.set_color(png::ColorType::Rgba);
         png.set_depth(png::BitDepth::Eight);
         png.write_header().unwrap().write_image_data(&data).unwrap();
@@ -859,7 +864,7 @@ fn vegas_gpu_micromaps_say_what_the_picture_has() {
             queue.submit([encoder.finish()]);
             out.slice(..).map_async(MapMode::Read, |r| r.unwrap());
             gpu.poll(wgpu::PollType::wait_indefinitely()).unwrap();
-            let got: Vec<u32> = out.slice(..).get_mapped_range().unwrap().chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect();
+            let got: Vec<u32> = out.slice(..).get_mapped_range().unwrap().as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes(*c)).collect();
             let state = |t: u32, i: u32| got[((t * each + 2 * i) / 32) as usize] >> ((t * each + 2 * i) % 32) & 3;
             for t in 0..count {
                 assert_eq!(got[(list + 2 * t) as usize..][..2], [t * each / 8, level | 2 << 16]);
@@ -1030,4 +1035,271 @@ fn vegas_gpu_rays_shade_corners_and_carry_colour() {
     let [plain, open, bounce] = seen;
     assert!(open.0[0] < 0.99 * plain.0[0] && (open.1[0] - plain.1[0]).abs() < 3.0, "occlusion");
     assert!(bounce.0[0] - plain.0[0] > 2.0 && bounce.0[0] / bounce.0[1] > plain.0[0] / plain.0[1], "the red does not reach the ground");
+}
+
+/// Noise that is the same every time: smooth, 0 to 1, by whole steps of `at`.
+fn bumps(at: Vec2) -> f32 {
+    let of = |c: Vec2| {
+        let v = (c.x * 127.1 + c.y * 311.7).sin() * 43_758.547;
+        v - v.floor()
+    };
+    let (c, f) = (at.floor(), at - at.floor());
+    let f = f * f * (3.0 - 2.0 * f);
+    let row = |y: f32| of(c + Vec2::new(0.0, y)).lerp(of(c + Vec2::new(1.0, y)), f.x);
+    row(0.0).lerp(row(1.0), f.y)
+}
+
+/// Several sizes of it at once.
+fn hills(at: Vec2) -> f32 {
+    (0..5).map(|i| bumps(at * 2.0f32.powi(i) + i as f32 * 17.3) * 0.5f32.powi(i + 1)).sum()
+}
+
+/// A valley of sand and rocks seen from a ledge, a crag at the right with its shadow, posts and grass near by:
+/// what the player's two pictures of the real game show, as far as it can be had without the game's files.
+/// `heading`: degrees from north toward east, as the compass has it.
+fn valley(name: &str, on: &[&str], hour: f32, days: f32, heading: f32, pitch: f32, grass: bool) -> Vec<u8> {
+    use bevy::image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor};
+    let size = Size(960, 540);
+    let mut app = device(on);
+    app.insert_resource(size);
+    let mut sky = crate::vegas_sun::clear_mojave(hour, days);
+    sky.set_vegas_sun(on.contains(&"vegas-sun"));
+    app.insert_resource(sky);
+    app.init_resource::<VegasFrame>();
+    own_light(&mut app);
+    app.add_plugins((NifMaterialPlugin, crate::vegas_settings::VegasSettingsPlugin, crate::vegas_smoke::VegasSmokePlugin, crate::vegas_screen::VegasScreenPlugin, crate::vegas_look::VegasLookPlugin));
+    app.add_plugins((
+        crate::sky::SkyPlugin,
+        crate::atmo_luts::AtmoLutsPlugin,
+        crate::vegas_lamps::VegasLampsPlugin,
+        crate::vegas_finish::VegasFinishPlugin,
+        crate::vegas_tone::VegasTonePlugin,
+        crate::vegas_light::VegasLightPlugin,
+        crate::vegas_clouds::VegasCloudsPlugin,
+        crate::vegas_drops::VegasDropsPlugin,
+        crate::vegas_lut::VegasLutPlugin,
+        crate::surface_buffer::SurfaceBufferPlugin,
+    ));
+    app.add_systems(Startup, crate::sky::setup_plain_dome).add_systems(Update, crate::sky::update_night_sky);
+    if grass {
+        crate::grass::plant_a_field(&mut app, ground_at);
+    }
+    let mut image = Image::new_target_texture(size.0 as u32, size.1 as u32, TextureFormat::Rgba8UnormSrgb, None);
+    image.texture_descriptor.usage |= TextureUsages::COPY_SRC;
+    let target = app.world_mut().resource_mut::<Assets<Image>>().add(image);
+
+    let sand = {
+        let data = (0..256 * 256).flat_map(|i| {
+            let at = Vec2::new((i % 256) as f32, (i / 256) as f32);
+            let v = 0.72 + 0.35 * hills(at / 16.0) - 0.14 * bumps(at / 2.0);
+            [196.0, 168.0, 138.0].map(|c| (c * v).clamp(0.0, 255.0) as u8).into_iter().chain([255])
+        });
+        let mut image = Image::new(Extent3d { width: 256, height: 256, depth_or_array_layers: 1 }, TextureDimension::D2, data.collect(), TextureFormat::Rgba8UnormSrgb, bevy::asset::RenderAssetUsages::RENDER_WORLD);
+        image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor { address_mode_u: ImageAddressMode::Repeat, address_mode_v: ImageAddressMode::Repeat, ..ImageSamplerDescriptor::linear() });
+        app.world_mut().resource_mut::<Assets<Image>>().add(image)
+    };
+    let (land, rock, post) = {
+        let mut meshes = app.world_mut().resource_mut::<Assets<Mesh>>();
+        const SIDE: usize = 360;
+        const STEP: f32 = 110.0;
+        let at = |i: usize| {
+            let (x, z) = ((i % SIDE) as f32 - SIDE as f32 * 0.5, (i / SIDE) as f32 - SIDE as f32 * 0.5);
+            Vec3::new(x * STEP, ground_at(x * STEP, z * STEP), z * STEP)
+        };
+        let mut land = Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, default());
+        land.insert_attribute(Mesh::ATTRIBUTE_POSITION, (0..SIDE * SIDE).map(at).collect::<Vec<_>>());
+        land.insert_attribute(Mesh::ATTRIBUTE_UV_0, (0..SIDE * SIDE).map(|i| Vec2::new(at(i).x, at(i).z) / 700.0).collect::<Vec<_>>());
+        let quads = (0..(SIDE - 1) * (SIDE - 1)).map(|q| (q / (SIDE - 1) * SIDE + q % (SIDE - 1)) as u32);
+        land.insert_indices(bevy::mesh::Indices::U32(quads.flat_map(|a| [a, a + SIDE as u32, a + 1, a + 1, a + SIDE as u32, a + SIDE as u32 + 1]).collect()));
+        land.compute_smooth_normals();
+        let mut rock = Sphere::new(1.0).mesh().ico(24).unwrap();
+        if let Some(bevy::mesh::VertexAttributeValues::Float32x3(points)) = rock.attribute_mut(Mesh::ATTRIBUTE_POSITION) {
+            for p in points {
+                let v = Vec3::from_array(*p);
+                *p = (v * (0.62 + 0.75 * hills(Vec2::new(v.x + v.y * 0.7, v.z - v.y * 0.6) * 1.6 + 4.0))).to_array();
+            }
+        }
+        rock.duplicate_vertices();
+        rock.compute_flat_normals();
+        (meshes.add(land), meshes.add(rock), meshes.add(Cuboid::new(1.0, 1.0, 1.0)))
+    };
+    let mut material = |base: StandardMaterial| app.world_mut().resource_mut::<Assets<NifMaterial>>().add(NifMaterial { base, ..default() });
+    let ground = material(StandardMaterial { base_color_texture: Some(sand.clone()), perceptual_roughness: 0.95, reflectance: 0.2, ..default() });
+    let wood = material(StandardMaterial { base_color: Color::srgb(0.36, 0.27, 0.2), perceptual_roughness: 0.9, reflectance: 0.2, ..default() });
+    let world = app.world_mut();
+    world.spawn((Mesh3d(land), MeshMaterial3d(ground.clone())));
+    let mut stone = |x: f32, z: f32, size: Vec3, turn: f32| {
+        world.spawn((Mesh3d(rock.clone()), MeshMaterial3d(ground.clone()), Transform::from_xyz(x, ground_at(x, z) + size.y * 0.25, z).with_scale(size).with_rotation(Quat::from_rotation_y(turn))));
+    };
+    // The crag before the sun, then the valley's own.
+    stone(1500.0, -780.0, Vec3::new(620.0, 1050.0, 520.0), 0.4);
+    for i in 0..70 {
+        let of = |k: f32| bumps(Vec2::new(i as f32 * 3.7 + k, k * 5.1) + 0.5);
+        let (way, far) = ((of(1.0) * 200.0 - 65.0).to_radians(), 1500.0 + of(2.0) * of(3.0) * 14_000.0);
+        let big = (110.0 + 420.0 * of(4.0)) * (0.6 + far / 7000.0);
+        stone(far * way.sin(), -far * way.cos(), Vec3::new(big, big * (0.45 + 0.5 * of(5.0)), big * 0.9), of(6.0) * 6.0);
+    }
+    for (x, z) in [(60.0, -420.0), (150.0, -400.0), (30.0, -900.0), (110.0, -890.0)] {
+        world.spawn((Mesh3d(post.clone()), MeshMaterial3d(wood.clone()), Transform::from_xyz(x, ground_at(x, z) + 60.0, z).with_scale(Vec3::new(9.0, 190.0, 9.0))));
+    }
+    world.spawn((
+        crate::sky::Sun,
+        DirectionalLight { shadow_maps_enabled: true, ..default() },
+        Transform::default(),
+        bevy::light::CascadeShadowConfigBuilder { maximum_distance: 14_000.0, first_cascade_far_bound: 900.0, ..default() }.build(),
+    ));
+    let camera = world
+        .spawn((
+            Camera3d::default(),
+            Hdr,
+            RenderTarget::Image(target.clone().into()),
+            Projection::Perspective(PerspectiveProjection { fov: 50f32.to_radians(), near: 5.0, far: 200_000.0, ..default() }),
+            Transform::from_xyz(0.0, ground_at(0.0, 0.0) + 125.0, 0.0).with_rotation(Quat::from_euler(EulerRot::YXZ, -heading.to_radians(), pitch.to_radians(), 0.0)),
+            FlyCam { yaw: -heading.to_radians(), pitch: pitch.to_radians(), speed: 0.0 },
+            Msaa::Off,
+            crate::sky::initial_fog(),
+            (DepthPrepass, NormalPrepass, MotionVectorPrepass),
+        ))
+        .id();
+    let graphics = *world.resource::<Graphics>();
+    if crate::vegas_screen::wanted(&graphics) {
+        world.entity_mut(camera).insert(VegasScreen::default());
+    }
+    if crate::vegas_look::wanted(&graphics) {
+        world.entity_mut(camera).insert(VegasLook::default());
+    }
+    app.insert_resource(Target(target));
+    live(&app);
+    app.finish();
+    app.cleanup();
+    // (The clouds and the light on the screen come together over some frames.)
+    for _ in 0..28 {
+        app.update();
+    }
+    take(name, &mut app)
+}
+
+/// The valley's floor: a ledge under the eye, sand below it, and hills far off.
+fn ground_at(x: f32, z: f32) -> f32 {
+    let from = Vec2::new(x, z).length();
+    let ledge = 1.0 - ((from - 260.0) / 700.0).clamp(0.0, 1.0);
+    let ledge = ledge * ledge * (3.0 - 2.0 * ledge);
+    let far = ((from - 6000.0) / 9000.0).clamp(0.0, 1.0);
+    let at = Vec2::new(x, z);
+    hills(at / 1900.0) * 420.0 - 620.0 + ledge * 640.0 + far * far * hills(at / 3300.0 + 9.0) * 3400.0 + bumps(at / 130.0) * 14.0
+}
+
+/// How a picture's colours lie: the mean brightness and colourfulness of a box of it (shares of its size), 0 to 1.
+fn tone_of(data: &[u8], x: std::ops::Range<f32>, y: std::ops::Range<f32>) -> (f32, f32) {
+    let (wide, high) = (960usize, 540usize);
+    let span = |r: std::ops::Range<f32>, n: usize| (r.start * n as f32) as usize..(r.end * n as f32) as usize;
+    let (mut light, mut colour, mut n) = (0.0f32, 0.0f32, 0.0f32);
+    for y in span(y, high) {
+        for x in span(x.clone(), wide) {
+            let c: [f32; 3] = std::array::from_fn(|k| f32::from(data[(y * wide + x) * 4 + k]) / 255.0);
+            let (lo, hi) = (c.iter().fold(1.0f32, |m, v| m.min(*v)), c.iter().fold(0.0f32, |m, v| m.max(*v)));
+            light += 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+            colour += if hi > 0.0 { (hi - lo) / hi } else { 0.0 };
+            n += 1.0;
+        }
+    }
+    (light / n, colour / n)
+}
+
+/// The rows of NVForever's page that Vegas Shaders 1.1.8 has on as it comes.
+const ROWS: [&str; 4] = ["vegas-sun", "vegas-lamps", "vegas-fog", "vegas-gun-smoke"];
+
+/// The look that the first start sets (vegas_first.rs), whole: as the mod comes, and with the settings that the
+/// player this port is made for has in the real game (their log of 2026-12-15: volumetric clouds, a lower exposure).
+/// Beside each the port with nothing on, for the eye; `VEGAS_SHOTS` keeps them.
+#[test]
+#[ignore = "needs a Vulkan device"]
+fn vegas_gpu_the_whole_look() {
+    let _alone = alone();
+    nvf_assets::authored::set_physical_pbr(true);
+    let _ = nvf_assets::vegas_materials::set_enabled(true, None);
+    const THEIRS: &str = "[_Unofficial]\nSettingsVersion = 110\n[_Main.Main.RayTracing]\nRTExteriors = true\n[_Shaders.Tonemapping.Main]\nExposure = 1.8\n[_Shaders.VolumetricClouds.Main]\nResolution = 1\nSteps = 64\n[_Shaders.VolumetricClouds.Status]\nEnabled = true\n";
+    let mut settings = crate::vegas_settings::VegasSettings::default();
+    let all: Vec<_> = nvf_assets::vegas_values::ALL.to_vec();
+    let only = std::env::var("VEGAS_ONLY").unwrap_or_default();
+    let mut wrong = Vec::new();
+    // Name, hour, day, heading, pitch: the low sun at the right, the sun in view, noon, evening, and the moon.
+    for (scene, hour, days, heading, pitch) in [("morning", 7.3, 0.0, 62.0, 4.0), ("to-the-sun", 8.0, 0.0, 78.0, 6.0), ("noon", 13.0, 0.0, 33.0, 4.0), ("evening", 17.8, 0.0, 300.0, 6.0), ("moon", 0.5, 4.0, 180.0, 28.0)] {
+        if !scene.contains(only.as_str()) {
+            continue;
+        }
+        all.iter().copied().for_each(back);
+        let plain = valley(&format!("whole-{scene}-0-nothing-on"), &[], hour, days, heading, pitch, true);
+        crate::vegas_first::set_values(&mut settings, None).unwrap();
+        let ships = valley(&format!("whole-{scene}-1-as-it-comes"), &ROWS, hour, days, heading, pitch, true);
+        crate::vegas_first::set_values(&mut settings, Some(THEIRS)).unwrap();
+        assert!(nvf_assets::vegas_values::P::CloudOn.on());
+        let theirs = valley(&format!("whole-{scene}-2-the-players"), &ROWS, hour, days, heading, pitch, true);
+        for (what, data) in [("nothing on", &plain), ("as it comes", &ships), ("the player's", &theirs)] {
+            let (middle, corner) = (tone_of(data, 0.4..0.6, 0.05..0.12), tone_of(data, 0.0..0.06, 0.0..0.08));
+            let (sky, land) = (tone_of(data, 0.1..0.6, 0.05..0.3), tone_of(data, 0.1..0.6, 0.65..0.9));
+            eprintln!("{scene}, {what}: sky {sky:.2?}, land {land:.2?}, corner over middle {:.2}", corner.0 / middle.0.max(1.0e-3));
+            if what != "nothing on" && corner.0 > middle.0 * 0.85 {
+                wrong.push(format!("{scene}, {what}: no dark corners"));
+            }
+        }
+    }
+    all.into_iter().for_each(back);
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+/// The whole look with some values changed, to find what a picture owes to which effect. `VEGAS_TRY` names the
+/// pictures: `name hour day heading pitch Value=number ...`, one after a `;` each.
+#[test]
+#[ignore = "needs a Vulkan device, and VEGAS_TRY"]
+fn vegas_gpu_try() {
+    use nvf_assets::vegas_values::ALL;
+    let _alone = alone();
+    nvf_assets::authored::set_physical_pbr(true);
+    let _ = nvf_assets::vegas_materials::set_enabled(true, None);
+    let mut settings = crate::vegas_settings::VegasSettings::default();
+    for one in std::env::var("VEGAS_TRY").unwrap_or_default().split(';').filter(|t| !t.trim().is_empty()) {
+        crate::vegas_first::set_values(&mut settings, None).unwrap();
+        let mut words = one.split_whitespace();
+        let name = words.next().unwrap();
+        let at: [f32; 4] = std::array::from_fn(|_| words.next().unwrap().parse().unwrap());
+        for word in words {
+            let (id, v) = word.split_once('=').unwrap();
+            let p = *ALL.iter().find(|p| p.get().id == id).unwrap_or_else(|| panic!("no value {id}"));
+            (0..p.get().start.len()).for_each(|k| p.set(k, v.parse().unwrap()));
+        }
+        let data = valley(&format!("try-{name}"), &ROWS, at[0], at[1], at[2], at[3], true);
+        eprintln!("{name}: sky {:.2?}, land {:.2?}", tone_of(&data, 0.1..0.6, 0.05..0.3), tone_of(&data, 0.1..0.6, 0.65..0.9));
+    }
+    ALL.iter().copied().for_each(back);
+}
+
+/// Dry grass against a low sun is no brighter than the sand it stands on: it came out white, by the engine's
+/// general reflection and its light through and round the blades (the player's picture of 2026-12-25).
+#[test]
+#[ignore = "needs a Vulkan device"]
+fn vegas_gpu_grass_against_the_sun_does_not_glow() {
+    let _alone = alone();
+    nvf_assets::authored::set_physical_pbr(true);
+    nvf_assets::authored::set_sss_enabled(true);
+    let _ = nvf_assets::vegas_materials::set_enabled(true, None);
+    let all: Vec<_> = nvf_assets::vegas_values::ALL.to_vec();
+    all.iter().copied().for_each(back);
+    // With the light as in New Vegas, but nothing after it that would hide or add to it.
+    for p in [nvf_assets::vegas_values::P::MapOn, nvf_assets::vegas_values::P::SkyOn] {
+        p.set(0, 1.0);
+    }
+    let bare = valley("grass-none", &["vegas-sun"], 8.0, 0.0, 88.0, -9.0, false);
+    let grown = valley("grass-against-the-sun", &["vegas-sun"], 8.0, 0.0, 88.0, -9.0, true);
+    all.into_iter().for_each(back);
+    // The near ground: how bright its brightest twentieth is.
+    let bright = |data: &[u8]| {
+        let mut v: Vec<u32> = (330..540).flat_map(|y| (0..960).map(move |x| (y * 960 + x) * 4)).map(|i| data[i] as u32 * 2 + data[i + 1] as u32 * 7 + data[i + 2] as u32).collect();
+        v.sort_unstable();
+        v[v.len() * 95 / 100] as f32 / 2550.0
+    };
+    let changed = bare.chunks(4).zip(grown.chunks(4)).filter(|(a, b)| a[1].abs_diff(b[1]) > 6).count();
+    eprintln!("the brightest of the near ground: bare {:.2}, with grass {:.2}; {changed} pixels are grass", bright(&bare), bright(&grown));
+    assert!(changed > 6000, "no grass was drawn");
+    assert!(bright(&grown) < bright(&bare) + 0.05);
 }

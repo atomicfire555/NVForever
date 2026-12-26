@@ -38,6 +38,9 @@ struct Screen {
     // Linear light: the fog's colour, and the sky's at the horizon; w what Vegas Shaders' light is
     // times before its curve (vegas_level.rs `exposed`), 0 while NVForever tone maps.
     fog_colour: vec4<f32>,
+    // The sun as the fog glows round it; w: Vegas Shaders' light in the picture's units before its
+    // curve.
+    fog_sun: vec4<f32>,
     horizon: vec4<f32>,
     // Dust motes. x: the chance a cell holds one (0: none), y: a clock that wraps at 1, z: the
     // lamps, w: how much a pixel spans at distance 1.
@@ -149,8 +152,13 @@ fn phase(c: f32, g: f32) -> f32 {
     return (1.0 - g2) / (4.0 * PI * pow(max(1.0 + g2 - 2.0 * g * c, 1e-4), 1.5));
 }
 
-// Light that Vegas Shaders adds before its tone mapping, as the picture here has it after.
-fn mapped(c: vec3<f32>) -> vec3<f32> {
+// Light that Vegas Shaders adds before its tone mapping, as the picture here has it after (EARLY:
+// it is before it here too, and the fog is worked out in Vegas Shaders' own units).
+@if(EARLY) fn mapped(c: vec3<f32>) -> vec3<f32> {
+    return c;
+}
+
+@if(!EARLY) fn mapped(c: vec3<f32>) -> vec3<f32> {
     if s.horizon.w <= 0.0 {
         return c;
     }
@@ -236,7 +244,7 @@ fn old_fog(colour: vec3<f32>, eye: vec3<f32>, dir: vec3<f32>, far: f32) -> vec3<
     let strength = old.x;
     let toward = dot(dir, s.sun.xyz) * 0.5 + 0.5;
     let low = 1.0 - saturate(s.sun.y);
-    let glow = s.sun_light.rgb * s.sun.w * (pow(toward, 2.0 + 8.0 * depth) * low * low * 100.0 * s.air[9].z);
+    let glow = s.fog_sun.rgb * s.sun.w * (pow(toward, 2.0 + 8.0 * depth) * low * low * 100.0 * s.air[9].z);
     let sky = mix(s.air[8].rgb, s.horizon.rgb, out_there);
     let pure = s.air[8].rgb;
     let far_share = select(0.0, sqrt(smoothstep(s.air[7].y, 1.0, depth)), out_there > 0.5);
@@ -353,7 +361,7 @@ fn fog(colour: vec3<f32>, eye: vec3<f32>, dir: vec3<f32>, far: f32, edge: bool, 
     // Toward a low sun it glows; rolled off where the picture is tone mapped already.
     let toward = dot(dir, s.sun.xyz) * 0.5 + 0.5;
     let low = 1.0 - saturate(s.sun.y);
-    var glow = s.sun_light.rgb * s.sun.w * (pow(toward, s.air[5].z + 8.0 * depth) * low * low * 100.0 * s.air[9].z) * select(1.0, 0.0, dome && !classic);
+    var glow = s.fog_sun.rgb * s.sun.w * (pow(toward, s.air[5].z + 8.0 * depth) * low * low * 100.0 * s.air[9].z) * select(1.0, 0.0, dome && !classic);
     @if(SUN_SHADOWS) if outdoors && val(vv::FOG_SHADOW) > 0.0 && max(glow.r, max(glow.g, glow.b)) > 1.0e-4 {
         glow *= mix(1.0, sunlit(eye, dir, dist, pixel), val(vv::FOG_SHADOW));
     }
@@ -742,7 +750,42 @@ fn layers(eye: vec3<f32>, dir: vec3<f32>, far: f32, count: i32, step: f32, tall:
     return total;
 }
 
-@fragment
+// Whether the sky shows right beside this bit of land.
+fn near_edge(px: vec2<i32>, ray_len: f32, far: f32) -> bool {
+    var edge = false;
+    if s.air[5].w > 0.0 && far < s.proj.z {
+        let last = vec2<i32>(textureDimensions(depth)) - 1;
+        for (var i = 0; i < 4; i += 1) {
+            let beside = textureLoad(depth, clamp(px + vec2(select(-1, 1, (i & 1) != 0), select(-1, 1, i > 1)), vec2(0), last), 0);
+            edge = edge || s.amount.w * ray_len >= beside * s.proj.z;
+        }
+    }
+    return edge;
+}
+
+// The fog alone, before Vegas Shaders' curve.
+@if(EARLY) @fragment
+fn vegas_screen(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
+    let px = vec2<i32>(floor(in.position.xy));
+    let src = textureLoad(picture, px, 0);
+    let ndc = vec2(in.uv.x * 2.0 - 1.0, 1.0 - in.uv.y * 2.0);
+    let ray = s.right.xyz * (ndc.x / s.proj.x) + s.up.xyz * (ndc.y / s.proj.y) - s.back.xyz;
+    let ray_len = length(ray);
+    let d = textureLoad(depth, clamp(px, vec2(0), vec2<i32>(textureDimensions(depth)) - 1), 0);
+    var far = 1.0e9;
+    if d > 0.0 {
+        far = s.amount.w / d * ray_len;
+    }
+    // (None lies before the weapon and the arms.)
+    if far < s.amount.w * 1.03 * ray_len {
+        return src;
+    }
+    let one = max(s.fog_sun.w, 1.0e-6);
+    let eye = vec3(s.right.w, s.up.w, s.back.w);
+    return vec4(fog(src.rgb / one, eye, ray / ray_len, far, near_edge(px, ray_len, far), floor(in.position.xy)) * one, src.a);
+}
+
+@if(!EARLY) @fragment
 fn vegas_screen(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let px = vec2<i32>(floor(in.position.xy));
     let src = textureLoad(picture, px, 0);
@@ -786,16 +829,8 @@ fn vegas_screen(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     if s.flash.w > 0.02 && val(vv::GUN_BOUNCE) > 0.5 && far < 700.0 {
         colour = flash_bounce(colour, eye + dir * far);
     }
-    if s.fog.x > 0.0 {
-        var edge = false;
-        if s.air[5].w > 0.0 && far < s.proj.z {
-            let last = vec2<i32>(textureDimensions(depth)) - 1;
-            for (var i = 0; i < 4; i += 1) {
-                let beside = textureLoad(depth, clamp(px + vec2(select(-1, 1, (i & 1) != 0), select(-1, 1, i > 1)), vec2(0), last), 0);
-                edge = edge || s.amount.w * ray_len >= beside * s.proj.z;
-            }
-        }
-        colour = fog(colour, eye, dir, far, edge, floor(in.position.xy));
+    if s.fog.x > 0.0 && s.horizon.w <= 0.0 {
+        colour = fog(colour, eye, dir, far, near_edge(px, ray_len, far), floor(in.position.xy));
     }
     if s.motes.x > 0.0 && (s.motes.z > 0.0 || val(vv::MOTES_SUN) * s.sun.w > 0.0) {
         colour += motes(dir, far);

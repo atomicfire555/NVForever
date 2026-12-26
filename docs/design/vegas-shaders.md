@@ -15,6 +15,10 @@ to type and a reset, tabs for by day, at night and indoors where a value differs
 `SHIPS`); "Use my Vegas Shaders settings" reads the player's own `VegasShaders.toml` or
 `NewVegasReloaded.dll.toml` from the game's Data or a mod.
 
+- **The first start** (`vegas_first.rs`) of the game does the same by itself, once: by the player's own
+  file where the game or the mod list has one, else "As it comes", with Physical lighting and Subsurface
+  scattering, which the look needs. A look that was already picked stays, but gets Physical lighting if it
+  was off. Whatever is switched off afterwards stays off; ray tracing waits for the player.
 - **One table** (`engine/nvf-assets/src/vegas_values.rs`): every value's section, key, label, starts,
   bounds and note, and the pages. `P::X.v()` reads one anywhere in the engine. It makes
   `vegas_values.wesl` (`VEGAS_WRITE=1 cargo test -p nvf-assets --lib vegas_values`; the test fails
@@ -176,6 +180,11 @@ The same switch. Grass leans away from the player's feet and springs back
 has the rest: tint, light through blades, lamps, normal maps, highlights, shade at the root, fading by
 size on screen, and wind that rolls over the field in gusts (section 21, Wind).
 
+A tuft is lit by the ground's normal, as there. Physical lighting's own canopy (rounded normals, light
+through the blades and round their edges) and the engine's general reflection rest meanwhile (`canopy` in
+`grass.rs`): against a low sun they made whole fields white. The sun's highlight is Vegas Shaders' own,
+within 250 units (`tuft_shine`).
+
 **Blades** (`vegas_blades.rs`, the page 3D Grass, off to start with): the near grass as thousands of
 blades instead of pictures on cards. Vegas Shaders draws them with a compute shader of its own; here
 each tuft becomes a mesh of blades of three segments, coloured by its picture, that the grass's own
@@ -289,6 +298,11 @@ draws the sky, the twilight and the glow round the moon. Those stay as they are.
   red near the horizon and silver high up, on the world and on the disc. A climate without a moon
   keeps its own night. It takes the place of `MoonlightNVSE.ini`'s phase brightness for the light.
 
+- **For the effects** (`effects_light`): rays, glare, clouds, light in the air, storms and drops take the
+  same light as the world does, as `UpdateMoonlight` scales `TESR_SunColor` for all of them.
+- **The glow round the moon** (`sky_glow`, sky.wesl `vegas_sky`): Vegas Shaders' own while the page Sky is
+  on. NVForever's (`lunar_scatter`) is made for its own brightness and washed the night out.
+
 PhysicalSunStrength's 1.55 is there while Vegas Shaders' tone mapping draws (section 19); without it
 Physical lighting's own gain on the sun stands. Where the
 reflection cube is on (Reflections on authored materials with a pack) that view's sky light is never
@@ -351,12 +365,17 @@ sky they fill goes by the weather's class, eased over 20 seconds. Another view (
 sees the main view's clouds where they are on screen, at `WaterReflections`' strength, and none
 elsewhere. Not ported: measuring the weather's own cloud textures.
 
+NVForever's own clouds (`volumetric_clouds.rs`) keep a picture from frame to frame too, and theirs is
+not held to what is new. A jump of the light, as when a setting is changed or time is waited away, left dark
+squares in it; such a jump now starts it anew (`LightJumps`).
+
 The page Cloud Shadows shades the ground by the game's flat layers instead (`cloud_shadows.rs`).
 
 ## 16. The finish
 
-`vegas_finish.rs` and `vegas_finish.wesl`, up to four passes after the engine's grade and before
-section 11's: the air (near fog, heat haze, under water, the flashlight's beam), the sun (rays, glare),
+`vegas_finish.rs` and `vegas_finish.wesl`, two passes before the curve (the near fog; rays and glare, section
+19) and up to four after the engine's grade and before section 11's: the air (heat haze, under water, the
+flashlight's beam), the sun (rays and glare while NVForever tone maps),
 the lens (depth of field, sharpening, water on the lens, low health), and the grade (colour
 tables, Coloring, Cinema, Image Adjust, sky dither). They took over from the code mod
 `vegas-shaders-nvf`, which is no longer needed and does not draw.
@@ -415,9 +434,11 @@ colours every frame rather than leaning on NVForever's own strengths. Vegas Shad
 | Picture | x weather's brightness x Exposure, then the curve | `vegas_tone.rs` |
 
 `unit` turns the picture's light into Vegas Shaders' units before Exposure; what brings its own light
-into the picture (clouds, light in the air, drops, particles) is divided by it (`ours`). Vegas Shaders
-draws its fog, storm, rays and glare before its curve and the port draws them after, so those take the
-curve themselves (`exposed`). The landscape's scales are what they are against the objects' (`land`).
+into the picture (clouds, light in the air, drops, particles) is divided by it (`ours`). The fog, the near
+fog, the rays and the glare come before the exposure, the bloom and the curve, as in Vegas Shaders: that is
+what makes a low sun blaze (`vegas_screen.rs` `screen_pass::<true>`, then `vegas_finish.rs`
+`finish_pass::<true>`). While NVForever tone maps they come after it, held down. Storms, smoke and motes
+always come after and take the curve themselves (`exposed`). The landscape's scales are what they are against the objects' (`land`).
 Clouds do not darken the sky's light, as there. NVForever's eye adaptation rests.
 
 Until 2026-12-25 the port's Exposure was a factor on NVForever's own brightness, about half of this.
@@ -434,7 +455,8 @@ light over it, as bright over the whole sky as the weather's own (`eval_physical
 Vegas Shaders has its table; Haze is turned to NVForever's measure of clear air); then colourfulness,
 the tints by day, by night and at the horizon, and SkyMultiplier. sky.wesl `vegas_sky` draws it and the
 flat cloud layers' own look; the CPU's copy (`Look`) gives fog, water, clouds and reflections the same
-colours. Stars, the moon's disc and the sun's glare follow the page too. The twinkling is NVForever's
+colours. Stars, the moon's disc and the sun's glare follow the page too; the stars are as bright as their
+picture, where NVForever has a quarter of it. The twinkling is NVForever's
 (Night sky detail), at the page's pace.
 
 ## 21. Marks, blood, wind and coats

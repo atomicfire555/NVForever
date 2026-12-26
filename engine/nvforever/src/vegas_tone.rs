@@ -79,7 +79,7 @@ fn eye(sky: Option<&crate::sky::SkyState>, night: f32, indoors: bool, ahead: f32
     let (mut lights, mut bright, mut weight) = (Vec3::ZERO, -100.0, 0.0);
     if let Some(sky) = sky {
         let of = |t: ColorType| Vec3::from_array(sky.color_bytes(t).map(|b| (b / 255.0).clamp(0.0, 1.0).powf(2.2)));
-        lights = (xyz(of(ColorType::Sunlight)) * 0.45 * sky.sun_dir().y.clamp(0.0, 1.0) + xyz(of(ColorType::SkyUpper)) * 0.20 + xyz(of(ColorType::Ambient)) * 0.10) * much(P::EyeWeather);
+        lights = (xyz(crate::vegas_sun::effects_light(sky)) * 0.45 * sky.sun_dir().y.clamp(0.0, 1.0) + xyz(of(ColorType::SkyUpper)) * 0.20 + xyz(of(ColorType::Ambient)) * 0.10) * much(P::EyeWeather);
         if !indoors {
             bright = of(ColorType::SkyUpper).lerp(of(ColorType::SkyLower), 0.5).dot(LUMA).max(1.0e-4).log2();
             weight = 0.5 * (ahead / 0.15).clamp(0.0, 1.0);
@@ -211,7 +211,7 @@ fn hold(
 }
 
 #[derive(Resource)]
-struct TonePipelines {
+pub(crate) struct TonePipelines {
     layout: BindGroupLayoutDescriptor,
     sampler: Sampler,
     /// The colour tables' (as vegas_finish.rs `tables`).
@@ -223,7 +223,7 @@ struct TonePipelines {
 }
 
 #[derive(Component)]
-struct ToneView {
+pub(crate) struct ToneView {
     levels: Vec<CachedTexture>,
     /// The same sizes, for the way up.
     up: Vec<CachedTexture>,
@@ -312,7 +312,7 @@ fn prepare(mut commands: Commands, device: Res<RenderDevice>, mut textures: ResM
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-fn tone_pass(
+pub(crate) fn tone_pass(
     view: ViewQuery<(&ViewTarget, &DynamicUniformIndex<VegasTone>, &ToneView, &ViewUniformOffset)>,
     (luts, images, frame): (Option<Res<crate::vegas_lut::VegasLuts>>, Res<bevy::render::render_asset::RenderAssets<bevy::render::texture::GpuImage>>, Res<bevy::render::globals::VegasFrame>),
     pipelines: Res<TonePipelines>,

@@ -298,7 +298,7 @@ fn follow(
             (now.sky_top, now.sky_low) = (top.extend(1.0), low.extend(0.0));
             if let Some((at, sun)) = suns.iter().next() {
                 let way: Vec3 = at.back().into();
-                let light = linear(ColorType::Sunlight) * ours * (way.y / 0.1).clamp(0.0, 1.0);
+                let light = crate::vegas_sun::effects_light(sky) * ours * (way.y / 0.1).clamp(0.0, 1.0);
                 now.day = way.extend(if sun.illuminance > 0.0 { light.dot(Vec3::new(0.2126, 0.7152, 0.0722)) } else { 0.0 });
             }
         }
@@ -309,7 +309,7 @@ fn follow(
                 let (air, look) = wide(air, P::CloudOn.on() && P::CloudShade.v() > 0.0);
                 now.wide = look;
                 let way: Vec3 = at.back().into();
-                let colour = Vec3::from(sky.color_bytes(ColorType::Sunlight).map(|b| (b / 255.0).clamp(0.0, 1.0).powf(2.2))) * ours;
+                let colour = crate::vegas_sun::effects_light(sky) * ours;
                 let rain = if sky.weather.classification & 12 != 0 { P::ShaftsRain.v() } else { 1.0 };
                 // Gone as the light sets.
                 let fade = rain * (way.y / 0.1).clamp(0.0, 1.0);

@@ -65,9 +65,9 @@ import bevy_render::globals::Globals;
 @if(!PREPASS_PIPELINE) import bevy_pbr::render::mesh_view_bindings::globals;
 @if(!PREPASS_PIPELINE) import bevy_pbr::render::pbr_fragment::pbr_input_from_standard_material;
 @if(!PREPASS_PIPELINE) import bevy_pbr::render::pbr_functions::{nvf_apply_pbr_lighting, main_pass_post_lighting_processing};
-@if(!PREPASS_PIPELINE && NVF_CANOPY && !NVF_FOLIAGE_SSS) import bevy_pbr::render::mesh_view_bindings::lights;
-@if(!PREPASS_PIPELINE && NVF_CANOPY && !NVF_FOLIAGE_SSS) import bevy_pbr::render::mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT;
-@if(!PREPASS_PIPELINE && NVF_CANOPY && !NVF_FOLIAGE_SSS) import bevy_pbr::render::shadows::fetch_directional_shadow;
+@if(!PREPASS_PIPELINE && (NVF_VEGAS_FRAME || (NVF_CANOPY && !NVF_FOLIAGE_SSS))) import bevy_pbr::render::mesh_view_bindings::lights;
+@if(!PREPASS_PIPELINE && (NVF_VEGAS_FRAME || (NVF_CANOPY && !NVF_FOLIAGE_SSS))) import bevy_pbr::render::mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT;
+@if(!PREPASS_PIPELINE && (NVF_VEGAS_FRAME || (NVF_CANOPY && !NVF_FOLIAGE_SSS))) import bevy_pbr::render::shadows::fetch_directional_shadow;
 // The scrub translucency's sun takes what the surface's own sun takes in the lighting loop
 // (pbr_functions.wesl): the contact shadow S, then the sun visibility V = K * min(C, T)
 // (sun_visibility.wesl) [design, #6075]. With Ambient occlusion on it also takes the
@@ -421,6 +421,28 @@ fn vertex(vertex: GrassVertex) -> VertexOutput {
     return grass_vertex(vertex.instance_index, position, normal, model.b.xy, uv_b, color, foot);
 }
 
+// The highlight of the sun or the moon on a tuft (`[Shaders.Grass.NormalMaps]`; GRASS23x000TMS.pso):
+// Blinn and Phong's, near by only, in the sun's own shadow. (With the engine's general reflection in
+// its place, at any distance, a field against a low sun came out white.)
+const SHINE_REACH: f32 = 250.0;
+@if(!PREPASS_PIPELINE && NVF_VEGAS_FRAME)
+fn tuft_shine(at: vec4<f32>, n: vec3<f32>, v: vec3<f32>, pixel: vec2<f32>) -> vec3<f32> {
+    if menu(vv::GRASS_SHINE_ON) < 0.5 || lights.n_directional_lights == 0u || distance(at.xyz, view.world_position.xyz) >= SHINE_REACH {
+        return vec3(0.0);
+    }
+    let l = lights.directional_lights[0].direction_to_light;
+    let much = pow(saturate(dot(n, normalize(l + v))), menu(vv::GRASS_TIGHT)) * saturate(dot(n, l)) * menu(vv::GRASS_SHINE);
+    if much <= 0.0005 {
+        return vec3(0.0);
+    }
+    var seen = 1.0;
+    if (lights.directional_lights[0].flags & DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u {
+        let view_z = dot(vec4(view.view_from_world[0].z, view.view_from_world[1].z, view.view_from_world[2].z, view.view_from_world[3].z), at);
+        seen = fetch_directional_shadow(0u, at, n, view_z, pixel);
+    }
+    return lights.directional_lights[0].color.rgb * (much * seen * view.exposure / 3.14159265);
+}
+
 @if(!PREPASS_PIPELINE) @fragment
 fn fragment(
     in: VertexOutput,
@@ -445,6 +467,7 @@ fn fragment(
     @if(!PREPASS_PIPELINE && NVF_VEGAS_FRAME) pbr_input.material.base_color = vec4(pbr_input.material.base_color.rgb * shine, 1.0);
     // `[Shaders.Grass.NormalMaps]`: the tuft's bumps, where its texture has a normal map, and the
     // sun's highlight.
+    @if(!PREPASS_PIPELINE && NVF_VEGAS_FRAME) var shiny_by = 1.0;
     @if(!PREPASS_PIPELINE && NVF_VEGAS_FRAME && VERTEX_UVS_A) {
         var shiny = 1.0;
         if menu(vv::GRASS_BUMPS_ON) > 0.5 && grass.shape.z > 0.5 {
@@ -461,13 +484,9 @@ fn fragment(
             let n = (bump.xyz * 2.0 - 1.0) * vec3(vec2(menu(vv::GRASS_BUMPS)), 1.0);
             pbr_input.N = normalize(pbr_input.N * max(n.z, 0.15) + t / max(length(t), 1.0e-9) * n.x - b / max(length(b), 1.0e-9) * n.y);
         }
-        if menu(vv::GRASS_SHINE_ON) > 0.5 && menu(vv::GRASS_SHINE) > 0.0 {
-            // Their highlight's tightness as a roughness, its strength as how much is reflected.
-            pbr_input.material.perceptual_roughness = clamp(pow(2.0 / (menu(vv::GRASS_TIGHT) + 2.0), 0.25), 0.08, 1.0);
-            pbr_input.material.reflectance = vec3(0.6 * sqrt(menu(vv::GRASS_SHINE) * 2.0 * shiny));
-        } else {
-            pbr_input.material.reflectance = vec3(0.0);
-        }
+        // The sun's highlight is `tuft_shine`'s alone; nothing else shines on grass there.
+        shiny_by = shiny;
+        pbr_input.material.reflectance = vec3(0.0);
         nvf_lamp_share = select(0.0, menu(vv::GRASS_LAMPS), menu(vv::GRASS_LAMPS_ON) > 0.5 && menu(vv::GRASS_LAMPS_MOST) > 0.5);
     }
     // Canopy shading: the dense root darker (occlusion and colour), the tips open.
@@ -553,6 +572,12 @@ fn fragment(
         }
     }
     @if(!PREPASS_PIPELINE && NVF_VEGAS_FRAME) lit += vegas_leaf_glow(in.world_position, pbr_input.N, pbr_input.V, pbr_input.material.base_color.rgb, in.position.xy);
+    @if(!PREPASS_PIPELINE && NVF_VEGAS_FRAME) {
+        // The game's grass has its vertex colour on the sun's light alone, so on this too.
+        var by_blade = vec3(shine * shiny_by);
+        @if(VERTEX_COLORS) by_blade *= in.color.rgb;
+        lit += tuft_shine(in.world_position, pbr_input.N, pbr_input.V, in.position.xy) * by_blade;
+    }
     // Embers while the patch burns, flickering, brighter at the foot [chosen].
     let burn = burn_at(in.world_position.xyz);
     if burn > 0.004 && burn < 0.5 {

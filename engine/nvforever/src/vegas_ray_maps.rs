@@ -585,7 +585,7 @@ impl Maps {
 }
 
 fn fours(bytes: &[u8]) -> Vec<[u32; 4]> {
-    bytes.chunks_exact(16).map(|c| std::array::from_fn(|k| u32::from_le_bytes([c[4 * k], c[4 * k + 1], c[4 * k + 2], c[4 * k + 3]]))).collect()
+    bytes.as_chunks::<16>().0.iter().map(|c| std::array::from_fn(|k| u32::from_le_bytes([c[4 * k], c[4 * k + 1], c[4 * k + 2], c[4 * k + 3]]))).collect()
 }
 
 /// The states of the first trial: every kind, in no order.

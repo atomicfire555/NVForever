@@ -113,7 +113,7 @@ fn follow(
     let own = snow && flakes(graphics.vegas_snow);
     let blow = wind.xyz() * wind.w * if own { 170.0 * P::FlakeWind.v() } else if snow { 120.0 } else { 260.0 };
     let linear = |t: ColorType| Vec3::from(sky.color_bytes(t).map(|b| (b / 255.0).clamp(0.0, 1.0).powf(2.2)));
-    let light = linear(ColorType::Ambient) + linear(ColorType::Sunlight) * 0.3 + linear(ColorType::Fog) * 0.4;
+    let light = linear(ColorType::Ambient) + crate::vegas_sun::effects_light(sky) * 0.3 + linear(ColorType::Fog) * 0.4;
     // About as many as his grid holds at its fullest.
     let count = if own { (28_000.0 * P::FlakeMany.v() * (P::FlakeFar.v() / 1200.0).powi(2)) as u32 } else { P::FallCount.v() as u32 };
     let (look, how) = if own {

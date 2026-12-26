@@ -370,7 +370,7 @@ fn follow(
         was_back: was.z_axis.extend(0.0),
         eye: Vec4::new(eye.x, eye.z, eye.y, f32::from(had.is_some() && jump == 0.0)),
         sun: Vec4::new(light.x, light.z, light.y, look.y),
-        sun_light: linear(ColorType::Sunlight).extend(look.x),
+        sun_light: (crate::vegas_sun::effects_light(sky) * ours).extend(look.x),
         top: air.map_or_else(|| linear(ColorType::SkyUpper), |a| a.0).extend(look.z),
         low: air.map_or_else(|| linear(ColorType::Horizon), |a| a.1).extend(0.0),
         wind: st.wind.as_vec3().extend(0.0),

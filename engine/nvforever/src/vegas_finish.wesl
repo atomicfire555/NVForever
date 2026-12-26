@@ -55,8 +55,11 @@ struct Finish {
     bokeh: vec4<f32>,
     // x: drops of blood on the lens; y: the highlights' turn, z: the most of them.
     blood: vec4<f32>,
-    // The body camera's soft foreground: how much, nearer than what.
+    // The body camera's soft foreground: how much, nearer than what; w: Vegas Shaders' light in
+    // the picture's units before its curve.
     near: vec4<f32>,
+    // The sunset's own colour.
+    sunset: vec4<f32>,
 }
 
 @group(0) @binding(0) var picture: texture_2d<f32>;
@@ -78,24 +81,24 @@ fn luma(c: vec3<f32>) -> f32 {
     return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
-@if(AIR || LENS || GRADE) fn depth_at(uv: vec2<f32>) -> f32 {
+@if(AIR || MASK || LENS || GRADE) fn depth_at(uv: vec2<f32>) -> f32 {
     let size = vec2<f32>(textureDimensions(depth));
     return unsqueeze(textureLoad(depth, vec2<i32>(clamp(uv * size, vec2(0.0), size - 1.0)), 0));
 }
 
 // The way a place of the picture looks, not of unit length: one unit deep.
-@if(AIR || SUN) fn view_ray(uv: vec2<f32>) -> vec3<f32> {
+@if(AIR || MASK || SUN) fn view_ray(uv: vec2<f32>) -> vec3<f32> {
     let ndc = vec2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
     return f.right.xyz * (ndc.x / f.proj.x) + f.up.xyz * (ndc.y / f.proj.y) - f.back.xyz;
 }
 
-@if(AIR) fn hash13(p: vec3<f32>) -> f32 {
+@if(AIR || MASK) fn hash13(p: vec3<f32>) -> f32 {
     var q = fract(p * 0.1031);
     q += dot(q, q.zyx + 31.32);
     return fract((q.x + q.y) * q.z);
 }
 
-@if(AIR) fn noise(p: vec3<f32>) -> f32 {
+@if(AIR || MASK) fn noise(p: vec3<f32>) -> f32 {
     let i = floor(p);
     let r = p - i;
     let w = r * r * (3.0 - 2.0 * r);
@@ -219,6 +222,19 @@ fn luma(c: vec3<f32>) -> f32 {
     return raw / (1.0 + 2.6 * luma(raw));
 }
 
+// The near fog (VolumetricFog.glsl `ApplyNearFog`) before what stands `dist` away toward `dir`; w: how much of it.
+@if(AIR || MASK) fn near_fog(eye: vec3<f32>, dir: vec3<f32>, dist: f32) -> vec4<f32> {
+    let t = max(dist - val(vv::NEAR_FOG_FROM), 0.0) / val(vv::NEAR_FOG_RANGE);
+    let build = (1.0 - exp(-2.5 * t)) * smoothstep(0.0, 0.08, t);
+    let falloff = val(vv::NEAR_FOG_HEIGHT);
+    let low = mix(1.0, exp(-max(dir.y * dist, 0.0) / mix(2600.0, 550.0, falloff)), falloff);
+    let drift = vec3(1.0, 0.0, -0.6) * (f.proj.w * 0.02);
+    let wisps = mix(1.0, mix(0.65, 1.35, noise((eye + dir * min(dist, 6000.0)) / 900.0 + drift)), val(vv::NEAR_FOG_NOISE));
+    let toward = 0.6975 / pow(max(1.3025 - 1.1 * dot(dir, f.sun.xyz), 0.05), 1.5);
+    let lit = f.sun_light.rgb * (0.14 * toward * smoothstep(0.02, 0.25, f.sun.y) * smoothstep(0.1, 0.6, f.sun_light.w) * val(vv::NEAR_FOG_SUN));
+    return vec4(f.fog.rgb + lit, saturate(f.fog.w * build * low * wisps));
+}
+
 @if(AIR) @fragment
 fn finish(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let eye = vec3(f.right.w, f.up.w, f.back.w);
@@ -256,35 +272,48 @@ fn finish(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         colour += torch_beam(dir, reach, jitter);
     }
     if d > 0.0 {
-        if f.fog.w > 0.0001 {
-            let dist = f.proj.z / d * len;
-            let t = max(dist - val(vv::NEAR_FOG_FROM), 0.0) / val(vv::NEAR_FOG_RANGE);
-            let build = (1.0 - exp(-2.5 * t)) * smoothstep(0.0, 0.08, t);
-            let falloff = val(vv::NEAR_FOG_HEIGHT);
-            let low = mix(1.0, exp(-max(dir.y * dist, 0.0) / mix(2600.0, 550.0, falloff)), falloff);
-            let drift = vec3(1.0, 0.0, -0.6) * (f.proj.w * 0.02);
-            let wisps = mix(1.0, mix(0.65, 1.35, noise((eye + dir * min(dist, 6000.0)) / 900.0 + drift)), val(vv::NEAR_FOG_NOISE));
-            let toward = 0.6975 / pow(max(1.3025 - 1.1 * dot(dir, f.sun.xyz), 0.05), 1.5);
-            let lit = f.sun_light.rgb * (0.14 * toward * smoothstep(0.02, 0.25, f.sun.y) * smoothstep(0.1, 0.6, f.sun_light.w) * val(vv::NEAR_FOG_SUN));
-            var haze = f.fog.rgb + lit;
-            if f.hour.z > 0.0 {
-                let y = max(luma(haze), 1.0e-5);
-                haze = min(haze * ((1.0 - exp(-y * f.hour.z)) / y), vec3(1.0));
-            }
-            colour = mix(colour, haze, saturate(f.fog.w * build * low * wisps));
+        if f.fog.w > 0.0001 && f.hour.z <= 0.0 {
+            let near = near_fog(eye, dir, f.proj.z / d * len);
+            colour = mix(colour, near.rgb, near.a);
         }
     } else if f.lens.w > 0.5 && f.sun.w < 1.0 {
         // The picture is tone mapped (Vegas Shaders reads it before): that is roughly undone, so
         // its thresholds still pick the sun and the bright sky.
         let c = saturate(scene.rgb);
-        let sunset = pow(f.sun.w, 8.0);
-        let near_sun = pow(max(dot(dir, f.sun.xyz), 0.0), 180.0) * mix(0.1, 8.0, sunset);
-        let lum = luma(c / (1.0 - 0.92 * c) / select(1.0, f.hour.z, f.hour.z > 0.0) + near_sun * (f.sun_light.rgb + vec3(0.45, 0.10, 0.02) * sunset));
-        let least = mix(2.0, 0.0, sunset);
-        let bright = smoothstep(least, least + val(vv::RAYS_FROM) * 15.0, lum);
-        mask = saturate(bright * lum * 100.0 * val(vv::RAYS_MUCH)) * smoothstep(0.0, 0.01, f.sun.w);
+        mask = casts(c / (1.0 - 0.92 * c), dir);
     }
     return vec4(colour, select(scene.a, mask, f.lens.w > 0.5));
+}
+
+// How much the sky's light `c` toward `dir` casts rays (GodRays.fx.hlsl, its sky and light masks).
+@if(AIR || MASK) fn casts(c: vec3<f32>, dir: vec3<f32>) -> f32 {
+    let sunset = pow(f.sun.w, 8.0);
+    let near_sun = pow(max(dot(dir, f.sun.xyz), 0.0), 180.0) * mix(0.1, 8.0, sunset);
+    let lum = luma(c + near_sun * (f.sun_light.rgb + f.sunset.rgb * sunset));
+    let least = mix(2.0, 0.0, sunset);
+    let bright = smoothstep(least, least + val(vv::RAYS_FROM) * 15.0, lum);
+    return saturate(bright * lum * 100.0 * val(vv::RAYS_MUCH)) * smoothstep(0.0, 0.01, f.sun.w);
+}
+
+// The same before Vegas Shaders' curve, on the picture's own light.
+@if(MASK) @fragment
+fn finish(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
+    var light = textureLoad(picture, vec2<i32>(in.position.xy), 0).rgb;
+    let ray = view_ray(in.uv);
+    let len = length(ray);
+    let dir = ray / len;
+    let d = depth_at(in.uv);
+    var mask = 0.0;
+    if d > 0.0 {
+        if f.fog.w > 0.0001 {
+            let near = near_fog(vec3(f.right.w, f.up.w, f.back.w), dir, f.proj.z / d * len);
+            light = mix(light, near.rgb * f.near.w, near.a);
+        }
+    } else if f.sun.w < 1.0 {
+        mask = casts(max(light, vec3(0.0)) / max(f.near.w, 1.0e-6), dir);
+    }
+    // (With no pass after this to take the mask out, the picture is whole.)
+    return vec4(light, select(1.0, mask, f.rays.w > 0.0 || f.glare.w > 0.0));
 }
 
 @if(SUN) @fragment
@@ -301,9 +330,12 @@ fn finish(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let sun_ndc = vec2(dot(sun, f.right.xyz) * f.proj.x, dot(sun, f.up.xyz) * f.proj.y) / front;
     let sun_uv = vec2(sun_ndc.x * 0.5 + 0.5, 0.5 - sun_ndc.y * 0.5);
     let ease = smoothstep(0.05, 0.3, front);
-    let c = min(scene.rgb, vec3(1.0));
-    let excess = scene.rgb - c;
-    var hdr = c / (1.0 - 0.92 * c);
+    @if(!EARLY) let c = min(scene.rgb, vec3(1.0));
+    @if(!EARLY) var hdr = c / (1.0 - 0.92 * c);
+    @if(EARLY) var hdr = scene.rgb;
+    // What a unit of Vegas Shaders' light is here.
+    @if(!EARLY) let one = 1.0;
+    @if(EARLY) let one = f.near.w;
     if f.rays.w > 0.0 {
         let to_sun = (sun_uv - uv) * vec2(aspect, 1.0);
         let reach = length(to_sun);
@@ -325,7 +357,7 @@ fn finish(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         let count = min(floor(steps) + 1.0, 40.0) + 1.0;
         let toward = pow(max(dot(sun, normalize(view_ray(uv))), 0.0) * 0.5 + 0.5, 2.5);
         let rays = f.rays.rgb * (sum / count * toward * f.rays.w * ease);
-        hdr += rays * 5.0 * hdr + rays * (0.2 * select(1.0, f.hour.z, f.hour.z > 0.0));
+        hdr += rays * 5.0 * hdr + rays * (0.2 * one);
     }
     if f.glare.w > 0.0 {
         let d = (uv - sun_uv) * vec2(aspect, 1.0);
@@ -367,9 +399,10 @@ fn finish(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         }
         let phase = r / val(vv::GLARE_SPIKE_LONG) * 1.5;
         let rainbow = 1.0 + val(vv::GLARE_RAINBOW) * cos(6.2831853 * (phase + vec3(0.0, 0.33, 0.67))) * min(r / halo_size, 1.0);
-        hdr += f.glare.rgb * (halo + (spikes * val(vv::GLARE_SPIKE) + streak) * rainbow) * (f.glare.w * visible * ease * select(1.0, f.hour.z, f.hour.z > 0.0));
+        hdr += f.glare.rgb * (halo + (spikes * val(vv::GLARE_SPIKE) + streak) * rainbow) * (f.glare.w * visible * ease * one);
     }
-    return vec4(hdr / (1.0 + 0.92 * hdr) + excess, 1.0);
+    @if(!EARLY) return vec4(hdr / (1.0 + 0.92 * hdr) + scene.rgb - c, 1.0);
+    @if(EARLY) return vec4(hdr, 1.0);
 }
 
 @if(LENS || GRADE) fn shown(c_in: vec3<f32>) -> vec3<f32> {

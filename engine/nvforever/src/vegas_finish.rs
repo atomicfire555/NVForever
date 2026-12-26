@@ -29,7 +29,11 @@ use bevy::render::globals::VegasFrame;
 use nvf_assets::vegas_values::P;
 
 /// The passes in their order, by the shader's names.
-const PASSES: [&str; 4] = ["AIR", "SUN", "LENS", "GRADE"];
+const PASSES: [&[&str]; 6] = [&["AIR"], &["SUN"], &["LENS"], &["GRADE"], &["MASK"], &["SUN", "EARLY"]];
+
+/// The passes that come before Vegas Shaders' curve while the port draws it: the sun's rays and glare are light that its
+/// exposure, bloom and curve then take, which is what makes a low sun blaze.
+const EARLY: usize = 4;
 /// How long water runs off the lens (seconds).
 const DRIPS: f32 = 1.5;
 
@@ -64,15 +68,25 @@ pub struct VegasFinish {
     pub bokeh: Vec4,
     /// x: drops of blood on the lens; y: the highlights' turn (radians), z: the most of them.
     pub blood: Vec4,
+    /// The body camera's soft foreground (x, y); w: Vegas Shaders' light in the picture's units before its curve.
     pub near: Vec4,
+    /// The sunset's own colour.
+    pub sunset: Vec4,
 }
 
 impl VegasFinish {
+    /// Whether the sun has rays or a glare.
+    fn sunny(&self) -> bool {
+        self.rays.w > 0.0 || self.glare.w > 0.0
+    }
+
     /// Whether pass `i` has something to draw.
     fn draws(&self, i: usize) -> bool {
         match i {
-            0 => self.fog.w > 0.0001 || self.air.x > 0.0 || self.air.y > 0.0 || self.torch.w > 0.0 || self.draws(1),
-            1 => self.rays.w > 0.0 || self.glare.w > 0.0,
+            0 => (self.fog.w > 0.0001 && self.hour.z <= 0.0) || self.air.x > 0.0 || self.air.y > 0.0 || self.torch.w > 0.0 || self.draws(1),
+            1 => self.sunny() && self.hour.z <= 0.0,
+            4 => (self.sunny() || self.fog.w > 0.0001) && self.hour.z > 0.0,
+            5 => self.sunny() && self.hour.z > 0.0,
             2 => self.lens.x > 0.0 || self.hurt.xyz().max_element() > 0.0 || P::SharpOn.on() || self.focus_far.w > 0.0 || self.blood.x > 0.0 || self.near.x > 0.0,
             _ => P::FilmOn.on() || P::ToneOn.on() || P::AdjustOn.on() || P::DitherOn.on() || P::LutOn.on() || P::SteadyOn.on(),
         }
@@ -137,8 +151,13 @@ fn bars(talking: bool) -> f32 {
 }
 
 /// The sun's colour the rays and the glare take, brighter and redder as it sets.
-fn beam(sun: Vec3, height: f32, day: f32) -> Vec3 {
-    sun * (1.0 + height) + Vec3::new(0.45, 0.10, 0.02) * ((1.0 - height).powi(8) * day)
+pub(crate) fn beam(sun: Vec3, height: f32, day: f32) -> Vec3 {
+    sun * (1.0 + height) + sunset() * ((1.0 - height).powi(8) * day)
+}
+
+/// The Sky page's colour of a sunset.
+fn sunset() -> Vec3 {
+    if P::SkyColorLook.on() { Vec3::new(P::SkySunsetR.v(), P::SkySunsetG.v(), P::SkySunsetB.v()).powf(2.2) } else { Vec3::ZERO }
 }
 
 /// The glare's strength with the sun at `height` (the sine).
@@ -186,7 +205,7 @@ fn follow(
     let sun_dir = sky.sun_dir().normalize_or(Vec3::Y);
     let height = sun_dir.y.max(0.0);
     let day = day_factor(&sky.climate, sky.hour);
-    let sun = linear(ColorType::Sunlight);
+    let sun = crate::vegas_sun::effects_light(&sky);
     let up = outdoors && sun_dir.y > 0.0;
 
     // The near fog: thicker in thick weather, thinner by night, the weather's own colour.
@@ -201,11 +220,13 @@ fn follow(
     };
 
     let beams = beam(sun, height, day);
-    // 0.4: Vegas Shaders adds the rays before tone mapping, which holds the bright end down; the
-    // picture is tone mapped here.
+    // Vegas Shaders adds the rays before its curve, and so does the port while it draws that curve
+    // ([`EARLY`]). After NVForever's own they are held down (0.4).
+    let exposed = crate::vegas_level::exposed(&sky);
+    let held = if exposed > 0.0 { 1.0 } else { 0.4 };
     let rays = if P::RaysOn.on() && up {
         let by_time = if P::RaysTime.on() { 0.2 + 3.8 * (1.0 - height).powi(4) } else { 1.0 };
-        0.4 * (P::RaysNight.v() + (P::RaysDay.v() - P::RaysNight.v()) * smooth(day)) * by_time
+        held * (P::RaysNight.v() + (P::RaysDay.v() - P::RaysNight.v()) * smooth(day)) * by_time
     } else {
         0.0
     };
@@ -246,7 +267,6 @@ fn follow(
     };
     let bytes = |c: [u8; 3]| Vec3::from(c.map(|b| (f32::from(b) / 255.0).powf(2.2)));
     let water = over.and_then(|o| o.0).filter(|_| under && P::UnderOn.on());
-    let exposed = crate::vegas_level::exposed(&sky);
     let bright = if sky.interior.is_some() { 0.3 } else { sun.dot(Vec3::new(0.2126, 0.7152, 0.0722)) } * if exposed > 0.0 { exposed } else { 1.0 };
     let beam_on = torch.iter().next().filter(|_| P::TorchOn.on() && P::TorchBeam.v() > 0.0);
 
@@ -276,7 +296,7 @@ fn follow(
             if P::DripOn.on() { P::DripMuch.v() * st.drip } else { 0.0 },
             st.focus,
             if of(P::FocusFar) > 0.5 && outdoors { of(P::FocusFarMuch) } else { 0.0 },
-            f32::from(rays > 0.0 || glares > 0.0),
+            f32::from((rays > 0.0 || glares > 0.0) && exposed <= 0.0),
         ),
         hour: Vec4::new(day, f32::from(sky.interior.is_some()), exposed, bars(talking)),
         hurt: health.as_deref().map_or(Vec4::ZERO, |h| low_health(h.health, nvf_play::hud_needs::fatigue_part())),
@@ -284,26 +304,27 @@ fn follow(
         focus_far: Vec4::new(of(P::FocusFarFrom), of(P::FocusFarTo), of(P::FocusFarWide), f32::from(focuses)),
         bokeh: Vec4::new(P::BokehSides.v(), P::BokehFrom.v(), P::BokehMuch.v(), if P::BokehOn.on() { P::BokehSize.v() } else { 0.0 }),
         blood: Vec4::new(frame.as_deref().map_or(0.0, |f| f.marks[crate::vegas_marks::LENS.0].x), P::BokehTurn.v().to_radians(), P::BokehMost.v(), 0.0),
-        near: if crate::vegas_look::filming() { Vec4::new(P::BodyNear.now(), P::BodyNearAt.now().max(1.0), 0.0, 0.0) } else { Vec4::ZERO },
+        near: if crate::vegas_look::filming() { Vec4::new(P::BodyNear.now(), P::BodyNearAt.now().max(1.0), 0.0, 0.0) } else { Vec4::ZERO }.with_w(crate::vegas_level::ours(&sky)),
+        sunset: sunset().extend(0.0),
     };
 }
 
 #[derive(Resource)]
-struct FinishPipelines {
+pub(crate) struct FinishPipelines {
     layouts: [BindGroupLayoutDescriptor; 2],
     sampler: Sampler,
     base: RenderPipelineDescriptor,
     /// The colour tables, for GRADE.
     tables: BindGroupLayoutDescriptor,
-    ids: HashMap<(TextureFormat, bool), [CachedRenderPipelineId; 4]>,
+    ids: HashMap<(TextureFormat, bool), [CachedRenderPipelineId; 6]>,
 }
 
 #[derive(Component)]
-struct FinishView {
-    pipelines: [CachedRenderPipelineId; 4],
+pub(crate) struct FinishView {
+    pipelines: [CachedRenderPipelineId; 6],
     multi: bool,
     format: TextureFormat,
-    draws: [bool; 4],
+    draws: [bool; 6],
 }
 
 fn init_pipelines(mut commands: Commands, device: Res<RenderDevice>, assets: Res<AssetServer>, fullscreen: Res<FullscreenShader>) {
@@ -363,12 +384,12 @@ fn prepare(mut commands: Commands, cache: Res<PipelineCache>, mut pipelines: Res
                 let ids = PASSES.map(|pass| {
                     let mut d = pipelines.base.clone();
                     d.layout = vec![pipelines.layouts[multi as usize].clone()];
-                    if pass == "GRADE" {
+                    if pass.contains(&"GRADE") {
                         d.layout.push(pipelines.tables.clone());
                     }
                     if let Some(f) = d.fragment.as_mut() {
                         f.targets = vec![Some(ColorTargetState { format, blend: None, write_mask: ColorWrites::ALL })];
-                        f.shader_defs.push(pass.into());
+                        f.shader_defs.extend(pass.iter().map(|p| (*p).into()));
                         if multi {
                             f.shader_defs.push("MULTISAMPLED".into());
                         }
@@ -379,12 +400,13 @@ fn prepare(mut commands: Commands, cache: Res<PipelineCache>, mut pipelines: Res
                 ids
             }
         };
-        commands.entity(entity).insert(FinishView { pipelines: ids, multi, format, draws: [0, 1, 2, 3].map(|i| finish.draws(i)) });
+        commands.entity(entity).insert(FinishView { pipelines: ids, multi, format, draws: [0, 1, 2, 3, 4, 5].map(|i| finish.draws(i)) });
     }
 }
 
+/// The passes before the curve (`BEFORE`) or after it.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-fn finish_pass(
+pub(crate) fn finish_pass<const BEFORE: bool>(
     view: ViewQuery<(&ViewTarget, &VegasFinish, &DynamicUniformIndex<VegasFinish>, &FinishView, &ViewPrepassTextures)>,
     (luts, images): (Option<Res<crate::vegas_lut::VegasLuts>>, Res<RenderAssets<GpuImage>>),
     pipelines: Res<FinishPipelines>,
@@ -401,7 +423,8 @@ fn finish_pass(
     let (Some(depth), Some(binding), Some(globals)) = (prepass.depth_only_view(), uniforms.uniforms().binding(), globals.buffer.binding()) else { return };
     let ready = fv.pipelines.map(|id| cache.get_render_pipeline(id));
     // The mask of the first is in the picture's alpha until the second takes it out: both or none.
-    let sun = ready[0].is_some() && ready[1].is_some();
+    let first = if BEFORE { EARLY } else { 0 };
+    let sun = ready[first].is_some() && ready[first + 1].is_some();
     let layout = cache.get_bind_group_layout(&pipelines.layouts[fv.multi as usize]);
     // Indoors one table, outdoors the night's and the day's.
     let luts = luts.and_then(|l| {
@@ -410,7 +433,10 @@ fn finish_pass(
     });
     let tables = luts.map(|(a, b)| device.create_bind_group("vegas_finish_tables_bind_group", &cache.get_bind_group_layout(&pipelines.tables), &BindGroupEntries::sequential((&a.texture_view, &b.texture_view))));
     for (i, pipeline) in ready.into_iter().enumerate() {
-        let (true, Some(pipeline)) = (fv.draws[i] && (i > 1 || sun), pipeline) else { continue };
+        if (i >= EARLY) != BEFORE {
+            continue;
+        }
+        let (true, Some(pipeline)) = (fv.draws[i] && (i > first + 1 || sun), pipeline) else { continue };
         if i == 3 && tables.is_none() {
             continue;
         }
@@ -445,11 +471,17 @@ impl Plugin for VegasFinishPlugin {
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
         render_app.add_systems(RenderStartup, init_pipelines).add_systems(Render, prepare.in_set(RenderSystems::PrepareResources)).add_systems(
             Core3d,
-            finish_pass
-                .in_set(Core3dSystems::PostProcess)
-                .after(crate::post::post_pass)
-                .after(fullscreen_material_system::<crate::imagespace::ImageSpaceGrade>)
-                .before(crate::vegas_look::look_pass),
+            (
+                finish_pass::<false>
+                    .after(crate::post::post_pass)
+                    .after(fullscreen_material_system::<crate::imagespace::ImageSpaceGrade>)
+                    .before(crate::vegas_look::look_pass),
+                finish_pass::<true>
+                    .after(crate::vegas_light::light_pass)
+                    .before(bevy::post_process::bloom::bloom)
+                    .before(crate::vegas_tone::tone_pass),
+            )
+                .in_set(Core3dSystems::PostProcess),
         );
     }
 }
@@ -460,9 +492,11 @@ mod tests {
 
     #[test]
     fn nothing_is_on_to_start_with() {
-        assert!(!wanted() && (0..4).all(|i| !VegasFinish::default().draws(i)));
+        assert!(!wanted() && (0..6).all(|i| !VegasFinish::default().draws(i)));
         assert_eq!(low_health(0.1, 1.0), Vec4::ZERO, "its switch is off");
         assert!(VegasFinish { rays: Vec4::W, ..default() }.draws(0), "the rays need the first pass's mask");
+        let early = VegasFinish { rays: Vec4::W, hour: Vec4::Z, ..default() };
+        assert_eq!([0, 1, 4, 5].map(|i| early.draws(i)), [false, false, true, true], "before Vegas Shaders' curve");
     }
 
     #[test]
