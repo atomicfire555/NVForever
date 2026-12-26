@@ -27,6 +27,7 @@ struct Shot(Option<Image>);
 /// Bevy with a Vulkan device and no window, and the rows `on`.
 fn device(on: &[&str]) -> App {
     let mut app = App::new();
+    app.add_plugins(crate::vegas_ray_maps::MicromapsInitPlugin { asked: std::env::var_os("VEGAS_MICROMAPS").is_some() });
     app.add_plugins(
         DefaultPlugins
             .build()
@@ -694,6 +695,268 @@ fn vegas_gpu_rays_cast_the_suns_and_the_lamps_shadows() {
     assert!(by_lamp.1 > 25, "the lamp casts none: {by_lamp:?}");
 }
 
+/// Which small triangle a place lies in: Vulkan's own reference code (VK_EXT_opacity_micromap,
+/// "BarycentricsToSpaceFillingCurveIndex"), as Vegas Shaders has it (NvrRtOmmMath.h `OmmCurveIndex`).
+fn curve(u: f32, v: f32, level: u32) -> u32 {
+    let n = 1u32 << level;
+    let (fu, fv) = (u.clamp(0.0, 1.0) * n as f32, v.clamp(0.0, 1.0) * n as f32);
+    let (mut iu, mut iv) = (fu as u32, fv as u32);
+    let (uf, vf) = (fu - iu as f32, fv - iv as f32);
+    (iu, iv) = (iu.min(n - 1), iv.min(n - 1));
+    let iuv = iu + iv;
+    if iuv >= n {
+        iu -= iuv - n + 1;
+    }
+    let mut iw = !(iu + iv);
+    if uf + vf >= 1.0 && iuv < n - 1 {
+        iw = iw.wrapping_sub(1);
+    }
+    let b0 = !(iu ^ iw) & (n - 1);
+    let t = (iu ^ iv) & b0;
+    let f = [1, 2, 4, 8].iter().fold(t, |f, s| f ^ (f >> s));
+    let b1 = ((f ^ iu) & !b0) | t;
+    let spread = |b: u32| (0..16).fold(0, |out, k| out | ((b >> k & 1) << (2 * k)));
+    spread(b0) | spread(b1) << 1
+}
+
+/// The curve goes through every small triangle once, from each to one that touches it, and stays within
+/// each of the coarser one's until it is through.
+#[test]
+fn the_micromaps_curve_goes_through_every_small_triangle() {
+    // The first splitting: by corner 0, the middle, by corner 1, by corner 2.
+    assert_eq!([(0.1, 0.1), (0.35, 0.35), (0.8, 0.1), (0.1, 0.8)].map(|(u, v)| curve(u, v, 1)), [0, 1, 2, 3]);
+    for level in 1..6 {
+        let n = 1u32 << level;
+        let mut middles = vec![None; (n * n) as usize];
+        for (x, y) in (0..n).flat_map(|x| (0..n - x).map(move |y| (x, y))) {
+            for turned in [false, true] {
+                if turned && x + y + 2 > n {
+                    continue;
+                }
+                let part = if turned { 2.0 / 3.0 } else { 1.0 / 3.0 };
+                let at = Vec2::new((x as f32 + part) / n as f32, (y as f32 + part) / n as f32);
+                let i = curve(at.x, at.y, level);
+                assert!(middles[i as usize].replace(at).is_none(), "level {level}: {i} twice");
+                assert_eq!(i >> 2, if level > 1 { curve(at.x, at.y, level - 1) } else { 0 }, "level {level}: {at}");
+            }
+        }
+        // Two whose middles are no further apart than a small triangle's side share an edge or a corner.
+        for pair in middles.windows(2) {
+            let d = (pair[1].unwrap() - pair[0].unwrap()) * n as f32 * 3.0;
+            let steps = [d.x.round() as i32, d.y.round() as i32, -(d.x + d.y).round() as i32].map(i32::abs);
+            assert!(steps.iter().all(|s| *s <= 3), "level {level}: {pair:?}");
+        }
+    }
+}
+
+/// What the micromaps of the cut-outs say (vegas_ray_maps.wgsl) is what their picture has, on every part
+/// of every triangle; and the shader of the first trial is one the card takes.
+#[test]
+#[ignore = "needs a Vulkan device"]
+fn vegas_gpu_micromaps_say_what_the_picture_has() {
+    use bevy::render::render_resource::*;
+    use bevy::render::renderer::{RenderDevice, RenderQueue};
+    use wgpu::util::DeviceExt;
+    let _alone = alone();
+    let mut app = device(&[]);
+    app.finish();
+    app.cleanup();
+    let render = app.sub_app(bevy::render::RenderApp).world();
+    let (device, queue) = (render.resource::<RenderDevice>().clone(), render.resource::<RenderQueue>().clone());
+    // A picture of blots, soft at their rims, with a field of noise in a corner.
+    const SIDE: usize = 64;
+    let alpha: Vec<u8> = (0..SIDE * SIDE)
+        .map(|i| {
+            let (x, y) = ((i % SIDE) as f32, (i / SIDE) as f32);
+            if x > 48.0 && y > 48.0 {
+                return (i as u32).wrapping_mul(2_654_435_761).to_le_bytes()[3];
+            }
+            let blot = (x / 9.0).sin() * (y / 7.0).cos() + 0.3;
+            ((blot * 4.0 + 0.5).clamp(0.0, 1.0) * 255.0) as u8
+        })
+        .collect();
+    let cut = 0.42;
+    let texel = |x: i32, y: i32| f32::from(alpha[(y.rem_euclid(SIDE as i32) as usize) * SIDE + x.rem_euclid(SIDE as i32) as usize]) / 255.0;
+    let shown = |uv: Vec2| {
+        let p = uv * SIDE as f32 - 0.5;
+        let (i, f) = (p.floor(), p - p.floor());
+        let (x, y) = (i.x as i32, i.y as i32);
+        let across = |y| texel(x, y) * (1.0 - f.x) + texel(x + 1, y) * f.x;
+        across(y) * (1.0 - f.y) + across(y + 1) * f.y
+    };
+    // Triangles over a part of the picture, over all of it, past its edge, and thin as a hair.
+    let uvs = [
+        [[0.0f32, 0.0], [0.5, 0.0], [0.0, 0.5]],
+        [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]],
+        [[0.75, 0.75], [1.5, 0.8], [0.9, 1.6]],
+        [[0.2, 0.2], [0.2001, 0.9], [0.25, 0.3]],
+        [[-1.0, 2.0], [-0.5, 2.5], [-0.75, 1.5]],
+    ];
+    let half = |v: f32| u32::from(half_of(v));
+    let words: Vec<u32> = uvs.iter().flat_map(|t| t.iter().map(|c| half(c[0]) | half(c[1]) << 16).chain([0; 6]).collect::<Vec<_>>()).collect();
+    let bytes = |v: &[u32]| v.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>();
+    let gpu = device.wgpu_device();
+    let shader = gpu.create_shader_module(ShaderModuleDescriptor { label: None, source: ShaderSource::Wgsl(include_str!("vegas_ray_maps.wgsl").into()) });
+    let picture = gpu.create_texture(&TextureDescriptor {
+        label: None,
+        size: Extent3d { width: SIDE as u32, height: SIDE as u32, depth_or_array_layers: 2 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        format: TextureFormat::R8Unorm,
+        usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    queue.write_texture(
+        TexelCopyTextureInfo { texture: &picture, mip_level: 0, origin: Origin3d { x: 0, y: 0, z: 1 }, aspect: TextureAspect::All },
+        &alpha,
+        TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(SIDE as u32), rows_per_image: None },
+        Extent3d { width: SIDE as u32, height: SIDE as u32, depth_or_array_layers: 1 },
+    );
+    let tiled = gpu.create_sampler(&SamplerDescriptor { address_mode_u: AddressMode::Repeat, address_mode_v: AddressMode::Repeat, mag_filter: FilterMode::Linear, min_filter: FilterMode::Linear, ..default() });
+    let count = uvs.len() as u32;
+    // The thing lays its picture a little turned and moved, as many do.
+    let (turned, shift) = (Mat2::from_cols(Vec2::new(0.9, 0.1), Vec2::new(-0.1, 0.95)), Vec2::new(0.13, -0.4));
+    let half_uv = |c: [f32; 2]| turned * Vec2::from(c.map(|v| half::f16::from_f32(v).to_f32())) + shift;
+    for level in [1u32, 3, 5] {
+        let small = 1u32 << (2 * level);
+        let each = (2 * small).max(8);
+        let (list, numbers) = ((count * each).div_ceil(32), (count * each).div_ceil(32) + 2 * count);
+        let counts = numbers + count;
+        for says in 1u32..4 {
+            let f = f32::to_bits;
+            let job = [0, count, level, 1, f(0.9), f(0.1), f(-0.1), f(0.95), f(shift.x), f(shift.y), f(cut), says, 0, list, numbers, counts, 65536, level, 0, 0];
+            let size = 4 * u64::from(counts + 4);
+            let made = |contents: &[u8], usage| gpu.create_buffer_init(&BufferInitDescriptor { label: None, contents, usage });
+            let work = gpu.create_buffer(&BufferDescriptor { label: None, size, usage: BufferUsages::STORAGE | BufferUsages::COPY_SRC, mapped_at_creation: false });
+            let out = gpu.create_buffer(&BufferDescriptor { label: None, size, usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ, mapped_at_creation: false });
+            let (job, triangles) = (made(&bytes(&job), BufferUsages::UNIFORM), made(&bytes(&words), BufferUsages::STORAGE));
+            let view = picture.create_view(&TextureViewDescriptor { dimension: Some(TextureViewDimension::D2Array), ..default() });
+            let mut encoder = gpu.create_command_encoder(&CommandEncoderDescriptor::default());
+            for (entry, threads) in [("list", count), ("states", 2 * small * count), ("check", 65536)] {
+                let pipeline = gpu.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: None, layout: None, module: &shader, entry_point: Some(entry), compilation_options: default(), cache: None });
+                let all = [
+                    wgpu::BindGroupEntry { binding: 0, resource: job.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: triangles.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 2, resource: BindingResource::TextureView(&view) },
+                    wgpu::BindGroupEntry { binding: 3, resource: BindingResource::Sampler(&tiled) },
+                    wgpu::BindGroupEntry { binding: 4, resource: work.as_entire_binding() },
+                ];
+                // (Each entry's own layout has only what it reads.)
+                let reads: &[usize] = match entry {
+                    "list" => &[0, 4],
+                    "states" => &[0, 1, 2, 4],
+                    _ => &[0, 1, 2, 3, 4],
+                };
+                let entries: Vec<_> = reads.iter().map(|k| all[*k].clone()).collect();
+                let group = gpu.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &pipeline.get_bind_group_layout(0), entries: &entries });
+                let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor::default());
+                pass.set_pipeline(&pipeline);
+                pass.set_bind_group(0, &group, &[]);
+                pass.dispatch_workgroups(threads.div_ceil(64), 1, 1);
+            }
+            encoder.copy_buffer_to_buffer(&work, 0, &out, 0, size);
+            queue.submit([encoder.finish()]);
+            out.slice(..).map_async(MapMode::Read, |r| r.unwrap());
+            gpu.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            let got: Vec<u32> = out.slice(..).get_mapped_range().unwrap().chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect();
+            let state = |t: u32, i: u32| got[((t * each + 2 * i) / 32) as usize] >> ((t * each + 2 * i) % 32) & 3;
+            for t in 0..count {
+                assert_eq!(got[(list + 2 * t) as usize..][..2], [t * each / 8, level | 2 << 16]);
+                assert_eq!(got[(numbers + t) as usize], t);
+            }
+            // Every place that a state speaks for has what it says; and most do speak.
+            let mut known = [0u32; 4];
+            for t in 0..count {
+                (0..small).for_each(|i| known[state(t, i) as usize] += 1);
+                let corners = uvs[t as usize].map(half_uv);
+                for (a, b) in (0..200).flat_map(|a| (0..200 - a).map(move |b| ((a as f32 + 0.31) / 200.0, (b as f32 + 0.27) / 200.0))) {
+                    let solid = shown(corners[0] * (1.0 - a - b) + corners[1] * a + corners[2] * b) >= cut;
+                    match state(t, curve(a, b, level)) {
+                        1 => assert!(solid, "level {level}, triangle {t} at {a} {b}: a hole is said to be solid"),
+                        0 => assert!(!solid, "level {level}, triangle {t} at {a} {b}: what is solid is said to be open"),
+                        2 => panic!("no such state is written"),
+                        _ => {}
+                    }
+                }
+            }
+            eprintln!("level {level}, {says} said: open {}, solid {}, not known {}; {} of {} places wrong by the card's own look", known[0], known[1], known[3], got[counts as usize + 3], got[counts as usize + 2]);
+            assert_eq!((known[1], known[0]), (got[counts as usize], got[counts as usize + 1]));
+            assert_eq!((got[counts as usize + 2], got[counts as usize + 3]), (65536, 0));
+            assert!((says & 1 != 0 || known[0] == 0) && (says & 2 != 0 || known[1] == 0));
+            assert!(level < 5 || (says & 2 == 0 || known[1] > count * small / 6) && (says & 1 == 0 || known[0] > count * small / 6), "{known:?}");
+        }
+    }
+    let probe = gpu.create_shader_module(ShaderModuleDescriptor { label: None, source: ShaderSource::Wgsl(include_str!("vegas_ray_maps_probe.wgsl").into()) });
+    let _takes = gpu.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: None, layout: None, module: &probe, entry_point: Some("ask"), compilation_options: default(), cache: None });
+    assert!(FAULTS.lock().unwrap().is_empty(), "{:?}", FAULTS.lock().unwrap());
+}
+
+fn half_of(v: f32) -> u16 {
+    half::f16::from_f32(v).to_bits()
+}
+
+/// Grass and a tree's leaf, as rays know them, for `hall_with`.
+fn green(grass: bool, leaves: bool) -> impl FnOnce(&mut App) {
+    move |app: &mut App| {
+        // Upright: the game's up is z.
+        let up = Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
+        let holes = squares(app, [90, 160, 60, 255], [90, 160, 60, 0]);
+        let base = StandardMaterial { base_color_texture: Some(holes), alpha_mode: AlphaMode::Mask(0.5), cull_mode: None, ..default() };
+        if grass {
+            let card = app.world_mut().resource_mut::<Assets<Mesh>>().add(Mesh::from(Cuboid::new(30.0, 0.5, 40.0)).translated_by(Vec3::Z * 20.0));
+            let places = (0..5).map(|i| bevy::math::Affine3A::from_rotation_translation(up, Vec3::new(120.0 - 50.0 * i as f32, 0.0, -80.0))).collect();
+            let tuft = crate::vegas_rays::Tuft::new(card, &base, places).expect("a cut-out");
+            app.world_mut().resource_mut::<crate::vegas_rays::Tufts>().set(vec![tuft]);
+            // (Its material keeps its picture, as the grass's own does.)
+            let kept = app.world_mut().resource_mut::<Assets<StandardMaterial>>().add(base.clone());
+            app.world_mut().spawn(MeshMaterial3d(kept));
+        }
+        if leaves {
+            // One leaf as large as a bush, kept as tree.rs keeps them.
+            let mut kept = Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, default());
+            kept.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0f32, 0.0, 60.0]; 4]);
+            kept.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0f32, 0.0, 1.0]; 4]);
+            kept.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![[1.0f32, 1.0], [0.0, 1.0], [0.0, 0.0], [1.0, 0.0]]);
+            kept.insert_attribute(Mesh::ATTRIBUTE_UV_1, vec![[40.0f32, -40.0], [-40.0, -40.0], [-40.0, 40.0], [40.0, 40.0]]);
+            app.init_asset::<crate::tree::LeafMaterial>();
+            let material = app.world_mut().resource_mut::<Assets<crate::tree::LeafMaterial>>().add(crate::tree::LeafMaterial { base, extension: default() });
+            let drawn = app.world_mut().resource_mut::<Assets<Mesh>>().add(kept.clone().with_inserted_indices(bevy::mesh::Indices::U32(vec![0, 1, 2])));
+            app.world_mut().spawn((Mesh3d(drawn), MeshMaterial3d(material), Transform::from_xyz(-120.0, 0.0, -20.0).with_rotation(up), crate::tree::LeavesKept(std::sync::Arc::new(kept))));
+        }
+    }
+}
+
+/// The picture is the same with micromaps and without, over things that move, stand and come in one by one.
+/// With `VEGAS_MICROMAPS` set, on a card that has them or under vegas/checks/micromap-layer, which looks
+/// through what is given to the card.
+#[test]
+#[ignore = "needs opacity micromaps, or the layer that stands in for them"]
+fn vegas_gpu_micromaps_leave_the_picture_as_it_is() {
+    use nvf_assets::vegas_values::P;
+    if std::env::var_os("VEGAS_MICROMAPS").is_none() {
+        eprintln!("not run: VEGAS_MICROMAPS is not set");
+        return;
+    }
+    let _alone = alone();
+    nvf_assets::authored::set_physical_pbr(true);
+    let _ = nvf_assets::vegas_materials::set_enabled(true, None);
+    for (p, v) in [(P::RaySunOn, 1.0), (P::RayLeaves, 2.0), (P::RayOpenOn, 1.0), (P::RayOpenCuts, 2.0)] {
+        p.set(0, v);
+    }
+    let without = hall_with("maps-off", true, 16.0, green(true, true));
+    P::RayMaps.set(0, 1.0);
+    let with = hall_with("maps-on", true, 16.0, green(true, true));
+    let word = crate::vegas_ray_maps::word();
+    // Corners traced as if nothing had holes: no hole may be said to be open.
+    P::RayOpenCuts.set(0, 1.0);
+    let _whole = hall_with("maps-whole", true, 16.0, green(true, true));
+    [P::RayMaps, P::RaySunOn, P::RayLeaves, P::RayOpenOn, P::RayOpenCuts].into_iter().for_each(back);
+    let far = without.iter().zip(&with).filter(|(a, b)| a.abs_diff(**b) > 8).count();
+    eprintln!("{far} values differ;{word}");
+    assert!(word.contains("on for ") && far < 60, "{far};{word}");
+}
+
 /// Grass and the leaves of trees, which rays only know by what stands in their place, cast shadows.
 #[test]
 #[ignore = "needs a Vulkan device that traces rays"]
@@ -705,35 +968,6 @@ fn vegas_gpu_rays_meet_grass_and_leaves() {
     for (p, v) in [(P::RaySunOn, 1.0), (P::RayLeaves, 2.0)] {
         p.set(0, v);
     }
-    // Upright: the game's up is z.
-    let up = Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
-    let green = |grass: bool, leaves: bool| {
-        move |app: &mut App| {
-            let holes = squares(app, [90, 160, 60, 255], [90, 160, 60, 0]);
-            let base = StandardMaterial { base_color_texture: Some(holes), alpha_mode: AlphaMode::Mask(0.5), cull_mode: None, ..default() };
-            if grass {
-                let card = app.world_mut().resource_mut::<Assets<Mesh>>().add(Mesh::from(Cuboid::new(30.0, 0.5, 40.0)).translated_by(Vec3::Z * 20.0));
-                let places = (0..5).map(|i| bevy::math::Affine3A::from_rotation_translation(up, Vec3::new(120.0 - 50.0 * i as f32, 0.0, -80.0))).collect();
-                let tuft = crate::vegas_rays::Tuft::new(card, &base, places).expect("a cut-out");
-                app.world_mut().resource_mut::<crate::vegas_rays::Tufts>().set(vec![tuft]);
-                // (Its material keeps its picture, as the grass's own does.)
-                let kept = app.world_mut().resource_mut::<Assets<StandardMaterial>>().add(base.clone());
-                app.world_mut().spawn(MeshMaterial3d(kept));
-            }
-            if leaves {
-                // One leaf as large as a bush, kept as tree.rs keeps them.
-                let mut kept = Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, default());
-                kept.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0f32, 0.0, 60.0]; 4]);
-                kept.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0f32, 0.0, 1.0]; 4]);
-                kept.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![[1.0f32, 1.0], [0.0, 1.0], [0.0, 0.0], [1.0, 0.0]]);
-                kept.insert_attribute(Mesh::ATTRIBUTE_UV_1, vec![[40.0f32, -40.0], [-40.0, -40.0], [-40.0, 40.0], [40.0, 40.0]]);
-                app.init_asset::<crate::tree::LeafMaterial>();
-                let material = app.world_mut().resource_mut::<Assets<crate::tree::LeafMaterial>>().add(crate::tree::LeafMaterial { base, extension: default() });
-                let drawn = app.world_mut().resource_mut::<Assets<Mesh>>().add(kept.clone().with_inserted_indices(bevy::mesh::Indices::U32(vec![0, 1, 2])));
-                app.world_mut().spawn((Mesh3d(drawn), MeshMaterial3d(material), Transform::from_xyz(-120.0, 0.0, -20.0).with_rotation(up), crate::tree::LeavesKept(std::sync::Arc::new(kept))));
-            }
-        }
-    };
     let bare = hall("green-none", true, 16.0);
     let grass = hall_with("green-grass", true, 16.0, green(true, false));
     let leaves = hall_with("green-leaves", true, 16.0, green(false, true));

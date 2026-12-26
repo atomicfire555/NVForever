@@ -31,11 +31,13 @@ mod descriptor;
 mod device;
 mod drm;
 mod instance;
+mod nvf_micromap;
 mod sampler;
 mod semaphore_list;
 mod swapchain;
 
 pub use adapter::PhysicalDeviceFeatures;
+pub use nvf_micromap::NvfMicromapAsk;
 
 use alloc::{boxed::Box, ffi::CString, sync::Arc, vec::Vec};
 use core::{borrow::Borrow, ffi::CStr, fmt, marker::PhantomData, mem, num::NonZeroU32};
@@ -870,6 +872,8 @@ pub struct AccelerationStructure {
     buffer: vk::Buffer,
     allocation: gpu_allocator::vulkan::Allocation,
     compacted_size_query: Option<vk::QueryPool>,
+    /// NVForever [fork only]: what its triangles carry (nvf_micromap.rs).
+    micromap: Option<nvf_micromap::Micromap>,
 }
 
 impl crate::DynAccelerationStructure for AccelerationStructure {}

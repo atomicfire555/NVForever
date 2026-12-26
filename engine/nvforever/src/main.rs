@@ -102,6 +102,7 @@ mod vegas_look;
 mod vegas_lut;
 mod vegas_marks;
 mod vegas_ray_air;
+mod vegas_ray_maps;
 mod vegas_ray_mirror;
 mod vegas_ray_shade;
 mod vegas_rays;
@@ -2631,6 +2632,10 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // Asks for VK_AMD_anti_lag or VK_NV_low_latency2 when Bevy creates the device: before
     // DefaultPlugins (anti_lag.rs, nv_low_latency.rs).
     app.add_plugins(anti_lag::AntiLagInitPlugin);
+    // The Vegas Shaders port's opacity micromaps (vegas_ray_maps.rs), where its own settings file asks
+    // for them: likewise asked for when the device is made.
+    let vegas_maps = fnv_install::EngineHome::default_root().and_then(|h| std::fs::read_to_string(h.join(vegas_settings::FILE)).ok()).is_some_and(|t| vegas_ray_maps::asked(&t));
+    app.add_plugins(vegas_ray_maps::MicromapsInitPlugin { asked: vegas_maps });
     // The upscaler this run starts with, before the renderer exists: Streamline must be loaded
     // and initialised before the Vulkan instance is made (dlss/, #2198), so the settings' INI is
     // read here by the rows' own rules and precedence, as `apply_stored` applies them at

@@ -574,7 +574,15 @@ impl crate::CommandEncoder for super::CommandEncoder {
             [&[vk::AccelerationStructureBuildRangeInfoKHR]; CAPACITY_OUTER],
         >::with_capacity(descriptor_count);
 
+        // NVForever [fork only]: what ties a geometry to its micromap, until the command is given
+        // (nvf_micromap.rs).
+        let mut attached = alloc::vec::Vec::new();
+
         for desc in descriptors {
+            let map = desc.destination_acceleration_structure.micromap.as_ref();
+            if let Some(map) = map {
+                map.build(&self.device.raw, self.active);
+            }
             let (geometries, ranges) = match *desc.entries {
                 crate::AccelerationStructureEntries::Instances(ref instances) => {
                     let instance_data = vk::AccelerationStructureGeometryInstancesDataKHR::default(
@@ -648,6 +656,11 @@ impl crate::CommandEncoder for super::CommandEncoder {
                                 });
 
                             range = range.transform_offset(transform.offset);
+                        }
+                        if let (Some(map), 1) = (map, in_geometries.len()) {
+                            let map = map.attached();
+                            triangle_data.p_next = core::ptr::from_ref(&*map).cast();
+                            attached.push(map);
                         }
 
                         let geometry = vk::AccelerationStructureGeometryKHR::default()

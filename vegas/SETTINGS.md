@@ -5,13 +5,13 @@ UNOFFICIAL port; this list is written by a script from Vegas Shaders 1.1.8's own
 
 | What | Settings |
 |---|---|
-| **In the O menu**: ported, under the same names; your own `VegasShaders.toml` is read | 1,654 |
+| **In the O menu**: ported, under the same names; your own `VegasShaders.toml` is read | 1,655 |
 | **NVForever's own does it**: the engine has the same thing already, and its own setting for it is shown on the page named | 345 |
 | **Ray tracing: not here yet, or of the old helper program**: Vegas Shaders traces rays in a program of its own (`NvrRtHelper.exe`) beside the old 32-bit game. Here the engine traces them itself (page Ray Tracing): reflections, the sun's and the lamps' shadows, corners, bounce light and the light in the air. **Not yet**: water and the gun in your hands by rays, and the fog's glow round lamps. **Left out**: the path tracer (`PT...`), too slow here to play with. The rest are the helper program's own workings | 284 |
 | **Needs tessellation**: real bumps on the ground and on rocks. The graphics layer NVForever draws with (wgpu) cannot split triangles on the graphics card. Off to start with in Vegas Shaders | 34 |
 | **Of the old engine**: speeds up or repairs the old game's own renderer, which is not here | 317 |
 | **A test or a log** for its makers | 195 |
-| **Does nothing in Vegas Shaders 1.1.8 either** | 41 |
+| **Does nothing in Vegas Shaders 1.1.8 either** | 40 |
 | **Not here**, for the reason given | 24 |
 
 ## Where the port differs
@@ -23,6 +23,7 @@ UNOFFICIAL port; this list is written by a script from Vegas Shaders 1.1.8's own
 - **Ray tracing**: people are made anew for the rays each time they move, where theirs moves what it
   made; the light in the air is traced for each half-size pixel, where theirs asks a coarser grid; a
   ray's end has no highlights, as theirs has none.
+- **Opacity micromaps** start off here (theirs start on) until they have been seen to work on real cards.
 - **The light grid** learns by day too from what the screen has shown; theirs draws a map from the sun.
 - **Reflections by the surfaces' materials** (roughness, metal, bumps) need one restart after the page is first turned
   on: the engine keeps that picture only when it is asked for at the start. Until then the shape alone counts.
@@ -330,7 +331,7 @@ UNOFFICIAL port; this list is written by a script from Vegas Shaders 1.1.8's own
 | AlphaDetail | 256 | In the O menu: Ray Tracing |
 | AlbedoDetail | 128 | In the O menu: Ray Tracing |
 | RealTextures | true | Ray tracing: not here yet, or of the old helper program |
-| OpacityMicromaps | true | Does nothing in Vegas Shaders 1.1.8 either |
+| OpacityMicromaps | true | In the O menu: Ray Tracing |
 | RealTextureMaxSize | 0 | Ray tracing: not here yet, or of the old helper program |
 | RealTextureBudgetMB | 0 | Ray tracing: not here yet, or of the old helper program |
 | VramWatch | true | Ray tracing: not here yet, or of the old helper program |

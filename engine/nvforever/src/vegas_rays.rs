@@ -32,6 +32,7 @@ use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderStartup, R
 use nvf_assets::vegas_values::P;
 use nvf_assets::nif_surface_blend::NifBlendMaterial;
 use nvf_assets::NifMaterial;
+use crate::vegas_ray_maps::{Key, Maps};
 use std::f32::consts::PI;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -93,7 +94,7 @@ pub fn word() -> String {
     if !here() {
         return if INDOORS.load(Ordering::Relaxed) { "Off indoors.".into() } else { "Off outdoors.".into() };
     }
-    if !wanted() { "On. Turn on one of the parts below, and the page it goes with.".into() } else { said }
+    if !wanted() { "On. Turn on one of the parts below, and the page it goes with.".into() } else { said + &crate::vegas_ray_maps::word() }
 }
 
 fn say(what: String) {
@@ -834,7 +835,21 @@ struct Shape {
     first: u32,
     count: u32,
     blas: [Option<Blas>; 2],
+    /// The cut-out one with a micromap (vegas_ray_maps.rs), what that was made of and its bytes; and what
+    /// none can be made of.
+    mapped: Option<(Key, Blas, u64)>,
+    unmapped: Option<Key>,
     used: u32,
+}
+
+impl Shape {
+    /// The structure that a thing of this shape is met by.
+    fn structure(&self, cut: bool, mapped: bool) -> &Blas {
+        match &self.mapped {
+            Some(m) if mapped => &m.1,
+            _ => self.blas[usize::from(cut)].as_ref().expect("made for it"),
+        }
+    }
 }
 
 /// Someone in the scene: as a [`Shape`], but for them alone, and for how they stood when it was made.
@@ -856,6 +871,8 @@ struct Body {
 /// Whose structure one is.
 enum Whose {
     Mesh(AssetId<Mesh>),
+    /// The mesh's cut-out one with a micromap.
+    Mapped(AssetId<Mesh>),
     Person(Entity),
 }
 
@@ -1034,6 +1051,7 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, info: Res<RenderAdapt
         said: 0,
     });
     allocator.set_changed();
+    commands.insert_resource(Maps::new(&device, &assets, &cache, refused.is_none()));
     commands.insert_resource(RayPipelines { refused, scene, feed, copy, ids, tiled });
 }
 
@@ -1095,7 +1113,7 @@ fn placed(at: &Affine3A, origin: Vec3) -> [f32; 12] {
 #[allow(clippy::too_many_arguments)]
 fn prepare(
     mut scene: ResMut<Scene>,
-    mut drawings: ResMut<Drawings>,
+    (mut drawings, mut maps): (ResMut<Drawings>, ResMut<Maps>),
     pipelines: Res<RayPipelines>,
     frame: Option<Res<RaysFrame>>,
     lamps: Option<Res<Lamps>>,
@@ -1136,10 +1154,11 @@ fn prepare(
         }
     }
     let eye = lamps.eye;
-    let choose = d.changed || s.waiting || s.chosen.is_none_or(|c| c.distance_squared(eye) > STEP * STEP);
+    let other_maps = maps.begin(&device, &queue, &cache);
+    let choose = d.changed || s.waiting || other_maps || s.chosen.is_none_or(|c| c.distance_squared(eye) > STEP * STEP);
     let limits = device.limits();
     if choose {
-        choose_things(s, d, eye, now, &device, &limits, &meshes, &allocator);
+        choose_things(s, d, &mut maps, eye, now, &device, &limits, &meshes, &allocator);
     } else {
         // What only moved.
         let origin = s.origin;
@@ -1219,6 +1238,7 @@ fn prepare(
         s.things.write_buffer(&device, &queue);
     }
     feed_shapes(s, &pipelines, &cache, &device, &queue);
+    maps.lay_out(&device, &queue, &cache, s.triangles.as_ref().map(|t| &t.0), s.cuts.texture.as_ref().map(|t| &t.1), &pipelines.tiled);
     s.group = (|| {
         let (tlas, _) = s.tlas.as_ref()?;
         Some(device.create_bind_group(
@@ -1321,7 +1341,7 @@ fn shape_for(s: &mut Scene, id: AssetId<Mesh>, look: &Look, cut: bool, far: f32,
                 }
                 let index_buffer = indices.as_ref().map_or_else(|| vertices.buffer.clone(), |i| i.0.clone());
                 s.work.raw.push((feed, vertices.buffer.clone(), index_buffer));
-                v.insert(Shape { first, count, blas: [None, None], used: now })
+                v.insert(Shape { first, count, blas: [None, None], mapped: None, unmapped: None, used: now })
             }
         };
         let size = size_of_shape(mesh, count, cut);
@@ -1344,7 +1364,7 @@ fn shape_for(s: &mut Scene, id: AssetId<Mesh>, look: &Look, cut: bool, far: f32,
 
 /// Chooses what stands in the scene round `eye`, gives each its structure and says what it is.
 #[allow(clippy::too_many_arguments)]
-fn choose_things(s: &mut Scene, d: &mut Drawings, eye: Vec3, now: u32, device: &RenderDevice, limits: &WgpuLimits, meshes: &RenderAssets<RenderMesh>, allocator: &MeshAllocator) {
+fn choose_things(s: &mut Scene, d: &mut Drawings, maps: &mut Maps, eye: Vec3, now: u32, device: &RenderDevice, limits: &WgpuLimits, meshes: &RenderAssets<RenderMesh>, allocator: &MeshAllocator) {
     d.changed = false;
     (s.chosen, s.waiting) = (Some(eye), false);
     s.origin = (eye / 1024.0).round() * 1024.0;
@@ -1371,7 +1391,7 @@ fn choose_things(s: &mut Scene, d: &mut Drawings, eye: Vec3, now: u32, device: &
     let budget = if P::RayBudget.v() > 0.0 { P::RayBudget.v() as u32 } else { MOST_BUILT };
     let most = (limits.max_storage_buffer_binding_size.min(limits.max_buffer_size) / (4 * WORDS)).min(u64::from(u32::MAX) / WORDS) as u32;
     let mut built = 0;
-    let mut stands: Vec<(Entity, ThingData, u8, bool)> = Vec::with_capacity(near.len());
+    let mut stands: Vec<(Entity, ThingData, u8, bool, bool)> = Vec::with_capacity(near.len());
     for (far, e) in near {
         let t = &d.things[&e];
         let Some(Some(look)) = d.looks.get(&t.look) else { continue };
@@ -1387,7 +1407,8 @@ fn choose_things(s: &mut Scene, d: &mut Drawings, eye: Vec3, now: u32, device: &
         let first = shape.first;
         let data = what_is(&mut s.pictures, &mut s.cuts, look, first, cut, t.lamp, now);
         let mask = if t.far.is_some() { FAR } else if t.lamp { LAMP } else if look.decal { DECAL } else if cut { CUT } else { SOLID };
-        stands.push((e, data, mask, cut));
+        let mapped = cut && mapped_for(s, maps, t.mesh, look, now, device, meshes, allocator);
+        stands.push((e, data, mask, cut, mapped));
     }
     let things = stands.len() as u32;
     let mut people: Vec<(Entity, ThingData, u8)> = Vec::new();
@@ -1436,7 +1457,7 @@ fn choose_things(s: &mut Scene, d: &mut Drawings, eye: Vec3, now: u32, device: &
         people.push((*e, data, if cut { CUT } else { SOLID }));
     }
     // The grass: a type's tuft once, as many times as it stands there.
-    let mut tufts: Vec<(ThingData, AssetId<Mesh>, &[Affine3A])> = Vec::new();
+    let mut tufts: Vec<(ThingData, AssetId<Mesh>, bool, &[Affine3A])> = Vec::new();
     let mut count = things + people.len() as u32;
     for t in &d.tufts {
         let id = t.mesh.id();
@@ -1450,7 +1471,8 @@ fn choose_things(s: &mut Scene, d: &mut Drawings, eye: Vec3, now: u32, device: &
         let room = limits.max_tlas_instance_count.min(1 << 20).saturating_sub(count);
         let at = &t.at[..t.at.len().min(room as usize)];
         count += at.len() as u32;
-        tufts.push((data, id, at));
+        let mapped = mapped_for(s, maps, id, &t.look, now, device, meshes, allocator);
+        tufts.push((data, id, mapped, at));
     }
     if s.tlas.as_ref().is_none_or(|t| t.1 < count) {
         let room = count.max(1).next_power_of_two().max(1024).min(limits.max_tlas_instance_count);
@@ -1464,10 +1486,10 @@ fn choose_things(s: &mut Scene, d: &mut Drawings, eye: Vec3, now: u32, device: &
     }
     let (tlas, _) = s.tlas.as_mut().expect("made just above");
     let mut data = Vec::with_capacity(stands.len().max(1));
-    for (i, (e, thing, mask, cut)) in stands.into_iter().enumerate() {
+    for (i, (e, thing, mask, cut, mapped)) in stands.into_iter().enumerate() {
         let t = d.things.get_mut(&e).expect("chosen from there");
         t.slot = Some(i as u32);
-        let blas = s.shapes[&t.mesh].blas[usize::from(cut)].as_ref().expect("made for it");
+        let blas = s.shapes[&t.mesh].structure(cut, mapped);
         tlas[i] = Some(TlasInstance::new(blas, placed(&t.at, s.origin), i as u32, mask));
         data.push(thing);
     }
@@ -1479,8 +1501,8 @@ fn choose_things(s: &mut Scene, d: &mut Drawings, eye: Vec3, now: u32, device: &
         data.push(thing);
     }
     let mut i = things as usize + n_people;
-    for (thing, id, at) in tufts {
-        let blas = s.shapes[&id].blas[1].as_ref().expect("made for it");
+    for (thing, id, mapped, at) in tufts {
+        let blas = s.shapes[&id].structure(true, mapped);
         for place in at {
             tlas[i] = Some(TlasInstance::new(blas, placed(place, s.origin), data.len() as u32, CUT));
             i += 1;
@@ -1508,6 +1530,54 @@ fn choose_things(s: &mut Scene, d: &mut Drawings, eye: Vec3, now: u32, device: &
         s.said = 1;
         info!("vegas rays: {count} things of {} meshes, {} triangles, round the eye", s.shapes.len(), s.runs.end);
     }
+}
+
+/// Whether things of the cut-out mesh `id` that look like `look` are traced through a micromap, which is
+/// made now if there is none and room for one.
+#[allow(clippy::too_many_arguments)]
+fn mapped_for(s: &mut Scene, maps: &mut Maps, id: AssetId<Mesh>, look: &Look, now: u32, device: &RenderDevice, meshes: &RenderAssets<RenderMesh>, allocator: &MeshAllocator) -> bool {
+    let (Some(picture), true) = (look.picture, maps.on()) else { return false };
+    let key = Key::new(picture, look.colour.w, &look.uv, look.leaf);
+    let layer = s.cuts.want(Some(picture), now);
+    let Some(shape) = s.shapes.get(&id) else { return false };
+    match &shape.mapped {
+        Some(m) if m.0 == key => return true,
+        // (Another look of the same mesh has it: this one goes without.)
+        Some(m) if m.0.holds() => return false,
+        _ => {}
+    }
+    if layer == NONE || shape.unmapped == Some(key) {
+        return false;
+    }
+    if !s.cuts.held.get(&picture).is_some_and(|h| h.1) {
+        // Its picture is drawn first.
+        s.waiting = true;
+        return false;
+    }
+    let (Some(mesh), Some(vertices)) = (meshes.get(id), allocator.mesh_vertex_slice(&id)) else { return false };
+    let Some(feed) = layout(mesh) else { return false };
+    let indices = match &mesh.buffer_info {
+        RenderMeshBufferInfo::Indexed { .. } => {
+            let Some(slice) = allocator.mesh_index_slice(&id) else { return false };
+            Some((slice.buffer.clone(), slice.range.start))
+        }
+        RenderMeshBufferInfo::NonIndexed => None,
+    };
+    let (run, size) = ((shape.first, shape.count), size_of_shape(mesh, shape.count, true));
+    let held = s.shapes.values().filter_map(|k| k.mapped.as_ref()).map(|m| m.2).sum();
+    let mut wait = false;
+    let made = maps.make(device, run, layer, &key, &look.uv, &size, held, &mut wait);
+    s.waiting |= wait;
+    let shape = s.shapes.get_mut(&id).expect("seen just above");
+    let Some((blas, bytes)) = made else {
+        if !wait {
+            shape.unmapped = Some(key);
+        }
+        return false;
+    };
+    shape.mapped = Some((key, blas, bytes));
+    s.work.builds.push(Build { whose: Whose::Mapped(id), cut: true, size, vertices: vertices.buffer.clone(), first_vertex: vertices.range.start, stride: u64::from(feed.stride) * 4, indices });
+    true
 }
 
 /// What a structure of `count` triangles of `mesh` is to hold.
@@ -1655,8 +1725,8 @@ fn feed_shapes(s: &mut Scene, pipelines: &RayPipelines, cache: &PipelineCache, d
 }
 
 /// Builds and draws what [`prepare`] laid out, before anything of the frame traces.
-pub(crate) fn build(scene: Option<ResMut<Scene>>, pipelines: Option<Res<RayPipelines>>, cache: Res<PipelineCache>, mut ctx: RenderContext) {
-    let (Some(mut scene), Some(pipelines)) = (scene, pipelines) else { return };
+pub(crate) fn build(scene: Option<ResMut<Scene>>, maps: Option<ResMut<Maps>>, pipelines: Option<Res<RayPipelines>>, cache: Res<PipelineCache>, mut ctx: RenderContext) {
+    let (Some(mut scene), Some(mut maps), Some(pipelines)) = (scene, maps, pipelines) else { return };
     let Some((feed, copies)) = &pipelines.ids else { return };
     let work = std::mem::take(&mut scene.work);
     let (Some(feed), Some(pose), Some(copy), Some(copy_cut)) = (cache.get_compute_pipeline(feed[0]), cache.get_compute_pipeline(feed[1]), cache.get_render_pipeline(copies[0]), cache.get_render_pipeline(copies[1])) else { return };
@@ -1702,6 +1772,7 @@ pub(crate) fn build(scene: Option<ResMut<Scene>>, pipelines: Option<Res<RayPipel
     if !work.places && work.builds.is_empty() {
         return;
     }
+    maps.draw(encoder, &cache);
     let scene = &*scene;
     let entries: Vec<BlasBuildEntry> = work
         .builds
@@ -1709,6 +1780,7 @@ pub(crate) fn build(scene: Option<ResMut<Scene>>, pipelines: Option<Res<RayPipel
         .filter_map(|b| {
             let blas = match &b.whose {
                 Whose::Mesh(mesh) => scene.shapes.get(mesh)?.blas[usize::from(b.cut)].as_ref()?,
+                Whose::Mapped(mesh) => &scene.shapes.get(mesh)?.mapped.as_ref()?.1,
                 Whose::Person(e) => &scene.bodies.get(e)?.blas,
             };
             let geometry = BlasTriangleGeometry {
@@ -1752,7 +1824,7 @@ impl Plugin for VegasRaysPlugin {
     fn build(&self, app: &mut App) {
         bevy::asset::embedded_asset!(app, "vegas_rays_feed.wgsl");
         bevy::shader::load_shader_library!(app, "vegas_rays.wesl");
-        app.add_plugins((crate::vegas_ray_mirror::VegasRayMirrorPlugin, crate::vegas_ray_shade::VegasRayShadePlugin));
+        app.add_plugins((crate::vegas_ray_mirror::VegasRayMirrorPlugin, crate::vegas_ray_shade::VegasRayShadePlugin, crate::vegas_ray_maps::VegasRayMapsPlugin));
         app.init_resource::<Tufts>().add_systems(Update, stand_leaves);
         app.add_systems(PostUpdate, follow.after(bevy::transform::TransformSystems::Propagate));
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };

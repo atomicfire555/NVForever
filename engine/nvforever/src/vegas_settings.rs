@@ -264,7 +264,7 @@ fn numbers(text: &str) -> Result<Vec<(String, String, f32)>, String> {
 }
 
 /// The table's values in a settings file, as they are here.
-fn read(text: &str) -> Result<Vec<(P, usize, f32)>, String> {
+pub(crate) fn read(text: &str) -> Result<Vec<(P, usize, f32)>, String> {
     let ours = |(section, key, v): (String, String, f32)| {
         let (p, k) = P::named(&section_in(&section)?, &key)?;
         v.is_finite().then_some((p, k, v))

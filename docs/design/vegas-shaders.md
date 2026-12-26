@@ -389,10 +389,10 @@ tables, Coloring, Cinema, Image Adjust, sky dither). They took over from the cod
 
 `vegas/SETTINGS.md` has every setting by name. In short:
 
-- **Of the ray tracing** (section 19), not yet: water and the gun in your hands by rays, and the fog's
+- **Of the ray tracing** (section 22), not yet: water and the gun in your hands by rays, and the fog's
   glow round lamps.
-- **The path tracer**, left out for good: it needs what wgpu does not offer (reordering of rays, opacity
-  micromaps) and a denoiser like DLSS Ray Reconstruction to be playable.
+- **The path tracer**, left out: it needs a reordering of rays, which wgpu does not offer, and a denoiser
+  like DLSS Ray Reconstruction to be playable.
 - **Tessellation** (34): neither renderer path has a stage for it. Parallax does the near ground.
 - **What repairs or works round the 2010 engine** (319): its memory, its render targets, its shaders'
   names, its shadow maps' own drawing. There is nothing here for them to act on.
@@ -461,7 +461,7 @@ light. With `vegas-materials` on.
 The last vectors: `[449]` the textures' gamma, the way to the sky's light for the land (y) and all else (w);
 `[450]` how wet, frosted, dusty and muddy the gear is; `[451]` a clock, snow and sand now, bare skin's share.
 
-## 19. Ray tracing
+## 22. Ray tracing
 
 Vegas Shaders traces rays in a 64-bit program beside the game; the port traces them in the engine, by
 wgpu's ray queries. All of it starts off. Page **Ray Tracing**: `RTInteriors` and `RTExteriors` let it act
@@ -482,6 +482,21 @@ the first of the two is turned on: the engine's mesh memory is only made readabl
   by the light loops, through the bindings of the engine's own ray traced effects (which never act under
   Physical lighting).
 - **Light in the air** (`vegas_ray_air.rs`): only while another of these is traced, as theirs.
+
+- **Opacity micromaps** (`vegas_ray_maps.rs`, `OpacityMicromaps`): a ray that meets a cut-out has to stop
+  and ask the shader whether it hit a hole. A micromap splits each triangle into up to 65,536 small ones
+  and says of each: solid, open, or ask. One is only said to be solid or open where every texel the
+  shaders' own test could read there says so, so the picture stays the same. wgpu has no word for them;
+  the engine's copy of wgpu-hal makes and builds them (`nvf_micromap.rs`), on cards whose driver has
+  `VK_EXT_opacity_micromap` and only where the settings ask for them at the start.
+  - Not said: that holes are open, while corners are traced as if cut-outs had none; that leaves are
+    solid, while they let sunlight through (`LeafTransmission`).
+  - Safeguards: before any thing gets one, rays are sent at triangles whose micromaps are known; then
+    16,384 places on each new one are held against the shaders' test. One wrong answer turns them off for
+    the run. A file, `VegasShaders.micromaps-tried`, stands in NVForever's folder until they have worked
+    for 240 frames: found at a start, they stay off until the switch was turned off once.
+  - Never run on a card that has them (2026-12-26). `vegas/checks/micromap-layer` stands in for one:
+    every call is made and what is given to the card is looked through, but rays go on as without.
 
 The rays are cast in compute passes: Mesa's software rays, which the tests use, read past a ray's end
 for a fragment's helper lanes. The tests (`vegas_gpu_rays_*`, ignored without such a device) compare a

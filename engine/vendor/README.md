@@ -2408,6 +2408,16 @@ inside the driver before the first frame in 5 of 6 launches [observed, 2026-11-2
 upstream's change exactly: gfx-rs/wgpu#10124 on trunk, the 30.x backport gfx-rs/wgpu#10985
 open. Drop it when the wgpu-hal that Bevy uses carries it.
 
+Opacity micromaps (fork only: the Vegas Shaders port, nvforever `vegas_ray_maps.rs`,
+docs/design/vegas-shaders.md section 22; marked `NVForever [fork only]`): `src/vulkan/nvf_micromap.rs`
+is new, `mod.rs` and `device.rs` have a field and four places for it, `command.rs` two. A caller
+says what the next bottom level structure made on its thread is to carry (`Device::nvf_next_blas`); the
+structure then owns a `VkMicromapEXT`, built in the command that builds it, and frees it with itself.
+Buffers that shaders write and structures are built from get
+`VK_BUFFER_USAGE_MICROMAP_BUILD_INPUT_READ_ONLY_BIT_EXT` where the device has the extension. All of it
+rests without `VK_EXT_opacity_micromap`, which wgpu-hal never turns on by itself; only
+`vegas_ray_maps.rs`'s device-creation callback does. Drop it when wgpu has micromaps of its own.
+
 Windows swapchain acquire-fence timeout and diagnostics (marked `NVForever (2026-11-26)`,
 `src/vulkan/swapchain/native.rs` and `src/vulkan/mod.rs`):
 

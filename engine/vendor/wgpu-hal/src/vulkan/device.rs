@@ -905,7 +905,7 @@ impl super::Device {
     /// [`gpu_allocator`] will use for the allocation, and is subject to
     /// deteriorate if the logic in [`gpu_allocator`] changes.
     /// Checks the budget and returns the memory types permitted for allocation.
-    fn budgeted_resource_memory_type_bits(
+    pub(super) fn budgeted_resource_memory_type_bits(
         &self,
         location: gpu_allocator::MemoryLocation,
         requirements: &vk::MemoryRequirements,
@@ -1019,9 +1019,20 @@ impl crate::Device for super::Device {
         &self,
         desc: &crate::BufferDescriptor,
     ) -> Result<super::Buffer, crate::DeviceError> {
+        let mut usage = conv::map_buffer_usage(desc.usage);
+        // NVForever [fork only]: a buffer that shaders write and structures are built from may hold a
+        // micromap's states (nvf_micromap.rs).
+        if self.nvf_has_micromaps()
+            && desc.usage.contains(
+                wgt::BufferUses::STORAGE_READ_WRITE
+                    | wgt::BufferUses::BOTTOM_LEVEL_ACCELERATION_STRUCTURE_INPUT,
+            )
+        {
+            usage |= vk::BufferUsageFlags::MICROMAP_BUILD_INPUT_READ_ONLY_EXT;
+        }
         let vk_info = vk::BufferCreateInfo::default()
             .size(desc.size)
-            .usage(conv::map_buffer_usage(desc.usage))
+            .usage(usage)
             .sharing_mode(vk::SharingMode::EXCLUSIVE);
 
         let raw = unsafe {
@@ -2671,6 +2682,8 @@ impl crate::Device for super::Device {
             .as_ref()
             .expect("Feature `RAY_TRACING` not enabled");
 
+        // NVForever [fork only]: the micromap this structure is about to be given (nvf_micromap.rs).
+        let attached = Self::nvf_next_attached();
         let (geometries, primitive_counts) = match *desc.entries {
             crate::AccelerationStructureEntries::Instances(ref instances) => {
                 let instance_data = vk::AccelerationStructureGeometryInstancesDataKHR::default();
@@ -2740,6 +2753,9 @@ impl crate::Device for super::Device {
                     } else {
                         triangles.vertex_count / 3
                     };
+                    if let (Some(attached), 1) = (&attached, in_geometries.len()) {
+                        triangle_data.p_next = ptr::from_ref(&**attached).cast();
+                    }
 
                     let geometry = vk::AccelerationStructureGeometryKHR::default()
                         .geometry_type(vk::GeometryTypeKHR::TRIANGLES)
@@ -2940,6 +2956,11 @@ impl crate::Device for super::Device {
                 buffer: raw_buffer,
                 allocation,
                 compacted_size_query: pool,
+                micromap: if desc.format == crate::AccelerationStructureFormat::BottomLevel {
+                    Self::nvf_take_next()
+                } else {
+                    None
+                },
             })
         }
     }
@@ -2971,6 +2992,9 @@ impl crate::Device for super::Device {
             }
             if let Some(query) = acceleration_structure.compacted_size_query {
                 self.shared.raw.destroy_query_pool(query, None)
+            }
+            if let Some(map) = acceleration_structure.micromap {
+                self.nvf_destroy_micromap(map);
             }
         }
     }

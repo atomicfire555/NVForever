@@ -1747,6 +1747,7 @@ table! {
         RayFarThings "FarObjectLOD" "Distant buildings and rocks" [0.0] 0.0 1.0 b "Out to the reach below.";
         RayFarLand "FarLandLOD" "Distant land" [0.0] 0.0 1.0 b "The mountains on the skyline.";
         RayFar "FarRadius" "Of the distance within" [40000.0] 8192.0 200000.0 n "In game units.";
+        RayMaps "OpacityMicromaps" "Faster fences and leaves" [0.0] 0.0 1.0 b "Opacity micromaps: the card itself knows where a fence or a leaf is solid. For RTX 40 and 50 cards and others that have them. The same picture; needs one restart. Off to compare, at once.";
     }
     "ShadowsExteriors.RT" {
         RaySunOn "Enabled" "Trace the sun's shadows" [0.0] 0.0 1.0 b "Far hills, fences and people, each as sharp as it should be.";
