@@ -263,7 +263,8 @@ through Streamline too; remove the folder to keep NVIDIA's code out altogether.
 With the four frame generation files in the `dlss` folder as well (above), **Settings >
 Graphics > Frame generation** offers **DLSS**: NVIDIA's DLSS Frame Generation makes frames
 between the real ones, and **Generated frames** below it chooses how many: 2x (one per real
-frame), 3x or 4x (two or three, where the graphics card offers them: the RTX 50 series). On the
+frame), 3x or 4x (two or three, where the graphics card offers them: the RTX 50 series; on an RTX
+40 card choose **FSR 3.1** on the Frame generation row for 3x and 4x). On the
 command line: `--frame-generation dlss`. Switching it on or off takes effect at once (the screen
 may blink once as the game remakes its swapchain).
 

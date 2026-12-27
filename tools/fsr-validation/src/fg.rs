@@ -9,6 +9,11 @@
 //! and their 50/50 blend. Controls: reversed game motion, a reset on every frame, a scene
 //! cut, and a still scene.
 //!
+//! 3x and 4x: the frames at 1/3 and 2/3, and at 1/4, 1/2 and 3/4, against the scene drawn at
+//! those times, against the midpoint shown in their place, and with the frame at 1/2 made after
+//! the one at 1/4 against the same frame made alone (one real frame's dispatches must not
+//! disturb each other).
+//!
 //! Jitter: FSR draws depth and motion with the frame's sub-pixel jitter, and FidelityFX SDK
 //! 1.1.4's `ffxFsr3ContextDispatchFrameGenerationPrepare` passes the upscaler's jitter on to
 //! the prepare pass, which reads it only to find display-resolution motion vectors
@@ -76,6 +81,9 @@ struct Case {
     jittered: bool,
     /// The jitter is passed to frame interpolation's prepare pass.
     prepare_jitter: bool,
+    /// When the frames generated for each real frame fall between the two real ones, in the
+    /// order they are made; the last one is scored, at its own time.
+    factors: &'static [f32],
 }
 
 /// The square of [`Case::square`] at time t: top-left corner and side, display pixels.
@@ -95,6 +103,8 @@ struct Score {
     previous: f64,
     current: f64,
     blend: f64,
+    /// The halfway frame's true picture shown at this time in place of this frame's.
+    midpoint: f64,
 }
 
 fn texture(device: &Device, label: &str, size: [u32; 2], format: TextureFormat, usage: TextureUsages) -> Texture {
@@ -258,23 +268,26 @@ fn simulate(device: &Device, queue: &Queue, case: Case) -> (Score, Vec<(f64, f64
             backbuffer_transfer_function: 2,
             min_max_luminance: [0.0, 80.0],
         });
-        fi.dispatch(&mut fi_view, &mut encoder, &FrameInterpolationDispatchInfo {
-            current_backbuffer: current,
-            current_backbuffer_hudless: None,
-            output: &output,
-            optical_flow: &of_view,
-            render_size: case.render,
-            camera_near: f32::MAX,
-            camera_far: near,
-            camera_fov_y: 1.0,
-            view_space_to_meters_factor: 1.0 / 70.0,
-            frame_time_delta: 16.7,
-            reset,
-            backbuffer_transfer_function: 2,
-            min_max_luminance: [0.0, 80.0],
-            frame_id: t as u64,
-            previous_source: None,
-        });
+        for &interpolation_factor in case.factors {
+            fi.dispatch(&mut fi_view, &mut encoder, &FrameInterpolationDispatchInfo {
+                current_backbuffer: current,
+                current_backbuffer_hudless: None,
+                output: &output,
+                optical_flow: &of_view,
+                render_size: case.render,
+                camera_near: f32::MAX,
+                camera_far: near,
+                camera_fov_y: 1.0,
+                view_space_to_meters_factor: 1.0 / 70.0,
+                frame_time_delta: 16.7,
+                reset,
+                backbuffer_transfer_function: 2,
+                min_max_luminance: [0.0, 80.0],
+                frame_id: t as u64,
+                interpolation_factor,
+                previous_source: (case.factors.len() > 1).then(|| &colors[((t + 1) % 2) as usize]),
+            });
+        }
         queue.submit([encoder.finish()]);
         if !SCORED.contains(&t) {
             continue;
@@ -282,14 +295,16 @@ fn simulate(device: &Device, queue: &Queue, case: Case) -> (Score, Vec<(f64, f64
         let generated = read_rgba16f(device, queue, &output);
         let (previous_seed, current_seed) = (seed_at(t - 1), seed_at(t));
         let truth_seed = current_seed; // at a cut the midpoint is undefined; score against the new scene
-        let mut s = [0.0f64; 5];
+        let factor = *case.factors.last().unwrap();
+        let mut s = [0.0f64; 6];
         let mut n = 0.0;
         for y in 0..DISPLAY[1] {
             for x in 0..DISPLAY[0] {
                 if !inside(x, y) {
                     continue;
                 }
-                let truth = draw(t as f32 - 0.5, truth_seed)(x, y);
+                let truth = draw(t as f32 - 1.0 + factor, truth_seed)(x, y);
+                let midpoint = draw(t as f32 - 0.5, truth_seed)(x, y);
                 let prev = draw(t as f32 - 1.0, previous_seed)(x, y);
                 let cur = draw(t as f32, current_seed)(x, y);
                 let g = generated[(y * DISPLAY[0] + x) as usize];
@@ -297,8 +312,9 @@ fn simulate(device: &Device, queue: &Queue, case: Case) -> (Score, Vec<(f64, f64
                     s[0] += (g[c] - truth[c]).abs() as f64;
                     s[1] += (prev[c] - truth[c]).abs() as f64;
                     s[2] += (cur[c] - truth[c]).abs() as f64;
-                    s[3] += (0.5 * (prev[c] + cur[c]) - truth[c]).abs() as f64;
+                    s[3] += (prev[c] + (cur[c] - prev[c]) * factor - truth[c]).abs() as f64;
                     s[4] += (g[c] - cur[c]).abs() as f64;
+                    s[5] += (midpoint[c] - truth[c]).abs() as f64;
                 }
                 n += 3.0;
             }
@@ -308,12 +324,14 @@ fn simulate(device: &Device, queue: &Queue, case: Case) -> (Score, Vec<(f64, f64
         score.previous += s[1] / n;
         score.current += s[2] / n;
         score.blend += s[3] / n;
+        score.midpoint += s[5] / n;
         scored += 1.0;
     }
     score.generated /= scored;
     score.previous /= scored;
     score.current /= scored;
     score.blend /= scored;
+    score.midpoint /= scored;
     (score, per_frame)
 }
 
@@ -335,6 +353,7 @@ pub fn run(device: &Device, queue: &Queue) {
         square: false,
         jittered: false,
         prepare_jitter: false,
+        factors: &[0.5],
     };
     let mut failures = Vec::new();
     let mut check = |ok: bool, line: String| {
@@ -361,6 +380,33 @@ pub fn run(device: &Device, queue: &Queue) {
         check(
             f.generated < 0.5 * f.previous.min(f.current).min(f.blend),
             format!("FG midpoint, {} at 14,-5 px/frame: generated {:.4}, previous {:.4}, current {:.4}, blend {:.4}", fast.name, f.generated, f.previous, f.current, f.blend),
+        );
+    }
+
+    // 3x and 4x: each generated frame at its own time, made with the ones before it as the game
+    // makes them. It must beat the real frames, their blend, and the midpoint in its place.
+    let square = Case { name: "square", render: quality, square: true, jittered: true, prepare_jitter: true, ..moving };
+    for (label, case) in [
+        ("a sliding plane, Quality", Case { render: quality, ..moving }),
+        ("a sliding plane at 14,-5 px/frame, Quality", Case { render: quality, velocity: [14.0, -5.0], ..moving }),
+        ("a square over a still background, Quality", square),
+        ("a square at 14,-5 px/frame, Quality", Case { velocity: [14.0, -5.0], ..square }),
+    ] {
+        let mut line = Vec::new();
+        for factors in [&[1.0 / 3.0][..], &[1.0 / 3.0, 2.0 / 3.0], &[0.25], &[0.25, 0.5], &[0.25, 0.5, 0.75]] {
+            let (s, _) = simulate(device, queue, Case { factors, ..case });
+            let at = factors.last().unwrap();
+            let halfway = (at - 0.5).abs() < 1e-6;
+            let best = s.previous.min(s.current).min(s.blend).min(if halfway { f64::MAX } else { s.midpoint });
+            line.push(format!("{at:.2}: {:.5} (previous {:.4}, current {:.4}, blend {:.4}, midpoint {:.4})", s.generated, s.previous, s.current, s.blend, s.midpoint));
+            check(s.generated < 0.5 * best, format!("FG at {at:.2} of the way, {label}: {}", line.last().unwrap()));
+        }
+        // The frame at 1/2 made second for the same real frame is the frame at 1/2 made alone.
+        let (alone, _) = simulate(device, queue, Case { factors: &[0.5], ..case });
+        let (second, _) = simulate(device, queue, Case { factors: &[0.25, 0.5], ..case });
+        check(
+            (alone.generated - second.generated).abs() < 1e-6,
+            format!("FG at 0.50 made after 0.25 is the one made alone, {label}: {:.6} against {:.6}", second.generated, alone.generated),
         );
     }
 

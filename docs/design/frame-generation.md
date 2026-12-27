@@ -6,8 +6,8 @@ Streamline ([dlss-frame-generation](dlss-frame-generation.md)). They never run t
 waits while DLSS-G is loaded. `--frame-generation` with no value (or `fsr`) chooses FSR 3.1's,
 `--frame-generation dlss` DLSS's; an INI saved when the row was a switch reads its on as FSR 3.1.
 
-FSR 3.1's: a frame is generated between each two real frames, so motion looks
-smoother. It is the second half of #1778, after [latency reduction](latency-reduction.md),
+FSR 3.1's: one, two or three frames (2x, 3x, 4x: **Generated frames** below the row) are
+generated between each two real frames, so motion looks smoother. It is the second half of #1778, after [latency reduction](latency-reduction.md),
 and builds on [FSR 3.1 upscaling](fsr-upscaling.md). Code: `engine/nvforever/src/frame_gen.rs`;
 the passes are in the vendored `wgpu-ffx` (`opticalflow.rs`, `frameinterpolation.rs`).
 
@@ -32,7 +32,8 @@ saved like every row. It runs when:
 Otherwise the FSR 3.1 choice is dimmed with the reason ("Not on this GPU", "Needs FSR 3.1 or DLSS",
 "Needs vsync", checked in that order)
 and the log says `frame generation: on but not running (...)`. While it runs, real frames are
-capped slightly below half the refresh rate (78 at 160 Hz) and latency reduction is on
+capped slightly below half the refresh rate (78 at 160 Hz; a third at 3x, a quarter at 4x) and
+latency reduction is on
 ([latency-reduction](latency-reduction.md), AMD GPUs only).
 
 ## How it works
@@ -80,6 +81,33 @@ texture, as Bevy takes its image from there.
 Colours are the tonemapped frame, linear in [0, 1] (the window's sRGB view encodes them).
 AMD's passes are told it is scRGB with 0 and 80 nits as black and white, which they read as
 linear unchanged (`RawRGBToLinear`, transfer function 2).
+
+### 3x and 4x
+
+(2026-12-27) **Generated frames** (`frame-generation-frames`, the row DLSS Frame Generation has
+too) sets how many frames are made for each real one: 2x one, 3x two, 4x three, evenly spaced
+(`frame_gen::factor`: 1/2; 1/3 and 2/3; 1/4, 1/2 and 3/4). They work on every GPU that FSR 3.1's
+passes run on, RTX 40 and older cards, AMD and Intel included: the row's limit for DLSS (RTX 50
+only for 3x and 4x) is NVIDIA's, in NVIDIA's files, and nothing here changes it.
+
+AMD's interpolation makes the frame halfway only. The vendored passes now take the time of the
+frame (`interpolation_factor`, [engine/vendor/README.md](../../engine/vendor/README.md),
+"wgpu-ffx"): AMD's half motion vectors are scaled by twice the share of the way to each real
+frame, for where the current frame's depth, game motion and optical flow land, where the two real
+frames are read, the disocclusion test and the edges of the screen, and the two colours are
+weighed by the same share. Halfway every scale is 1. Optical flow and the prepare pass run
+once a real frame; frame interpolation's ten passes, and the HUD's layer over their result, run
+once for each generated frame.
+
+Costs, for each generated frame past the first: those passes again (at 4K on an RTX 5090
+frame generation's whole GPU time at 2x is 1.47 ms, "Measurements"; 3x and 4x have not been
+measured on a graphics card), and three display-sized textures (about 200 MB at 4K). The
+render thread's own path (`NVF_FG_PRESENTER=0`, or a presenter that failed) stays at 2x
+(`frame_gen::fsr_frames`).
+
+What decides how it feels is the real frames, as with any frame generation: what you do reaches
+the screen at their rate. At 144 Hz 4x allows 35 real frames a second, 3x 47, 2x 71; the row's
+note says so under 60. 4x pays where the game cannot reach more real frames than that anyway.
 
 ### The HUD and menus
 
@@ -149,7 +177,9 @@ on the performance counter (`FrameInterpolationSwapchainVK_Helpers.cpp` 29-36), 
 NVForever sleeps and spins only its last millisecond. The real frame rate is capped slightly
 below half the refresh rate (`frame_gen::real_frame_cap`: 1/40 under it, at least 1 fps; 78 at
 160 Hz, 71 at 144 Hz, 59 at 120 Hz), as AMD advises, so the two presents never fall within one
-refresh.
+refresh. At 3x and 4x the presents are a third and a quarter of the mean real frame apart, the
+two deductions shared the same way (together a real frame's presents fall as much short of it as
+at 2x), and the cap is just under a third and a quarter of the refresh rate (47 and 35 at 144 Hz).
 
 Limits and notes:
 
@@ -175,8 +205,8 @@ Limits and notes:
   apart). The real frame's present falls about 1 ms after the next frame's submit, so the
   render thread is not held [observed 2026-11-08: it kept the cap].
 - **Variable refresh** keeps vsync on (FIFO relaxed); the cap is the lower of the frame
-  generation cap and half the page's or variable refresh's cap: those count frames shown, two
-  for each real frame, as they do for DLSS-G (`frame_pace::own_cap`; until 2026-11-23 the
+  generation cap and half the page's or variable refresh's cap (a third at 3x, a quarter at
+  4x): those count frames shown, two for each real frame at 2x, as they do for DLSS-G (`frame_pace::own_cap`; until 2026-11-23 the
   page's cap held the real frames here, so a limit of 60 showed 120).
 - **Vsync off** is not supported: the second present would replace the first at once.
 - **Screenshots** (`--screenshot`, F12): Bevy points the camera's output at a screenshot
@@ -260,6 +290,24 @@ Limits and notes:
   Controls: a still scene comes back unchanged (0.00011); reversed game motion gives 0.049 and a
   reset on every frame 0.044 (against 0.0001); at a scene cut the generated frame is the new
   frame (difference 0.0000).
+
+  3x and 4x (2026-12-27, llvmpipe; the 2x rows above come out the same there), FSR Quality's
+  render-resolution motion, the frame at each time against the scene drawn at that time. The last
+  column is the midpoint shown in its place, what pacing AMD's frame alone would give:
+
+  | Scene | At | Generated | Nearer real frame | 50/50-style blend | Midpoint in its place |
+  |---|---|---|---|---|---|
+  | Plane, 6,2 px/frame | 1/3 | 0.0006 | 0.0299 | 0.0176 | 0.0152 |
+  | | 1/4 | 0.0010 | 0.0227 | 0.0147 | 0.0227 |
+  | Plane, 14,-5 px/frame | 1/3 | 0.0009 | 0.0653 | 0.0537 | 0.0351 |
+  | | 1/4 | 0.0009 | 0.0510 | 0.0448 | 0.0510 |
+  | Square over a still background, 6,2 | 1/3 | 0.0008 | 0.0057 | 0.0040 | 0.0027 |
+  | | 3/4 | 0.0010 | 0.0046 | 0.0035 | 0.0038 |
+  | Square, 14,-5 | 1/4 | 0.0020 | 0.0089 | 0.0085 | 0.0092 |
+  | | 2/3 | 0.0014 | 0.0110 | 0.0101 | 0.0058 |
+
+  The frame halfway made second for a real frame is the one made alone (the same error to six
+  places), so a real frame's dispatches do not disturb each other.
 - **In game** (`NVF_FRAME_GEN_CAPTURE_DIR`, compared by script; Goodsprings,
   1280x720, FSR Quality, strafing): each generated frame differed from the real frames before
   and after it by less than they differ from each other, and about equally (7.7 and 7.7 against
@@ -364,5 +412,6 @@ before the change ("Checks"); a screenshot with frame generation on is of the re
 (PresentMon), and views the GPU or the cap holds, where the limiter's wait, and so what moving
 it saves, is longer.
 
-Not tested: AMD and Intel GPUs, Linux (the code is the same Vulkan path), exclusive full screen,
+Not tested: 3x and 4x in the game on any graphics card (their GPU time, pacing and look),
+AMD and Intel GPUs, Linux (the code is the same Vulkan path), exclusive full screen,
 multiple windows, and how it looks to players over long sessions.

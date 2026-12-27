@@ -1396,7 +1396,7 @@ pub const SHOWN_WITH: &[(&str, &str, &[&str])] = &[
     ("fsr-library", "upscaler", &["FSR 3.1"]),
     // Bilinear (#2414) only stretches the picture: FXAA and SMAA stay under it.
     ("anti-aliasing", "upscaler", &["Off", "Bilinear"]),
-    ("frame-generation-frames", "frame-generation", &["DLSS"]),
+    ("frame-generation-frames", "frame-generation", &["FSR 3.1", "DLSS"]),
     // Open Mic's threshold only means something in Open Mic (#5224).
     ("coop-voice-threshold", "coop-voice-mode", &["Open Mic"]),
 ];

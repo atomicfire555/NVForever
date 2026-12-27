@@ -22,7 +22,7 @@ A row whose module is not part of a run (lip sync without lip data, the draw dis
 quality presets without the install's preset files) is not on the page then. Some rows are
 hidden while they cannot apply: the upscaler's own rows (Upscaling mode shows only with an
 upscaler on, DLSS model only with DLSS, FSR library only with FSR, Anti-aliasing only with
-the upscaler off or Bilinear) and Generated frames (only with DLSS frame generation). Others stay on the
+the upscaler off or Bilinear) and Generated frames (only with frame generation on). Others stay on the
 page greyed out while the row they need is off, their value kept and the reason in the note
 (`crates/nvf-settings-layout/src/lib.rs`, `NEEDS`; Shadow distance needs Sun shadows, for
 one).
@@ -1071,10 +1071,11 @@ Gameplay, Progression and Social tabs (the pause menu's Lobby entry, between Co-
 - On the page: Frames made between the real ones: smoother motion, input a little later. FSR
   3.1 needs FSR 3.1 or DLSS upscaling; DLSS an RTX 40 or newer. Not in the original.
 - In full: Frames made between the real ones, so motion looks smoother; what you do reaches
-  the screen a little later. FSR 3.1: one frame between each two real frames; needs FSR 3.1 or
+  the screen a little later. Both make one to three frames for each real frame (Generated
+  frames, below). FSR 3.1: on any graphics card its passes run on; needs FSR 3.1 or
   DLSS upscaling (any mode) and vertical sync or variable refresh, and real frames
-  are held to just under half the refresh rate. DLSS: NVIDIA DLSS Frame Generation, one to
-  three frames for each real frame (Generated frames, below); needs an upscaler (FSR 3.1 or
+  are held to just under half the refresh rate at 2x, a third at 3x and a quarter at 4x. DLSS:
+  NVIDIA DLSS Frame Generation; needs an upscaler (FSR 3.1 or
   DLSS), Display sync Off or Variable refresh, an NVIDIA RTX 40 series or newer graphics
   card, Windows' hardware-accelerated GPU scheduling and NVIDIA's frame generation files in
   the dlss folder beside nvforever.exe; frames are generated only while the game's window is in front.
@@ -1087,16 +1088,17 @@ Gameplay, Progression and Social tabs (the pause menu's Lobby entry, between Co-
 
 ### `frame-generation-frames`: Generated frames
 
-- On the page: How many frames DLSS frame generation makes per real frame: 2x one, 3x two,
-  4x three (3x and 4x on RTX 50 series). Not in the original.
-- In full: How many frames DLSS frame generation makes for each real frame: 2x one, 3x two,
-  4x three. More looks smoother and costs a little more latency and graphics memory; 3x and
-  4x only where the graphics card offers them (RTX 50 series). Takes effect at once. Only
-  with DLSS frame generation. Not in the original.
+- On the page: How many frames are made for each real frame: 2x one, 3x two, 4x three. With
+  DLSS, 3x and 4x need an RTX 50 series. Not in the original.
+- In full: How many frames frame generation makes for each real frame: 2x one, 3x two,
+  4x three. More looks smoother and costs a little more latency and graphics memory. With FSR
+  3.1, 3x and 4x work on every graphics card it runs on; with DLSS only where NVIDIA's files
+  offer them (RTX 50 series). Takes effect at once. Shown only with frame generation on. Not in
+  the original.
 - In its place on the page while the frame rate limit divided by the frames shown per real
   frame is under 60 (#2731), e.g.: 4x at a limit of 144: 36 real frames a second, which can
   feel choppy. Fewer generated frames, or a limit up to the display's refresh rate, give more.
-- More: docs/design/dlss-frame-generation.md
+- More: docs/design/frame-generation.md, docs/design/dlss-frame-generation.md
 - Registered in `engine/nvforever/src/settings.rs`
 
 ### `latency-reduction`: Latency reduction

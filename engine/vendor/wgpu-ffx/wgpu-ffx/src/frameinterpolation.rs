@@ -58,7 +58,8 @@ struct Constants {
     back_buffer_transfer_function: u32,
     min_max_luminance: [f32; 2],
     tan_half_fov: f32,
-    _pad1: f32,
+    /// NVForever: when the generated frame falls between the real ones (AMD's padding).
+    interpolation_factor: f32,
     jitter: [f32; 2],
     motion_vector_scale: [f32; 2],
 }
@@ -70,6 +71,9 @@ struct PyramidConstants {
     num_work_groups: u32,
     work_group_offset: [u32; 2],
 }
+
+/// `FFX_FRAMEINTERPOLATION_DISPATCH_SAME_REAL_FRAMES` (`ffx_frameinterpolation_common.h`, NVForever's).
+const DISPATCH_SAME_REAL_FRAMES: u32 = 1 << 3;
 
 const RECONSTRUCT_AND_DILATE: &[(u32, &str)] = &[
     (0, "r_input_motion_vectors"),
@@ -300,8 +304,14 @@ pub struct FrameInterpolationDispatchInfo<'a> {
     /// 0 sRGB, 1 PQ, 2 scRGB (linear).
     pub backbuffer_transfer_function: u32,
     pub min_max_luminance: [f32; 2],
-    /// Must grow by one per dispatch; a gap or a step back resets.
+    /// Must grow by one per real frame; a gap or a step back resets. The same id again is
+    /// another frame between the same two real frames (NVForever: 3x, 4x), at its own
+    /// `interpolation_factor`; the caller then keeps `previous_source`.
     pub frame_id: u64,
+    // NVForever (2026-12-27): AMD's frame interpolation makes the frame halfway only.
+    /// When the generated frame falls between the previous real frame (0) and this one (1),
+    /// both excluded. 0.5 is AMD's midpoint.
+    pub interpolation_factor: f32,
     // NVForever (2026-11-10): AMD keeps the interpolation source in a texture of its own, a
     // display-sized copy every frame. A caller that keeps last frame's source itself (two
     // textures used in turn) passes it here and saves the copy.
@@ -553,10 +563,18 @@ impl FrameInterpolationContext {
         let display = view.display_size;
         assert_eq!([info.output.width(), info.output.height()], display, "frame interpolation output size");
         assert_eq!(info.optical_flow.resolution(), display, "optical flow resolution");
-        view.bind_groups.next_frame();
-
         let reset = view.dispatch_count == 0 || info.reset;
-        let disjoint = info.frame_id < view.previous_frame_id || info.frame_id - view.previous_frame_id > 1;
+        assert!(info.interpolation_factor > 0.0 && info.interpolation_factor < 1.0, "between the two real frames: {}", info.interpolation_factor);
+        // NVForever: another frame between the same two real frames (3x, 4x). It keeps the first
+        // one's reset and does not count as a frame since the reset.
+        let again = view.dispatch_count > 0 && info.frame_id == view.previous_frame_id;
+        assert!(!again || info.previous_source.is_some(), "a second frame between two real ones needs the caller's previous source");
+        // The bind groups' age counts real frames: the outputs of 4x come round again only after
+        // six of them, longer than a kept bind group may wait if every dispatch counted (`kept.rs`).
+        if !again {
+            view.bind_groups.next_frame();
+        }
+        let disjoint = if again { view.constants.reset == 1 } else { info.frame_id < view.previous_frame_id || info.frame_id - view.previous_frame_id > 1 };
         view.previous_frame_id = info.frame_id;
         view.dispatch_count += 1;
 
@@ -571,7 +589,8 @@ impl FrameInterpolationContext {
         c.hudless_attached_factor = info.current_backbuffer_hudless.is_some() as i32;
         c.optical_flow_scale = [1.0 / display[0] as f32, 1.0 / display[1] as f32];
         c.optical_flow_block_size = opticalflow::BLOCK_SIZE as i32;
-        c.dispatch_flags = 0;
+        c.dispatch_flags = if again { DISPATCH_SAME_REAL_FRAMES } else { 0 };
+        c.interpolation_factor = info.interpolation_factor;
         c.camera_near = info.camera_near;
         c.camera_far = info.camera_far;
         c.interpolation_rect_base = [0, 0];
@@ -767,6 +786,24 @@ mod tests {
         }
     }
 
+    /// The time of the generated frame (3x, 4x) reaches the passes that place or weigh things
+    /// by it, and AMD's fixed half is gone from them.
+    #[test]
+    fn the_passes_read_the_interpolation_factor() {
+        for (name, source, uses) in [
+            ("reconstruct previous depth", include_str!("../../shaders/include/frameinterpolation/ffx_frameinterpolation_reconstruct_previous_depth.h"), "HalfVectorToCurrent()"),
+            ("game motion vector field", include_str!("../../shaders/include/frameinterpolation/ffx_frameinterpolation_game_motion_vector_field.h"), "HalfVectorToCurrent()"),
+            ("optical flow vector field", include_str!("../../shaders/include/frameinterpolation/ffx_frameinterpolation_optical_flow_vector_field.h"), "HalfVectorToCurrent()"),
+            ("disocclusion mask", include_str!("../../shaders/include/frameinterpolation/ffx_frameinterpolation_disocclusion_mask.h"), "HalfVectorToPrevious()"),
+            ("interpolation", include_str!("../../shaders/include/frameinterpolation/ffx_frameinterpolation.h"), "= InterpolationFactor()"),
+        ] {
+            assert!(source.contains(uses), "{name}");
+        }
+        let common = include_str!("../../shaders/include/frameinterpolation/ffx_frameinterpolation_common.h");
+        assert!(common.contains("DISPATCH_SAME_REAL_FRAMES            (1 << 3)"));
+        assert_eq!(DISPATCH_SAME_REAL_FRAMES, 1 << 3);
+    }
+
     #[test]
     fn constants_match_the_std140_block() {
         // cbFI's std140 offsets: the C struct is laid out to match them.
@@ -774,6 +811,7 @@ mod tests {
         assert_eq!(std::mem::offset_of!(Constants, device_to_view_depth), 48);
         assert_eq!(std::mem::offset_of!(Constants, debug_bar_color), 128);
         assert_eq!(std::mem::offset_of!(Constants, back_buffer_transfer_function), 140);
+        assert_eq!(std::mem::offset_of!(Constants, interpolation_factor), 156);
         assert_eq!(std::mem::offset_of!(Constants, jitter), 160);
         assert_eq!(std::mem::size_of::<PyramidConstants>(), 16);
     }

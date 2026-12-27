@@ -2594,10 +2594,22 @@ Changes:
     `wgpu-ffx-shaders-spv/src/{frameinterpolation,opticalflow}` (base defines from AMD's
     `CMakeCompile*Shaders.txt`). Not permuted: jittered motion vectors, whose define AMD's
     list misnames so its own build never compiles that branch (it does not compile).
+- **Frames at any time between the real ones** (2026-12-27, for 3x and 4x): AMD's frame
+  interpolation makes the frame halfway only. `cbFI`'s padding word is now
+  `fInterpolationFactor` (0.5 is AMD's), from `FrameInterpolationDispatchInfo::
+  interpolation_factor`, and seven headers of `shaders/include/frameinterpolation` (each
+  marked `NVForever`, or using the two accessors it adds: `HalfVectorToPrevious`,
+  `HalfVectorToCurrent`) scale AMD's half motion vectors by it, from the generated frame to each
+  real one, and weigh the two real frames by it. At 0.5 every scale is 1: the harness's 2x
+  numbers are unchanged to the digits it prints. A second dispatch with the same `frame_id` is another frame between
+  the same two real frames: `FFX_FRAMEINTERPOLATION_DISPATCH_SAME_REAL_FRAMES`, so the setup
+  pass counts one frame since the reset, not two. The HLSL callbacks (not compiled here) do not
+  have the accessors. This effect's SPIR-V was built again with shaderc 2023.8.
 - `xtask/src/compile_shaders.rs`: `--only <effect>` compiles one effect's `perm.toml`, so
   the upscaler's committed SPIR-V is left alone (a newer `glslc` gives different bytes for
   unchanged sources). The frame-generation SPIR-V was built with shaderc 2026.4 (Vulkan SDK
-  1.4.363.0): `cargo xtask compile-shaders --only frameinterpolation --only opticalflow`.
+  1.4.363.0; frame interpolation's again since, above): `cargo xtask compile-shaders --only
+  frameinterpolation --only opticalflow`.
 - Left out: the upstream repository's Git and CI files, and the shader sources of the SDK's
   other effects (blur, Brixelizer, CACAO, CAS, the denoiser, depth of field, FSR 2, SSSR and
   the rest). Nothing here compiles them: `cargo xtask compile-shaders` builds the effects
@@ -2605,7 +2617,7 @@ Changes:
   interpolation and optical flow. Every `#include` of their shaders resolves among the kept
   files.
 
-The kept shader files are unchanged. To rebuild the SPIR-V, install `glslc` (Vulkan SDK or
+The kept shader files are unchanged but for the frame-interpolation headers above. To rebuild the SPIR-V, install `glslc` (Vulkan SDK or
 Shaderc) and run `cargo xtask compile-shaders` in `engine/vendor/wgpu-ffx` (`--only <effect>`
 for one); `cargo xtask vendor` downloads the whole AMD SDK and is not needed. Not used:
 AMD's signed DLLs (FSR SDK 2.x), its frame-generation swapchain and DLLs, the SDK's samples

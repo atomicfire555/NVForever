@@ -31,7 +31,7 @@ void setupFrameinterpolationResources(FfxInt32x2 iPxPos)
     {
         if(Reset() || HasSceneChanged()) {
             StoreCounter(COUNTER_FRAME_INDEX_SINCE_LAST_RESET, 0);
-        } else {
+        } else if ((GetDispatchFlags() & FFX_FRAMEINTERPOLATION_DISPATCH_SAME_REAL_FRAMES) == 0) { // NVForever
             FfxUInt32 counter = RWLoadCounter(COUNTER_FRAME_INDEX_SINCE_LAST_RESET);
             StoreCounter(COUNTER_FRAME_INDEX_SINCE_LAST_RESET, counter + 1);
         }

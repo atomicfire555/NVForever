@@ -65,7 +65,7 @@
 
         FfxFloat32x2    minMaxLuminance;
         FfxFloat32      fTanHalfFOV;
-        FfxInt32        _pad1;
+        FfxFloat32      fInterpolationFactor; // NVForever: AMD's _pad1
 
         FfxFloat32x2    fJitter;
         FfxFloat32x2    fMotionVectorScale;
@@ -166,6 +166,24 @@
     FfxFloat32 TanHalfFoV()
     {
         return cbFI.fTanHalfFOV;
+    }
+
+    // NVForever: when the generated frame falls between the previous real frame (0) and the
+    // current one (1); AMD's is always halfway (0.5). The motion vector fields keep AMD's half
+    // vectors, and these scale them from the generated frame to each real one (1 at halfway).
+    FfxFloat32 InterpolationFactor()
+    {
+        return cbFI.fInterpolationFactor;
+    }
+
+    FfxFloat32 HalfVectorToPrevious()
+    {
+        return 2.0f * cbFI.fInterpolationFactor;
+    }
+
+    FfxFloat32 HalfVectorToCurrent()
+    {
+        return 2.0f - 2.0f * cbFI.fInterpolationFactor;
     }
 
     FfxUInt32 BackBufferTransferFunction()

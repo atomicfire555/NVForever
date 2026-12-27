@@ -23,7 +23,8 @@
 //! holds the frames to it. While DLSS-G runs that is Reflex's frame limit, the cap whole (Reflex
 //! holds the frames shown, generated ones included), and the limiter here does not wait.
 //! Otherwise it is the limiter here ([`own_cap`]): with FSR frame generation at half the cap
-//! (two frames shown for each real one) or FSR's own cap under half the refresh rate, the lower;
+//! (two frames shown for each real one; a third at 3x, a quarter at 4x) or FSR's own cap under
+//! that share of the refresh rate, the lower;
 //! with Vertical sync a cap at or above the refresh rate is vsync's alone. Latency reduction
 //! (Reflex's or Anti-Lag's sleep) sets no limit of its own outside DLSS-G (minimum interval and
 //! `maxFPS` 0). Variable refresh keeps vsync as a backstop only: the cap stays under the refresh
@@ -393,21 +394,21 @@ pub fn effective_cap(cap: u32, vrr: u32) -> u32 {
 /// - with Vertical sync a page cap at or above the refresh rate is dropped: vsync already holds
 ///   the frames there, and a limiter at about the same rate beside it only queues frames
 ///   behind vsync (latency) when the two drift apart;
-/// - while FSR frame generation runs (`fsr_fg_cap`, `frame_gen::FrameGenCap`, its cap under
-///   half the refresh rate) each real frame is shown twice, so the frames-shown cap is halved
-///   for real frames, as Reflex's limit does it for DLSS-G, and the lower of that and FSR's
-///   own cap holds.
-pub fn own_cap(pace: &FramePace, refresh: &Refresh, fsr_fg_cap: u32) -> u32 {
+/// - while FSR frame generation runs (`fsr_fg`, `frame_gen::FrameGenCap`, its cap under
+///   half the refresh rate at 2x) each real frame is shown twice (three times at 3x, four at
+///   4x), so the frames-shown cap is divided by that for real frames, as Reflex's limit does it
+///   for DLSS-G, and the lower of that and FSR's own cap holds.
+pub fn own_cap(pace: &FramePace, refresh: &Refresh, fsr_fg: crate::frame_gen::FrameGenCap) -> u32 {
     let refresh_hz = refresh.millihertz.map(|m| (m + 500) / 1000);
     let page = match (pace.sync, refresh_hz) {
         (DisplaySync::Vsync, Some(hz)) if pace.cap >= hz => 0,
         _ => pace.cap,
     };
     let shown = effective_cap(page, refresh.vrr_cap);
-    if fsr_fg_cap == 0 {
+    if fsr_fg.real == 0 {
         return shown;
     }
-    effective_cap(shown / 2, fsr_fg_cap)
+    effective_cap(shown / fsr_fg.shown.max(1), fsr_fg.real)
 }
 
 /// The physics rate's Match FPS ceiling (`nvf_play::phys_rate::display_hz`):
@@ -415,7 +416,7 @@ pub fn own_cap(pace: &FramePace, refresh: &Refresh, fsr_fg_cap: u32) -> u32 {
 /// generation's cap is the one its switch set last frame.
 fn tell_physics(pace: Res<FramePace>, refresh: Res<Refresh>, fg: Option<Res<crate::frame_gen::FrameGenCap>>, dlssg: Option<Res<crate::frame_gen::DlssgRequest>>, physics: Option<ResMut<nvf_play::phys_rate::DisplayPace>>) {
     let Some(mut physics) = physics else { return };
-    let cap = own_cap(&pace, &refresh, fg.map_or(0, |c| c.0));
+    let cap = own_cap(&pace, &refresh, fg.map(|c| *c).unwrap_or_default());
     let hz = nvf_play::phys_rate::display_hz(cap, pace.presents_vsync(dlssg.is_some_and(|r| r.on)), refresh.millihertz);
     physics.set_if_neq(nvf_play::phys_rate::DisplayPace(hz));
 }
@@ -645,10 +646,11 @@ fn wait_for_cap(world: &mut World) {
         // Frame generation ended for the session: the limit is frame pacing's again.
         crate::dlss::set_reflex_frame_limit(0);
     }
-    // FSR frame generation shows each real frame twice: at most half the refresh rate of them.
+    // FSR frame generation shows each real frame twice or more: at most that share of the
+    // refresh rate of them.
     // The thermal policy's cap (`mobile_performance::runtime_cap`) stands in for the page's.
     let runtime = FramePace { cap: crate::mobile_performance::runtime_cap(world, pace.cap), ..*pace };
-    let cap = effective_cap(own_cap(&runtime, world.get_resource::<Refresh>().unwrap_or(&Refresh::default()), world.get_resource::<crate::frame_gen::FrameGenCap>().map_or(0, |c| c.0)), menu);
+    let cap = effective_cap(own_cap(&runtime, world.get_resource::<Refresh>().unwrap_or(&Refresh::default()), world.get_resource::<crate::frame_gen::FrameGenCap>().copied().unwrap_or_default()), menu);
     let lag = Duration::from_nanos(PRESENTER_LAG_NANOS.swap(0, Ordering::Relaxed));
     let Some(mut clock) = world.get_resource_mut::<CapClock>() else { return };
     if cap == 0 {
@@ -900,6 +902,7 @@ mod tests {
     fn one_limiter_holds_the_frames() {
         let pace = |sync, cap| FramePace { sync, cap };
         let at = |hz: u32, vrr: u32| Refresh { millihertz: Some(hz), vrr_cap: vrr };
+        let own_cap = |pace: &FramePace, refresh: &Refresh, real: u32| super::own_cap(pace, refresh, crate::frame_gen::FrameGenCap { real, shown: 2 });
         // Vertical sync: a cap at or above the refresh rate is vsync's to keep.
         assert_eq!(own_cap(&pace(DisplaySync::Vsync, 144), &at(143_998, 0), 0), 0, "144 on a 144 Hz screen: vsync alone");
         assert_eq!(own_cap(&pace(DisplaySync::Vsync, 60), &at(59_940, 0), 0), 0, "60 on 59.94 Hz: vsync alone");
@@ -915,6 +918,10 @@ mod tests {
         assert_eq!(own_cap(&pace(DisplaySync::Vsync, 120), &at(160_000, 0), 78), 60, "120 shown: 60 real");
         assert_eq!(own_cap(&pace(DisplaySync::Variable, 0), &at(160_000, 152), 78), 76, "152 shown at most: 76 real");
         assert_eq!(own_cap(&pace(DisplaySync::Vsync, 144), &at(144_000, 0), 71), 71, "144 on 144 Hz is vsync's: FSR's own cap");
+        // 3x and 4x: three and four shown for each real frame.
+        let times = |shown, real| super::own_cap(&pace(DisplaySync::Vsync, 120), &at(160_000, 0), crate::frame_gen::FrameGenCap { real, shown });
+        assert_eq!((times(3, 52), times(4, 39)), (40, 30), "120 shown: 40 and 30 real");
+        assert_eq!((times(3, 38), times(4, 28)), (38, 28), "FSR's own cap when lower");
     }
 
     #[test]

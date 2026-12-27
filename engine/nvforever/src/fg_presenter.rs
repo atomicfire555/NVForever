@@ -1,6 +1,6 @@
 //! Frame generation's presenter (2026-11-08): a thread of its own that takes the window's
-//! images, copies the generated and the real frame into them and presents them, the second
-//! present half a real frame after the first. The render thread hands each frame over and goes
+//! images, copies the generated frames and the real one into them and presents them, evenly
+//! spaced over a real frame (at 2x the second present half a real frame after the first). The render thread hands each frame over and goes
 //! on with the next (frame_gen.rs `hand_to_presenter`).
 //!
 //! Why: presented one after the other from the render thread, the real frame's present waited
@@ -83,7 +83,8 @@ pub(crate) enum Handed {
     Ended,
 }
 
-/// One real frame's images: the generated frame then the real one, or the only one.
+/// One real frame's images: the generated frames (one, two or three) then the real one, or the
+/// only one.
 struct Job {
     index: u64,
     frames: Vec<wgpu::TextureView>,
@@ -250,19 +251,20 @@ fn run(received: &mpsc::Receiver<Job>, surface: &SharedSurface, device: &wgpu::D
             Err(_) => false,
         };
         pacer.add(job.sent, job.held);
-        let frames = if behind && job.frames.len() == 2 {
-            shared.dropped.fetch_add(1, Ordering::Relaxed);
+        let frames = if behind && job.frames.len() > 1 {
+            let left_out = job.frames.len() - 1;
+            shared.dropped.fetch_add(left_out as u64, Ordering::Relaxed);
             // Not shown after all: the frame-rate counter counts generated frames shown.
-            shared.generated_shown.fetch_sub(1, Ordering::Relaxed);
-            &job.frames[1..]
+            shared.generated_shown.fetch_sub(left_out as u64, Ordering::Relaxed);
+            &job.frames[left_out..]
         } else {
             &job.frames[..]
         };
         // Never closer than a refresh: two presents within one queue up in the driver, and the
         // second waits there for the first to be shown [observed 2026-11-08: spaced 5.4-6.15 ms
         // at 160 Hz, each present took about 2 ms].
-        let paired = frames.len() == 2;
-        let spacing = if paired { pacer.spacing().max(job.refresh) } else { job.refresh };
+        let paired = frames.len() > 1;
+        let spacing = if paired { pacer.spacing(frames.len()).max(job.refresh) } else { job.refresh };
         let mut gpu_waited = Duration::ZERO;
         if paired {
             let (waited, polls) = wait_for_gpu(device, queue, gpu_time);
@@ -282,9 +284,9 @@ fn run(received: &mpsc::Receiver<Job>, surface: &SharedSurface, device: &wgpu::D
             };
             let target = image.texture.create_view(&wgpu::TextureViewDescriptor { format: Some(view_format), ..Default::default() });
             let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("frame_gen_present_copy") });
-            // A pair's first is the generated frame, still in the main texture's terms; the real
+            // All but the last are generated frames, still in the main texture's terms; the real
             // frame (the stand-in) has been through Bevy's blit to the window (#5685).
-            let hdr = if paired && i == 0 { crate::frame_gen::WindowHdr::of(view_format) } else { None };
+            let hdr = if i + 1 < count { crate::frame_gen::WindowHdr::of(view_format) } else { None };
             blit.draw(device, &mut encoder, source, &target, view_format, hdr, "frame_gen_present_copy");
             queue.submit([encoder.finish()]);
             if i + 1 == count {
@@ -405,23 +407,28 @@ impl Pacer {
         self.last = Some(now);
     }
 
-    /// Half the mean interval, less 0.1 x its standard deviation and 0.1 ms, never below 0.
-    fn spacing(&self) -> Duration {
-        spacing(self.intervals.iter().copied())
+    /// The mean interval over the frames `shown` for each real one (half of it at 2x), less
+    /// 0.1 x its standard deviation and 0.1 ms, never below 0.
+    fn spacing(&self, shown: usize) -> Duration {
+        spacing(self.intervals.iter().copied(), shown)
     }
 }
 
 /// AMD's `getAverage() * 0.5 - getVariance() * varianceFactor`, less `safetyMarginInSec`, where
 /// `getVariance` is the standard deviation (the square root of the variance), in seconds here;
-/// over the intervals there are, where AMD's is 0 until it has 10.
-fn spacing(intervals: impl Iterator<Item = f64> + Clone) -> Duration {
+/// over the intervals there are, where AMD's is 0 until it has 10. AMD's 0.5 is one over the two
+/// frames it shows for each real one; at 3x and 4x it is a third and a quarter, and what comes
+/// off is shared the same way, so that a real frame's presents fall short of it by as much
+/// as at 2x.
+fn spacing(intervals: impl Iterator<Item = f64> + Clone, shown: usize) -> Duration {
     let n = intervals.clone().count();
     if n == 0 {
         return Duration::ZERO;
     }
     let mean = intervals.clone().sum::<f64>() / n as f64;
     let deviation = (intervals.map(|i| (i - mean) * (i - mean)).sum::<f64>() / n as f64).sqrt();
-    Duration::from_secs_f64((mean * 0.5 - deviation * 0.1 - 0.0001).max(0.0))
+    let share = 1.0 / shown.max(1) as f64;
+    Duration::from_secs_f64((mean * share - (deviation * 0.1 + 0.0001) * share * 2.0).max(0.0))
 }
 
 #[cfg(test)]
@@ -430,6 +437,7 @@ mod tests {
 
     #[test]
     fn presents_are_spaced_half_a_real_frame_less_a_margin() {
+        let spacing = |intervals: std::iter::Copied<std::slice::Iter<f64>>| super::spacing(intervals, 2);
         let frames = [0.0125; 10];
         let s = spacing(frames.iter().copied()).as_secs_f64();
         assert!((s - (0.00625 - 0.0001)).abs() < 1e-9, "{s}");
@@ -440,6 +448,17 @@ mod tests {
         assert!((uneven - 0.0059).abs() < 1e-9, "{uneven}");
         // Never below zero.
         assert_eq!(spacing([0.0001].iter().copied()), Duration::ZERO);
+    }
+
+    /// 3x and 4x: a third and a quarter of the real frame apart, a real frame's presents
+    /// together as much short of it as 2x's.
+    #[test]
+    fn more_generated_frames_are_spaced_evenly_over_the_real_one() {
+        let frames = [0.028; 10];
+        for shown in [2, 3, 4] {
+            let s = spacing(frames.iter().copied(), shown).as_secs_f64();
+            assert!((s * shown as f64 - (0.028 - 0.0002)).abs() < 1e-7, "{shown}: {s}");
+        }
     }
 
     #[test]

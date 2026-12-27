@@ -26,6 +26,8 @@
 #define FFX_FRAMEINTERPOLATION_DISPATCH_DRAW_DEBUG_TEAR_LINES       (1 << 0)
 #define FFX_FRAMEINTERPOLATION_DISPATCH_DRAW_DEBUG_RESET_INDICATORS (1 << 1)
 #define FFX_FRAMEINTERPOLATION_DISPATCH_DRAW_DEBUG_VIEW             (1 << 2)
+// NVForever: another frame between the same two real frames, so not one more since the reset.
+#define FFX_FRAMEINTERPOLATION_DISPATCH_SAME_REAL_FRAMES            (1 << 3)
 
 FFX_STATIC const FfxFloat32 FFX_FRAMEINTERPOLATION_EPSILON = 1e-03f;
 FFX_STATIC const FfxFloat32 FFX_FRAMEINTERPOLATION_FLT_MAX = 3.402823466e+38f;
@@ -362,8 +364,8 @@ void LoadInpaintedGameFieldMv(FfxFloat32x2 fUv, out VectorFieldEntry vfElement)
         vfElement.bInPainted            = true;
     }
 
-    vfElement.bNegOutside = !IsUvInside(fUv - vfElement.fMotionVector);
-    vfElement.bPosOutside = !IsUvInside(fUv + vfElement.fMotionVector);
+    vfElement.bNegOutside = !IsUvInside(fUv - vfElement.fMotionVector * HalfVectorToCurrent());
+    vfElement.bPosOutside = !IsUvInside(fUv + vfElement.fMotionVector * HalfVectorToPrevious());
     vfElement.fVelocity   = length(vfElement.fMotionVector);
 }
 #endif
@@ -409,8 +411,8 @@ void SampleOpticalFlowMotionVectorField(FfxFloat32x2 fUv, out VectorFieldEntry v
         vfElement.uLowPriorityFactor /= fWeightSum;
     }
 
-    vfElement.bNegOutside = !IsUvInside(fUv - vfElement.fMotionVector);
-    vfElement.bPosOutside = !IsUvInside(fUv + vfElement.fMotionVector);
+    vfElement.bNegOutside = !IsUvInside(fUv - vfElement.fMotionVector * HalfVectorToCurrent());
+    vfElement.bPosOutside = !IsUvInside(fUv + vfElement.fMotionVector * HalfVectorToPrevious());
     vfElement.fVelocity   = length(vfElement.fMotionVector);
 }
 #endif

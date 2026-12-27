@@ -560,7 +560,7 @@ fn govern(
             // The cap the limiter keeps: the thermal policy's stands in for the page's, as in
             // frame_pace.rs `wait_for_cap` (`mobile_performance::runtime_cap`).
             let runtime = crate::frame_pace::FramePace { cap: thermal.as_deref().map_or(p.cap, |t| t.cap(p.cap)), ..*p };
-            let cap = crate::frame_pace::own_cap(&runtime, &r, fg_cap.map_or(0, |c| c.0));
+            let cap = crate::frame_pace::own_cap(&runtime, &r, fg_cap.map(|c| *c).unwrap_or_default());
             target(cap, p.presents_vsync(dlssg.is_some_and(|d| d.on)), r.millihertz.map(|m| (m + 500) / 1000))
         }
         (None, None) => target(0, false, None),

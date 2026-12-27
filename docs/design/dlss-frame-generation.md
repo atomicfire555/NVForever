@@ -15,7 +15,9 @@ request), `engine/nvforever/src/nv_low_latency.rs` (Reflex through Streamline).
 **Settings > Graphics > Frame generation: DLSS**, or `--frame-generation dlss`; **Generated
 frames** below it sets 2x, 3x or 4x (one, two or three frames per real frame; 3x and 4x only
 where the GPU offers them, `DLSSGState::numFramesToGenerateMax`, 5 on an RTX 5070 Ti
-[observed, fork-notes `fg-spike-results.md`]). The DLSS choice is greyed out with the reason
+[observed, fork-notes `fg-spike-results.md`]; NVForever takes that limit as it is. On cards it
+leaves at 2x, the RTX 40 series, FSR 3.1's frame generation makes 3x and 4x,
+[frame-generation](frame-generation.md)). The DLSS choice is greyed out with the reason
 when it cannot run, checked in this order:
 
 | Reason | Why |

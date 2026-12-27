@@ -1,4 +1,5 @@
-//! FSR 3.1 frame generation (#1778): a frame made between each two real frames, from
+//! FSR 3.1 frame generation (#1778): frames made between each two real frames (one, two or
+//! three: 2x, 3x or 4x on the Generated frames row), from
 //! FidelityFX SDK 1.1.4's optical flow and frame interpolation (MIT, ported to wgpu in the
 //! vendored wgpu-ffx; docs/design/frame-generation.md). Off by default: Settings > Graphics >
 //! Frame generation, or `--frame-generation`. It needs FSR 3.1 or DLSS upscaling drawing (any mode, Native
@@ -9,8 +10,9 @@
 //!   frame's depth and motion (the same inputs the upscaler gets);
 //! - after the post passes and before the UI: a copy of the frame without the HUD;
 //! - after the UI, before Bevy's upscaling blit: the UI drawn a second time, alone, into a
-//!   texture of its own (`fg_ui_layer.rs`); optical flow on the HUD-less frame, then the frame
-//!   halfway between the previous real frame and this one (from the HUD-less frames only), into
+//!   texture of its own (`fg_ui_layer.rs`); optical flow on the HUD-less frame, then each frame
+//!   between the previous real frame and this one, evenly spaced (halfway at 2x, a third and two
+//!   thirds at 3x, the quarters at 4x; from the HUD-less frames only), into
 //!   a texture of its own, and the UI layer drawn over it, so the generated frame carries this
 //!   real frame's HUD exactly and the HUD and menus are never interpolated. With
 //!   `NVF_FG_UI_LAYER=0` (or a frame the layer could not be drawn for) AMD's HUD-less mode puts
@@ -28,13 +30,18 @@
 //!   Until then there were four: the real frame set aside, the generated one into the main
 //!   texture, and AMD's copy of the interpolation source for the next frame. The HUD-less
 //!   copies are two textures used in turn now, and the presenter reads the generated frame
-//!   where the passes wrote it (one of three used in turn).
+//!   where the passes wrote it (three sets used in turn).
+//! - **3x and 4x** (2026-12-27): on any GPU the passes run on, as they are the same open FSR 3.1
+//!   passes run once more per frame at another time (wgpu-ffx's `interpolation_factor`, 0.5 in
+//!   AMD's). Optical flow and the prepare pass still run once a real frame. The render thread's
+//!   own path (`NVF_FG_PRESENTER=0`, or a presenter that failed) stays at 2x.
 //! - **Screenshots**: on a frame a screenshot targets the window, the window shows the real
 //!   frame only and the screenshot is of the real frame ([`generate`]).
 //!
-//! **Pacing**: the presenter spaces the two presents half a real frame apart (AMD's rule, from
-//! `FrameInterpolationSwapchainVK`), and the real frame rate is capped slightly below half the
-//! refresh rate ([`real_frame_cap`], through `frame_pace::cap_rate`). The render thread never waits in a
+//! **Pacing**: the presenter spaces a real frame's presents evenly over it, at 2x half a real
+//! frame apart (AMD's rule, from `FrameInterpolationSwapchainVK`), and the real frame rate is
+//! capped slightly below the refresh rate divided by the frames shown for each
+//! ([`real_frame_cap`], through `frame_pace::cap_rate`). The render thread never waits in a
 //! present: presented back to back from it, the real frame's present waited about a refresh for
 //! the generated one to be shown, and frames whose work passed about 7 ms fell to 50-58 real
 //! fps at 160 Hz (h9x000/NVForever#1). `NVF_FG_PRESENTER=0` presents from the render thread as
@@ -143,8 +150,12 @@ impl FrameGeneration {
     }
 }
 
-/// Frames DLSS Frame Generation generates per real frame (the Generated frames row: 1 = 2x,
-/// 2 = 3x, 3 = 4x), at most what the GPU allows (`dlss::frame_generation_max`).
+/// Most frames generated for each real frame (4x).
+pub const MOST_GENERATED: u32 = 3;
+
+/// Frames generated per real frame (the Generated frames row: 1 = 2x, 2 = 3x, 3 = 4x), by DLSS
+/// Frame Generation at most what the GPU allows (`dlss::frame_generation_max`), by FSR 3.1's on
+/// every GPU it runs on ([`fsr_frames`]).
 #[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DlssgFrames(pub u32);
 
@@ -223,18 +234,37 @@ pub fn unavailable_reason(world: &World) -> Option<&'static str> {
     }
 }
 
-/// The real frame rate frame generation allows: slightly below half the refresh rate (each
-/// real frame is shown for two refreshes, its generated frame first), a frame a second under
-/// it per 40 (at least one), so the two presents of a frame are never closer than a refresh
+/// The frames FSR 3.1 generates per real frame now: the Generated frames row's, or one while the
+/// render thread presents (`NVF_FG_PRESENTER=0`, or after a presenter failed), whose path has
+/// room for one ([`generate`]).
+pub fn fsr_frames(world: &World) -> u32 {
+    if *PRESENTER && !PRESENTER_FAILED.load(Ordering::Relaxed) {
+        world.get_resource::<DlssgFrames>().map_or(1, |f| f.0.clamp(1, MOST_GENERATED))
+    } else {
+        1
+    }
+}
+
+/// When the `k`th (from 0) of `count` generated frames falls between the real ones: evenly
+/// spaced, 1/2 at 2x, 1/3 and 2/3 at 3x, the quarters at 4x.
+fn factor(k: u32, count: u32) -> f32 {
+    (k + 1) as f32 / (count + 1) as f32
+}
+
+/// The real frame rate frame generation allows with `generated` frames per real one: at 2x
+/// slightly below half the refresh rate (each real frame is shown for two refreshes, its
+/// generated frame first), at 3x a third, at 4x a quarter; a frame a second under
+/// it per 40 (at least one), so the presents of a frame are never closer than a refresh
 /// and queue up [documented: AMD's FidelityFX frame interpolation swapchain manual, "the
 /// rendered frame rate is slightly below half the desired output frame rate"; observed
 /// 2026-11-08: at exactly half, 160 Hz, the presents took 2 ms each, waiting for the screen].
 /// `0`: no cap (the refresh rate is not known).
-pub fn real_frame_cap(refresh_millihertz: Option<u32>) -> u32 {
+pub fn real_frame_cap(refresh_millihertz: Option<u32>, generated: u32) -> u32 {
+    let shown = generated.max(1) + 1;
     refresh_millihertz.map_or(0, |m| {
         // To the nearest: Windows reports a 144 Hz mode as 143.998, whose half is 72, not 71.
-        let half = (m + 1000) / 2000;
-        half.saturating_sub((half / 40).max(1)).max(15)
+        let share = (m + 500 * shown) / (1000 * shown);
+        share.saturating_sub((share / 40).max(1)).max(15)
     })
 }
 
@@ -250,9 +280,30 @@ pub struct GeneratedFrames(pub std::sync::Arc<AtomicU64>);
 #[derive(Resource, Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub struct FrameGenUsable(pub bool);
 
-/// The cap `frame_pace::cap_rate` adds while frame generation runs (0: none).
-#[derive(Resource, Clone, Copy, Default, Debug, PartialEq, Eq)]
-pub struct FrameGenCap(pub u32);
+/// The cap `frame_pace::cap_rate` adds while frame generation runs.
+#[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FrameGenCap {
+    /// Real frames a second at most (0: none, frame generation is not running).
+    pub real: u32,
+    /// Frames shown for each real one, itself included (2 at 2x).
+    pub shown: u32,
+}
+
+impl Default for FrameGenCap {
+    fn default() -> Self {
+        Self { real: 0, shown: 2 }
+    }
+}
+
+/// [`fsr_frames`], as [`follow_switch`] last found it, for the render world.
+#[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FrameGenFrames(pub u32);
+
+impl Default for FrameGenFrames {
+    fn default() -> Self {
+        Self(1)
+    }
+}
 
 pub struct FrameGenPlugin(pub FrameGenKind);
 
@@ -264,6 +315,7 @@ impl Plugin for FrameGenPlugin {
             .init_resource::<DlssgRequest>()
             .insert_resource(generated.clone())
             .init_resource::<FrameGenCap>()
+            .init_resource::<FrameGenFrames>()
             .init_resource::<FrameGenUsable>();
         add_switch_systems(app);
         if std::env::var("NVF_FRAME_GEN_GPU_TIMES").is_ok_and(|v| v.trim() == "1") {
@@ -384,8 +436,8 @@ fn request_dlssg(world: &mut World) {
         on: world.resource::<FrameGeneration>().kind == FrameGenKind::Dlss && dlss_unavailable_reason(world).is_none(),
         // At most what the GPU allows once it is known (`DLSSGState::numFramesToGenerateMax`).
         frames: world.resource::<DlssgFrames>().0.clamp(1, match crate::dlss::frame_generation_max() {
-            0 => 3,
-            max => max.min(3),
+            0 => MOST_GENERATED,
+            max => max.min(MOST_GENERATED),
         }),
     };
     if *world.resource::<DlssgRequest>() != request {
@@ -402,10 +454,10 @@ fn follow_switch(world: &mut World) {
     }
     let usable = usable(world);
     let playing = world.get_resource::<State<nvf_play::PlayState>>().is_none_or(|s| *s.get() == nvf_play::PlayState::Playing);
-    let cap = if usable && playing { real_frame_cap(world.resource::<crate::frame_pace::Refresh>().millihertz) } else { 0 };
-    if world.resource::<FrameGenCap>().0 != cap {
-        world.resource_mut::<FrameGenCap>().0 = cap;
-    }
+    let frames = fsr_frames(world);
+    let real = if usable && playing { real_frame_cap(world.resource::<crate::frame_pace::Refresh>().millihertz, frames) } else { 0 };
+    world.resource_mut::<FrameGenCap>().set_if_neq(FrameGenCap { real, shown: frames + 1 });
+    world.resource_mut::<FrameGenFrames>().set_if_neq(FrameGenFrames(frames));
     if world.resource::<FrameGenUsable>().0 != usable {
         world.resource_mut::<FrameGenUsable>().0 = usable;
     }
@@ -420,8 +472,9 @@ fn follow_switch(world: &mut World) {
 
 /// Says when frame generation turns on or off, and why it cannot run. (The real-frame cap
 /// comes and goes with menus; only whether the refresh rate is known is said.)
-/// What [`log_switch`] last said: the choice, why it cannot run, the refresh rate.
-type SwitchState = (FrameGenKind, Option<&'static str>, Option<u32>);
+/// What [`log_switch`] last said: the choice, why it cannot run, the refresh rate, FSR's
+/// generated frames per real one.
+type SwitchState = (FrameGenKind, Option<&'static str>, Option<u32>, u32);
 
 fn log_switch(world: &World, mut said: Local<Option<SwitchState>>) {
     let kind = world.resource::<FrameGeneration>().kind;
@@ -431,7 +484,8 @@ fn log_switch(world: &World, mut said: Local<Option<SwitchState>>) {
         FrameGenKind::Dlss => dlss_unavailable_reason(world),
     };
     let refresh = world.resource::<crate::frame_pace::Refresh>().millihertz;
-    let now = (kind, reason, refresh);
+    let frames = fsr_frames(world);
+    let now = (kind, reason, refresh, if kind == FrameGenKind::Fsr { frames } else { 0 });
     if *said == Some(now) || (said.is_none() && kind == FrameGenKind::Off) {
         *said = Some(now);
         return;
@@ -445,14 +499,16 @@ fn log_switch(world: &World, mut said: Local<Option<SwitchState>>) {
         }
         _ => {}
     }
-    match (on, reason, real_frame_cap(refresh)) {
+    match (on, reason, real_frame_cap(refresh, frames)) {
         (false, _, _) => info!("frame generation: off"),
         (true, Some(why), _) => warn!("frame generation: on but not running ({why})"),
         (true, None, 0) => info!(
-            "frame generation: on (FSR 3.1.4 optical flow and frame interpolation; the refresh rate is not known yet, so no real-frame cap; latency reduction on)"
+            "frame generation: on ({}x, FSR 3.1.4 optical flow and frame interpolation; the refresh rate is not known yet, so no real-frame cap; latency reduction on)",
+            frames + 1
         ),
         (true, None, cap) => info!(
-            "frame generation: on (FSR 3.1.4 optical flow and frame interpolation; real frames capped at {cap} fps in play, just under half the refresh rate; latency reduction on)"
+            "frame generation: on ({shown}x, FSR 3.1.4 optical flow and frame interpolation; real frames capped at {cap} fps in play, just under the refresh rate over {shown}; latency reduction on)",
+            shown = frames + 1
         ),
     }
 }
@@ -465,6 +521,8 @@ pub(crate) struct FrameGenRequest {
     /// The window's monitor's refresh rate, when known: the presenter never presents closer
     /// than one refresh.
     refresh_millihertz: Option<u32>,
+    /// Frames generated per real one ([`FrameGenFrames`]).
+    frames: u32,
 }
 
 impl FrameGenRequest {
@@ -505,6 +563,7 @@ fn extract(
     mut request: ResMut<FrameGenRequest>,
     mut presenters: ResMut<Presenters>,
     usable: Extract<Res<FrameGenUsable>>,
+    frames: Extract<Res<FrameGenFrames>>,
     play_state: Extract<Option<Res<State<nvf_play::PlayState>>>>,
     refresh: Extract<Option<Res<crate::frame_pace::Refresh>>>,
     windows: Query<(Entity, Has<DeferredSwapchain>, Has<SurfaceData>), With<ExtractedWindow>>,
@@ -513,6 +572,7 @@ fn extract(
         on: usable.0 && !crate::dlss::frame_generation_loaded(),
         playing: play_state.as_ref().is_none_or(|s| *s.get() == nvf_play::PlayState::Playing),
         refresh_millihertz: refresh.as_ref().and_then(|r| r.millihertz),
+        frames: if *PRESENTER && !presenters.failed { frames.0 } else { 1 },
     };
     // While it is on, the windows' images are the presenter's ([`hand_to_presenter`]); when it
     // goes off, or a presenter failed, the presenters finish what they were handed and end
@@ -536,6 +596,9 @@ fn extract(
 /// `NVF_FG_PRESENTER=0`: present from the render thread as before 2026-11-08, for comparisons.
 static PRESENTER: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| !std::env::var("NVF_FG_PRESENTER").is_ok_and(|v| v.trim() == "0"));
 
+/// [`Presenters::failed`], for the main world ([`fsr_frames`]).
+static PRESENTER_FAILED: AtomicBool = AtomicBool::new(false);
+
 /// The presenter of each window frame generation runs in.
 #[derive(Resource, Default)]
 struct Presenters {
@@ -548,9 +611,9 @@ struct Presenters {
 }
 
 /// This frame's generated frames for [`hand_to_presenter`], by window (main-world entity):
-/// the windows a presenter shows.
+/// the windows a presenter shows, each with its frames in the order they are shown.
 #[derive(Resource, Default)]
-struct PendingGenerated(Mutex<Vec<(Entity, wgpu::Texture)>>);
+struct PendingGenerated(Mutex<Vec<(Entity, Vec<wgpu::Texture>)>>);
 
 /// `NVF_TEST_RENDER_STALL_MS=<ms>`: the render world spends that long on the CPU each frame,
 /// after the window's image would be taken at the start of the frame and before the frame is
@@ -622,9 +685,9 @@ pub(crate) struct PreparedFrameGen {
     /// used in turn, so the interpolation reads last frame's without a copy of its own.
     hudless: [wgpu::Texture; 2],
     hudless_at: AtomicUsize,
-    /// The generated frame: one of [`STAND_INS`] used in turn, as the presenter may still copy
-    /// from the last two.
-    outputs: [wgpu::Texture; STAND_INS],
+    /// The generated frames of a real frame, in the order they are shown: one of [`STAND_INS`]
+    /// sets used in turn, as the presenter may still copy from the last two.
+    outputs: [Vec<wgpu::Texture>; STAND_INS],
     output_next: AtomicU64,
     /// The real frame set aside while the generated one is presented first, where the render
     /// thread presents (`NVF_FG_PRESENTER=0`, or a presenter that failed): made the first time
@@ -648,7 +711,7 @@ pub(crate) struct PreparedFrameGen {
 }
 
 impl PreparedFrameGen {
-    fn new(renderer: &(OpticalFlowContext, FrameInterpolationContext), device: &wgpu::Device, queue: &wgpu::Queue, render_size: UVec2, output_size: UVec2, playing: bool) -> Self {
+    fn new(renderer: &(OpticalFlowContext, FrameInterpolationContext), device: &wgpu::Device, queue: &wgpu::Queue, render_size: UVec2, output_size: UVec2, frames: u32, playing: bool) -> Self {
         let texture = |label, usage| frame_texture(device, output_size, label, usage);
         use wgpu::TextureUsages as U;
         Self {
@@ -659,7 +722,7 @@ impl PreparedFrameGen {
             hudless: std::array::from_fn(|_| texture("frame_gen_hudless", U::TEXTURE_BINDING | U::COPY_DST | U::COPY_SRC)),
             hudless_at: AtomicUsize::new(0),
             // A render attachment too: the UI layer is drawn over it.
-            outputs: std::array::from_fn(|_| texture("frame_gen_output", U::STORAGE_BINDING | U::TEXTURE_BINDING | U::COPY_SRC | U::RENDER_ATTACHMENT)),
+            outputs: std::array::from_fn(|_| (0..frames).map(|_| texture("frame_gen_output", U::STORAGE_BINDING | U::TEXTURE_BINDING | U::COPY_SRC | U::RENDER_ATTACHMENT)).collect()),
             output_next: AtomicU64::new(0),
             reals: std::sync::OnceLock::new(),
             real_next: AtomicU64::new(0),
@@ -731,12 +794,19 @@ fn prepare(
             (OpticalFlowContext::new(device, true), FrameInterpolationContext::new(device, flags, FRAME_FORMAT))
         });
         match old {
-            Some(mut old) if old.render_size == upscaler.render_size && old.output_size == upscaler.output_size => {
+            Some(mut old) if old.render_size == upscaler.render_size && old.output_size == upscaler.output_size && old.outputs[0].len() == request.frames as usize => {
                 old.playing = request.playing;
             }
             _ => {
-                info!("frame generation: {}x{} -> {}x{}, a generated frame between each two real frames", upscaler.render_size.x, upscaler.render_size.y, upscaler.output_size.x, upscaler.output_size.y);
-                commands.entity(entity).insert(PreparedFrameGen::new(pair, device.wgpu_device(), &queue, upscaler.render_size, upscaler.output_size, request.playing));
+                info!(
+                    "frame generation: {}x{} -> {}x{}, {} between each two real frames",
+                    upscaler.render_size.x,
+                    upscaler.render_size.y,
+                    upscaler.output_size.x,
+                    upscaler.output_size.y,
+                    if request.frames == 1 { "a generated frame".to_string() } else { format!("{} generated frames", request.frames) }
+                );
+                commands.entity(entity).insert(PreparedFrameGen::new(pair, device.wgpu_device(), &queue, upscaler.render_size, upscaler.output_size, request.frames, request.playing));
             }
         }
     }
@@ -851,7 +921,9 @@ fn generate(
     let at = fg.hudless_at.load(Ordering::Relaxed);
     let (hudless, previous) = (&fg.hudless[at], &fg.hudless[1 - at]);
     fg.hudless_at.store(1 - at, Ordering::Relaxed);
-    let output = &fg.outputs[(fg.output_next.fetch_add(1, Ordering::Relaxed) % STAND_INS as u64) as usize];
+    let outputs = &fg.outputs[(fg.output_next.fetch_add(1, Ordering::Relaxed) % STAND_INS as u64) as usize];
+    // A frame that starts the history again shows none of them: one run is enough to start it.
+    let making = if reset { 1 } else { outputs.len() };
     let mut of_view = fg.optical_flow.lock().unwrap();
     optical_flow.dispatch(&mut of_view, encoder, &OpticalFlowDispatchInfo {
         color: hudless,
@@ -865,30 +937,33 @@ fn generate(
     // With the UI layer the passes see the frame without the HUD only, and the layer goes over
     // their result.
     let (current, current_hudless) = if ui_layer.is_some() { (hudless, None) } else { (main, Some(hudless)) };
-    interpolation.dispatch(&mut fg.interpolation.lock().unwrap(), encoder, &FrameInterpolationDispatchInfo {
-        current_backbuffer: current,
-        current_backbuffer_hudless: current_hudless,
-        output,
-        optical_flow: &of_view,
-        render_size: upscaler.render_size.to_array(),
-        camera_near: f32::MAX,
-        camera_far: upscaler.camera.near,
-        camera_fov_y: upscaler.camera.fov,
-        view_space_to_meters_factor: 1.0 / 70.0,
-        frame_time_delta: upscaler.camera.delta_ms,
-        reset,
-        backbuffer_transfer_function: 2,
-        min_max_luminance: [0.0, 80.0],
-        frame_id,
-        previous_source: Some(previous),
-    });
-    drop(of_view);
-    if let Some(layer) = ui_layer {
-        let mut composite = fg.composite.lock().unwrap();
-        let composite = composite.get_or_insert_with(|| crate::fg_ui_layer::Composite::new(device.wgpu_device(), FRAME_FORMAT));
-        let output_view = output.create_view(&wgpu::TextureViewDescriptor::default());
-        composite.draw(device.wgpu_device(), encoder, layer, &output_view);
+    for (k, output) in (0..).zip(&outputs[..making]) {
+        interpolation.dispatch(&mut fg.interpolation.lock().unwrap(), encoder, &FrameInterpolationDispatchInfo {
+            current_backbuffer: current,
+            current_backbuffer_hudless: current_hudless,
+            output,
+            optical_flow: &of_view,
+            render_size: upscaler.render_size.to_array(),
+            camera_near: f32::MAX,
+            camera_far: upscaler.camera.near,
+            camera_fov_y: upscaler.camera.fov,
+            view_space_to_meters_factor: 1.0 / 70.0,
+            frame_time_delta: upscaler.camera.delta_ms,
+            reset,
+            backbuffer_transfer_function: 2,
+            min_max_luminance: [0.0, 80.0],
+            frame_id,
+            interpolation_factor: factor(k, outputs.len() as u32),
+            previous_source: Some(previous),
+        });
+        if let Some(layer) = ui_layer {
+            let mut composite = fg.composite.lock().unwrap();
+            let composite = composite.get_or_insert_with(|| crate::fg_ui_layer::Composite::new(device.wgpu_device(), FRAME_FORMAT));
+            let output_view = output.create_view(&wgpu::TextureViewDescriptor::default());
+            composite.draw(device.wgpu_device(), encoder, layer, &output_view);
+        }
     }
+    drop(of_view);
     fg.history.store(true, Ordering::Relaxed);
     stats.real.fetch_add(1, Ordering::Relaxed);
     // Where the camera draws this frame. A presenter's window: its stand-in. A window the
@@ -902,11 +977,11 @@ fn generate(
     let deferred = found.and_then(|(_, _, deferred)| deferred);
     let to_presenter = deferred.and_then(DeferredSwapchain::stand_in).zip(out).is_some_and(|((_, stand_in), out)| stand_in.id() == out.id());
     let to_window = deferred.is_none() && found.and_then(|(_, w, _)| w.swap_chain_texture_view.as_ref()).zip(out).is_some_and(|(image, out)| image.id() == out.id());
-    let shown = || {
-        stats.generated.fetch_add(1, Ordering::Relaxed);
-        generated.0.fetch_add(1, Ordering::Relaxed);
+    let shown = |frames: usize| {
+        stats.generated.fetch_add(frames as u64, Ordering::Relaxed);
+        generated.0.fetch_add(frames as u64, Ordering::Relaxed);
         if !fg.logged.swap(true, Ordering::Relaxed) {
-            info!("frame generation active: {}x{}, generated frame presented first, the real frame second", fg.output_size.x, fg.output_size.y);
+            info!("frame generation active: {}x{}, {} presented first, the real frame {}", fg.output_size.x, fg.output_size.y, if frames == 1 { "generated frame".to_string() } else { format!("{frames} generated frames") }, if frames == 1 { "second" } else { "last" });
             if ui_layer.is_some() {
                 info!("frame generation: the HUD is the UI drawn alone over each generated frame (premultiplied), not interpolated");
             } else {
@@ -918,11 +993,18 @@ fn generate(
         // The passes started again: this frame has no generated one.
     } else if to_presenter {
         // The main texture keeps the real frame, which Bevy's upscaling draws into the stand-in.
-        pending_generated.0.lock().unwrap().push((window.entity(), output.clone()));
-        capture.record(device.wgpu_device(), encoder, &[("0-hudless", hudless), ("1-generated", output), ("2-real", main)]);
-        shown();
+        pending_generated.0.lock().unwrap().push((window.entity(), outputs.clone()));
+        let names: Vec<String> = (1..=outputs.len()).map(|k| if outputs.len() == 1 { "1-generated".into() } else { format!("1-generated-{k}") }).collect();
+        let mut images = vec![("0-hudless", hudless)];
+        images.extend(names.iter().map(String::as_str).zip(outputs));
+        images.push(("2-real", main));
+        capture.record(device.wgpu_device(), encoder, &images);
+        shown(outputs.len());
     } else if to_window {
         use wgpu::TextureUsages as U;
+        // One generated frame here ([`fsr_frames`]); the middle one, in the frame the count is
+        // still on its way down.
+        let output = &outputs[outputs.len() / 2];
         let reals = fg.reals.get_or_init(|| std::array::from_fn(|_| frame_texture(device.wgpu_device(), fg.output_size, "frame_gen_real", U::TEXTURE_BINDING | U::COPY_DST | U::COPY_SRC)));
         let real = &reals[(fg.real_next.fetch_add(1, Ordering::Relaxed) % STAND_INS as u64) as usize];
         let size = real.size();
@@ -930,7 +1012,7 @@ fn generate(
         encoder.copy_texture_to_texture(output.as_image_copy(), main.as_image_copy(), size);
         pending.0.lock().unwrap().push((window.entity(), real.clone()));
         capture.record(device.wgpu_device(), encoder, &[("0-hudless", hudless), ("1-generated", output), ("2-real", real)]);
-        shown();
+        shown(1);
     } else {
         info!("frame generation: the camera draws into a screenshot this frame; the real frame is presented alone");
     }
@@ -940,7 +1022,7 @@ fn generate(
 
 /// Each deferred window's frame to its presenter (`fg_presenter.rs`, started the first time),
 /// after Bevy's `render_system` has submitted the frame and any screenshot's copy into the
-/// stand-in: the generated frame when there is one ([`generate`]), then the stand-in, which
+/// stand-in: the generated frames when there are any ([`generate`]), then the stand-in, which
 /// holds the real frame (the only one, on a frame without a generated one). A presenter whose thread could not start
 /// or has ended (a panic) is dropped and no window is deferred from the next frame
 /// ([`Presenters::failed`]); this frame is not presented.
@@ -971,12 +1053,12 @@ fn hand_to_presenter(
         // Only a stand-in drawn this frame: a window `prepare_windows` passed over (no camera
         // draws to it, or Bevy still held an image) has last frame's, already handed over.
         let Some((_, stand_in)) = deferred.take_stand_in() else { continue };
-        let mut frames = Vec::with_capacity(2);
+        let mut frames = Vec::with_capacity(1 + MOST_GENERATED as usize);
         if let Some(at) = generated_frames.iter().position(|(w, _)| *w == main) {
-            frames.push(generated_frames.swap_remove(at).1.create_view(&default()));
+            frames.extend(generated_frames.swap_remove(at).1.iter().map(|frame| frame.create_view(&default())));
         }
+        let made = frames.len() as u64;
         frames.push((**stand_in).clone());
-        let paired = frames.len() == 2;
         let at = match presenters.running.iter().position(|(e, _)| *e == entity) {
             Some(at) => at,
             None => match crate::fg_presenter::Presenter::start(surface.shared(), device.wgpu_device().clone(), (**queue).clone(), stats.presents.clone(), generated.0.clone()) {
@@ -985,7 +1067,7 @@ fn hand_to_presenter(
                     presenters.running.len() - 1
                 }
                 Err(e) => {
-                    presenter_failed(&mut presenters, entity, paired, &generated, &format!("could not be started ({e})"));
+                    presenter_failed(&mut presenters, entity, made, &generated, &format!("could not be started ({e})"));
                     continue;
                 }
             },
@@ -996,12 +1078,10 @@ fn hand_to_presenter(
             Handed::Over => {}
             // Not shown: the presenter still has the frames before it to copy.
             Handed::Behind => {
-                if paired {
-                    stats.generated.fetch_sub(1, Ordering::Relaxed);
-                    generated.0.fetch_sub(1, Ordering::Relaxed);
-                }
+                stats.generated.fetch_sub(made, Ordering::Relaxed);
+                generated.0.fetch_sub(made, Ordering::Relaxed);
             }
-            Handed::Ended => presenter_failed(&mut presenters, entity, paired, &generated, "has stopped"),
+            Handed::Ended => presenter_failed(&mut presenters, entity, made, &generated, "has stopped"),
         }
     }
 }
@@ -1009,11 +1089,10 @@ fn hand_to_presenter(
 /// A window's presenter thread could not start or has ended: the presenter is dropped (its
 /// thread joined, at once as it has ended), the frame it was to show is not shown, and from the
 /// next frame no window is deferred, so Bevy presents them (said once).
-fn presenter_failed(presenters: &mut Presenters, window: Entity, paired: bool, generated: &GeneratedFrames, why: &str) {
+fn presenter_failed(presenters: &mut Presenters, window: Entity, made: u64, generated: &GeneratedFrames, why: &str) {
     presenters.running.retain(|(e, _)| *e != window);
-    if paired {
-        generated.0.fetch_sub(1, Ordering::Relaxed);
-    }
+    generated.0.fetch_sub(made, Ordering::Relaxed);
+    PRESENTER_FAILED.store(true, Ordering::Relaxed);
     if !std::mem::replace(&mut presenters.failed, true) {
         error!("frame generation: the presenter thread {why}; the window is presented from the render thread from now on, as with NVF_FG_PRESENTER=0");
     }
@@ -1404,6 +1483,10 @@ fn write_capture(capture: Res<Capture>, device: Res<RenderDevice>) {
 }
 
 #[cfg(test)]
+#[path = "fg_window_tests.rs"]
+mod window_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1429,6 +1512,7 @@ mod tests {
 
     #[test]
     fn real_frames_are_capped_at_half_the_refresh_rate() {
+        let real_frame_cap = |refresh| super::real_frame_cap(refresh, 1);
         assert_eq!(real_frame_cap(Some(160_000)), 78);
         assert_eq!(real_frame_cap(Some(144_000)), 71);
         assert_eq!(real_frame_cap(Some(143_998)), 71, "a 144 Hz mode as Windows reports it");
@@ -1438,6 +1522,39 @@ mod tests {
         assert_eq!(real_frame_cap(Some(240_000)), 117);
         assert_eq!(real_frame_cap(Some(20_000)), 15, "never under 15");
         assert_eq!(real_frame_cap(None), 0, "unknown refresh: no cap");
+    }
+
+    /// 3x and 4x: a third and a quarter of the refresh rate, less the same margin, so a real
+    /// frame's presents never fall closer together than a refresh.
+    #[test]
+    fn three_and_four_times_cap_real_frames_at_a_third_and_a_quarter() {
+        assert_eq!((real_frame_cap(Some(144_000), 2), real_frame_cap(Some(144_000), 3)), (47, 35));
+        assert_eq!((real_frame_cap(Some(143_998), 2), real_frame_cap(Some(143_998), 3)), (47, 35));
+        assert_eq!((real_frame_cap(Some(240_000), 2), real_frame_cap(Some(240_000), 3)), (78, 59));
+        assert_eq!(real_frame_cap(None, 3), 0);
+        for refresh in [120_000, 143_998, 160_000, 165_000, 240_000, 360_000] {
+            for generated in 1..=MOST_GENERATED {
+                let shown = real_frame_cap(Some(refresh), generated) * (generated + 1);
+                assert!(shown * 1000 < refresh, "{shown} shown at {refresh} mHz, {generated} generated");
+            }
+        }
+    }
+
+    #[test]
+    fn generated_frames_fall_evenly_between_the_real_ones() {
+        assert_eq!(factor(0, 1), 0.5);
+        assert_eq!([factor(0, 2), factor(1, 2)], [1.0 / 3.0, 2.0 / 3.0]);
+        assert_eq!([factor(0, 3), factor(1, 3), factor(2, 3)], [0.25, 0.5, 0.75]);
+    }
+
+    #[test]
+    fn the_row_sets_the_frames_fsr_makes() {
+        let mut world = World::new();
+        assert_eq!(fsr_frames(&world), 1, "no row: 2x");
+        for (row, want) in [(0, 1), (1, 1), (2, 2), (3, 3), (9, 3)] {
+            world.insert_resource(DlssgFrames(row));
+            assert_eq!(fsr_frames(&world), want);
+        }
     }
 
     #[test]
@@ -1522,6 +1639,7 @@ mod tests {
             .init_resource::<DlssgFrames>()
             .init_resource::<DlssgRequest>()
             .init_resource::<FrameGenCap>()
+            .init_resource::<FrameGenFrames>()
             .init_resource::<FrameGenUsable>();
         // Registered before follow_request: only the ordering puts the switch after it.
         add_switch_systems(&mut app);
@@ -1552,6 +1670,7 @@ mod tests {
             .init_resource::<DlssgFrames>()
             .init_resource::<DlssgRequest>()
             .init_resource::<FrameGenCap>()
+            .init_resource::<FrameGenFrames>()
             .init_resource::<FrameGenUsable>()
             .init_resource::<Seen>();
         add_switch_systems(&mut app);

@@ -1712,7 +1712,7 @@ fn register_graphics_rows(app: &mut App, frame_generation: bool) {
     );
     nvf_play::settings::set_disabled_status(app, "anti-aliasing", |w| crate::upscaler::temporal_active(w).then_some("Off (upscaling active)"));
     // Frame generation: Off, FSR 3.1 or DLSS (#2317), each choice dimmed with its reason; the
-    // INI's old on/off still reads. Then DLSS's frames per real frame.
+    // INI's old on/off still reads. Then the frames it makes per real frame.
     if frame_generation {
         add_choice_list(
             app,
@@ -1735,7 +1735,6 @@ fn register_graphics_rows(app: &mut App, frame_generation: bool) {
         );
         nvf_play::settings::set_choice_unavailable(app, FRAMES_KEY, frames_unavailable);
         nvf_play::settings::set_disabled_status(app, FRAMES_KEY, frames_dimmed);
-        // Only DLSS makes more than one frame (FSR 3.1: 2x) [design: owner 2026-11-15].
         nvf_play::settings::set_note_now(app, FRAMES_KEY, frames_note_now);
     }
     add_setting(
@@ -3268,11 +3267,12 @@ pub(crate) const DEFERRED_PRESENT_KEY: &str = "deferred-present";
 #[cfg(not(target_os = "android"))]
 pub(crate) const DEFERRED_PRESENT_NOTE: &str = "On: a thread of its own hands each finished frame to the window, so the renderer does not wait for a free image. Up to one frame of delay.";
 
-/// The Generated frames row (#2317): DLSS Frame Generation's frames per real frame
-/// (`frame_gen::DlssgFrames`), dimmed unless DLSS is the Frame generation choice; 3x and 4x only
-/// where the GPU offers them (`dlss::frame_generation_max`, `DLSSGState::numFramesToGenerateMax`).
+/// The Generated frames row (#2317): the frames either frame generation makes per real frame
+/// (`frame_gen::DlssgFrames`), dimmed while Frame generation is Off. DLSS makes 3x and 4x only
+/// where the GPU offers them (`dlss::frame_generation_max`, `DLSSGState::numFramesToGenerateMax`);
+/// FSR 3.1 wherever it runs (`frame_gen::fsr_frames`).
 pub(crate) const FRAMES_KEY: &str = "frame-generation-frames";
-pub(crate) const FRAMES_NOTE: &str = "How many frames DLSS frame generation makes per real frame: 2x one, 3x two, 4x three (3x and 4x on RTX 50 series). Not in the original.";
+pub(crate) const FRAMES_NOTE: &str = "How many frames are made for each real frame: 2x one, 3x two, 4x three. With DLSS, 3x and 4x need an RTX 50 series. Not in the original.";
 const FRAMES_CHOICES: [&str; 3] = ["2x", "3x", "4x"];
 
 /// The frames generated per real frame of a Generated frames choice (`2x` is one).
@@ -3313,42 +3313,56 @@ fn frames_note_for(frames: u32, cap: u32) -> Option<String> {
 /// The Generated frames row's note now ([`frames_note_for`]): with DLSS the Frame generation
 /// choice, the frames it generates (the choice, at most what the GPU offers, as
 /// `frame_gen::follow_switch` asks for) and the cap frame pacing hands Reflex while it runs
-/// (the page's or variable refresh's, `frame_pace::effective_cap`).
+/// (the page's or variable refresh's, `frame_pace::effective_cap`); with FSR 3.1, the frames it
+/// makes and that cap or the refresh rate, the lower, as it runs with vsync.
 fn frames_note_now(world: &World) -> Option<String> {
-    if world.resource::<crate::frame_gen::FrameGeneration>().kind != crate::frame_gen::FrameGenKind::Dlss {
-        return None;
+    use crate::frame_gen::FrameGenKind;
+    let refresh = world.get_resource::<frame_pace::Refresh>().copied().unwrap_or_default();
+    let cap = frame_pace::effective_cap(world.get_resource::<FramePace>().map_or(0, |p| p.cap), refresh.vrr_cap);
+    match world.resource::<crate::frame_gen::FrameGeneration>().kind {
+        FrameGenKind::Off => None,
+        FrameGenKind::Fsr => frames_note_for(crate::frame_gen::fsr_frames(world), frame_pace::effective_cap(cap, refresh.millihertz.map_or(0, |m| (m + 500) / 1000))),
+        FrameGenKind::Dlss => {
+            let chosen = world.resource::<crate::frame_gen::DlssgFrames>().0.clamp(1, 3);
+            let frames = match crate::dlss::frame_generation_max() {
+                0 => chosen,
+                max => chosen.min(max.max(1)),
+            };
+            frames_note_for(frames, cap)
+        }
     }
-    let chosen = world.resource::<crate::frame_gen::DlssgFrames>().0.clamp(1, 3);
-    let frames = match crate::dlss::frame_generation_max() {
-        0 => chosen,
-        max => chosen.min(max.max(1)),
-    };
-    let cap = frame_pace::effective_cap(world.get_resource::<FramePace>().map_or(0, |p| p.cap), world.get_resource::<frame_pace::Refresh>().map_or(0, |r| r.vrr_cap));
-    frames_note_for(frames, cap)
 }
 
-/// A Generated frames choice the GPU does not offer (once its limit is known).
-fn frames_unavailable(_world: &World, name: &str) -> Option<String> {
+/// A Generated frames choice DLSS does not offer on this GPU (once its limit is known). FSR
+/// 3.1 makes every one of them on any GPU it runs on.
+fn frames_unavailable(world: &World, name: &str) -> Option<String> {
+    if frame_generation_kind(world) == crate::frame_gen::FrameGenKind::Fsr {
+        return None;
+    }
     let max = crate::dlss::frame_generation_max();
     frames_named(name).filter(|&n| max != 0 && n > max).map(|_| "Not on this GPU".to_string())
 }
 
-/// The Generated frames row stands dimmed unless DLSS is the Frame generation choice, or when
+/// The Generated frames row stands dimmed while Frame generation is Off, and with DLSS when
 /// the GPU makes one frame at most.
 fn frames_dimmed(world: &World) -> Option<&'static str> {
-    if world.resource::<crate::frame_gen::FrameGeneration>().kind != crate::frame_gen::FrameGenKind::Dlss {
-        Some("Needs DLSS frame generation")
-    } else if crate::dlss::frame_generation_max() == 1 {
-        Some("Not on this GPU")
-    } else {
-        None
+    use crate::frame_gen::FrameGenKind;
+    match frame_generation_kind(world) {
+        FrameGenKind::Off => Some("Needs frame generation"),
+        FrameGenKind::Dlss if crate::dlss::frame_generation_max() == 1 => Some("Not on this GPU"),
+        _ => None,
     }
+}
+
+/// The Frame generation choice (Off while its state is not there, a test app).
+fn frame_generation_kind(world: &World) -> crate::frame_gen::FrameGenKind {
+    world.get_resource::<crate::frame_gen::FrameGeneration>().map_or(crate::frame_gen::FrameGenKind::Off, |f| f.kind)
 }
 
 /// Off while the frame generation's state is not there (a test app): the page's hidden rows
 /// ask every run (`settings_layout::SHOWN_WITH`).
 fn frame_generation_chosen(world: &World) -> String {
-    world.get_resource::<crate::frame_gen::FrameGeneration>().map_or(crate::frame_gen::FrameGenKind::Off, |f| f.kind).name().to_string()
+    frame_generation_kind(world).name().to_string()
 }
 
 fn frame_generation_saved(world: &World) -> String {
@@ -5248,6 +5262,13 @@ scene-reflections=1
         assert_eq!((frames_named("2x"), frames_named("4X"), frames_named("5x")), (Some(1), Some(3), None));
         // The GPU's limit is not known in the tests: no choice is held back.
         assert_eq!(frames_unavailable(&World::new(), "4x"), None);
+        // The Generated frames row stands with either frame generation, not while it is off.
+        let mut world = World::new();
+        for (kind, dimmed) in [(K::Off, Some("Needs frame generation")), (K::Fsr, None), (K::Dlss, None)] {
+            world.insert_resource(crate::frame_gen::FrameGeneration { kind });
+            assert_eq!(frames_dimmed(&world), dimmed, "{kind:?}");
+            assert_eq!(frames_unavailable(&world, "4x"), None, "{kind:?}");
+        }
         let ini = "[Settings]\nframe-generation=dlss\n";
         let given = nvf_play::settings::GivenSwitches { given: Default::default(), win: false };
         assert_eq!(frame_generation_after_ini(K::Off, Some(ini), Some(&given)), K::Dlss, "the INI wins without the switch");
