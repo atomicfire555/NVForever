@@ -1957,3 +1957,11 @@ fn an_item_s_changed_effects_apply() {
     assert_eq!(shown(&mut g, STRENGTH), None);
     assert!(g.effects_edited(FormId(BUFF)) && !g.effects_edited(FormId(STIM)));
 }
+
+#[test]
+fn usage_monitor_is_a_script_form_without_a_plugin_record() {
+    let f = fixture();
+    let mut g = game(&f);
+    let source = "Begin Function {}\nSetFunctionValue ((GetNthEffectBase Buff 1) == UMON)\nEnd";
+    assert_eq!(g.run_query(source, Default::default()).unwrap(), fnv_script::vm::XVal::Num(1.0));
+}
