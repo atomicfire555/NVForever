@@ -58,6 +58,18 @@ command buffer takes longer to finish and submit the more there are. It found th
 groups the lamps' shadow views left behind at every cell change (2026-11-25,
 graphics-enhanced.md §3.17 "Third round").
 
+### In every run's log
+
+(2026-12-27) Without any switch the log has a line each half minute of play, `frame times: <n>
+real frames in <s> s of play, …` (`engine/nvforever/src/frame_log.rs`): the mean frame, the main
+thread's time by schedule, the scripts' and the player's physics steps' share of it, the render
+thread's by stage, the waits for the window's images and what the frame limiter waited; then the
+slowest frame's own split. It costs about twenty clock reads a frame. It says which thread, or
+which limit, holds the frames; the spans above say what in it does.
+
+The fork's Vegas Shaders workflow also makes a measuring build (the `profile` feature) beside the
+release, and `vegas/Measure.cmd` starts either with the span and script profiles on.
+
 ### Profiling options together
 
 [documented in source] `graphics::ensure_render_diagnostics` lets

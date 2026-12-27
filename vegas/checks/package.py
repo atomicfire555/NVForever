@@ -22,7 +22,7 @@ for line in sums:
                 assert data[:2] == b'MZ'
                 pe = unpack_from('<I', data, 60)[0]
                 assert data[pe:pe+6] == b'PE\0\0\x64\x86', exe
-            for file in ('THIRD-PARTY-LICENSES.txt', 'SOURCE.txt', 'LICENSE', 'LEGAL.md', 'LICENSE-VegasShaders.md', 'Compare.cmd', 'TESTING.md'):
+            for file in ('THIRD-PARTY-LICENSES.txt', 'SOURCE.txt', 'LICENSE', 'LEGAL.md', 'LICENSE-VegasShaders.md', 'Compare.cmd', 'Measure.cmd', 'TESTING.md'):
                 assert z.getinfo(prefix+file).file_size > 0, file
             for subdir in ('schemas/', 'lang/'):
                 assert any(i.filename.startswith(prefix+subdir) and i.file_size for i in z.infolist())

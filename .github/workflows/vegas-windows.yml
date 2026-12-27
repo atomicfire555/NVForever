@@ -58,6 +58,29 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+  # The same game with a clock on every system (docs/design/frame-rate-audit.md section 1),
+  # slower than the release and only for finding what a player's frames go to.
+  measuring:
+    name: Windows x64 measuring build
+    runs-on: windows-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+        with:
+          toolchain: stable
+      - name: Compile the game with its spans
+        working-directory: engine
+        run: cargo build --release --locked -p nvforever --features nvforever/profile
+      - uses: actions/upload-artifact@v7
+        with:
+          name: vegas-engine-measuring
+          path: engine/target/release/nvforever.exe
+          if-no-files-found: error
+          retention-days: 3
+
   tools:
     name: Launcher, tools and mod validation
     runs-on: windows-latest
@@ -160,7 +183,7 @@ jobs:
           cp engine/target/release/THIRD-PARTY-LICENSES.txt dist/"$root/"
           cp -r schemas lang dist/"$root/"
           cp README.md LICENSE LEGAL.md LICENSE-VegasShaders.md tools/release/{README-release.md,nvforever.cmd,nvf-viewer.cmd} dist/"$root/"
-          cp vegas/{TESTING.md,SETTINGS.md,Compare.cmd} docs/design/vegas-shaders.md dist/"$root/"
+          cp vegas/{TESTING.md,SETTINGS.md,Compare.cmd,Measure.cmd} docs/design/vegas-shaders.md dist/"$root/"
           printf '%s/%s/tree/%s\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_SHA" > dist/"$root"/SOURCE.txt
           git archive --format=zip -o dist/Source.zip HEAD
           (cd vegas && 7z a -tzip ../dist/Vegas_Shaders_for_NVForever_0.1.1.zip NVForever >/dev/null)
@@ -178,4 +201,40 @@ jobs:
           name: SHA256SUMS
           path: dist/SHA256SUMS.txt
           if-no-files-found: error
+          retention-days: 14
+
+  package-measuring:
+    needs: [package, measuring]
+    name: Package measuring build
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: NVForever-Vegas-UNOFFICIAL-Windows-x64
+          path: dist
+      - uses: actions/download-artifact@v8
+        with:
+          name: vegas-engine-measuring
+          path: measuring
+      - name: Put the measuring game in a copy of the package
+        shell: bash
+        run: |
+          set -euo pipefail
+          old="NVForever-Vegas-UNOFFICIAL"
+          root="$old-Measuring"
+          7z x -oout "dist/$old-Windows-x64.zip" >/dev/null
+          mv "out/$old" "out/$root"
+          cp measuring/nvforever.exe "out/$root/nvforever.exe"
+          test -s "out/$root/Measure.cmd"
+          (cd out && 7z a -tzip "$root-x64.zip" "$root" >/dev/null)
+      - uses: actions/upload-artifact@v7
+        with:
+          name: NVForever-Vegas-UNOFFICIAL-Measuring-x64
+          path: out/*.zip
+          if-no-files-found: error
+          compression-level: 0
           retention-days: 14

@@ -14,6 +14,12 @@ This experimental Windows x64 build uses your own legally installed Fallout New 
 
 The normal settings path is Graphics → Lighting and Effects → Vegas Shaders materials (experimental). It needs Physical lighting; the first start of the game turns both on. Restart after changing either setting. A personal VegasShaders.materials.txt in the active NVForever home replaces the built-in table. An unreadable or classless file falls back to the built-in rules.
 
+## Find what the frames go to
+
+Every run's log has a line each half minute of play that starts with "frame times:". It says how long the main thread, the scripts, the physics steps and the render thread took, and what the frame limiter waited.
+
+For more, close the launcher and start Measure.cmd in this folder, then press Play. The game it starts also logs the time of every pass on the graphics card. The separate measuring build has the same Measure.cmd and logs every system's time as well; it runs slower and is for one run. The logs are in Documents\My Games\NVForever\logs. Nothing is sent by itself.
+
 ## The Vegas Shaders menu
 
 Press O in the game. Every effect of the port is there with its values, sliders and a search, as in Vegas Shaders. "As it comes" turns on what Vegas Shaders 1.1.8 has on when you install it. "Use my Vegas Shaders settings" reads your own VegasShaders.toml from the game's folder or your mod list. The first start of the game turns on what Vegas Shaders 1.1.8 has on, with your own VegasShaders.toml where it finds one, and Physical lighting, which the look needs; it is done once, and whatever you switch off afterwards stays off. Ray tracing waits for you to turn it on. Materials, Cloth and Plants take effect at the next start, and Reflections by the surfaces' materials need one restart after they are first turned on; the rest acts at once. Most of the lighting effects need Physical lighting (Settings, Graphics, Lighting and Effects).

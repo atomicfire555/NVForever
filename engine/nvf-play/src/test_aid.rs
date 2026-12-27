@@ -571,12 +571,14 @@ fn take_due<T: Clone>(due: &mut Vec<(f32, T)>, now: f32) -> Vec<T> {
 /// for anyone also sets `NVF_PLAY_TEST_UNATTENDED`, which does nothing but drive the run:
 /// `drives_run` looks at the name alone, so any value counts, and a load's new run drops it
 /// like any driving aid (`profile-slow-frames`).
-pub const MEASURING_AIDS: [&str; 14] = [
+pub const MEASURING_AIDS: [&str; 15] = [
     "NVF_PLAY_TEST_SAMPLE",
     "NVF_PLAY_TEST_PROFILE",
     "NVF_PLAY_TEST_PROFILE_COUNTS",
     "NVF_PLAY_TEST_PROFILE_HITCH_MS",
     "NVF_PLAY_TEST_PROFILE_HITCH_SPANS",
+    // Times every command encoder on the graphics card (nvforever terrain_surface.rs).
+    "NVF_PLAY_TEST_PROFILE_ENCODERS",
     // Keeps rapier's own spans in the profile build (nvforever profile.rs, #2871).
     "NVF_PLAY_TEST_PROFILE_SOLVER_SPANS",
     "NVF_PLAY_TEST_TILE_COUNTS",
