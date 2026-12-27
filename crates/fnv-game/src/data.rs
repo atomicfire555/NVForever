@@ -1894,24 +1894,40 @@ pub const FIELD_SIGS: [[u8; 4]; 56] = [
 /// [`numeric_fields`] the first time a getter asks for it and kept from then on (#1093:
 /// decoding all ~68 000 up front cost 322 MB of the base game's and DLCs' GameData heap).
 /// A record is a cheap handle on the plugin's mapped bytes, which live for the session.
+/// The FormIDs in them are the load order's, not the plugin's own numbers: scripts look the
+/// forms up by them.
+pub struct RecordFields {
+    schema: Schema,
+    /// Each plugin's masters by their place in the load order.
+    masters: Vec<Vec<u8>>,
+    /// The record, the plugin it is from and its fields.
+    records: HashMap<FormId, (Record, u8, OnceLock<Fields>)>,
+}
+
 /// A record's decoded subrecords, in record order.
 pub type Fields = Vec<([u8; 4], Json)>;
 
-pub struct RecordFields {
-    schema: Schema,
-    records: HashMap<FormId, (Record, OnceLock<Fields>)>,
-}
-
 impl RecordFields {
-    fn new(schema: &Schema, records: impl IntoIterator<Item = (FormId, Record)>) -> RecordFields {
-        RecordFields { schema: schema.clone(), records: records.into_iter().map(|(f, r)| (f, (r, OnceLock::new()))).collect() }
+    fn new(schema: &Schema, lo: &LoadOrder, records: impl IntoIterator<Item = (FormId, usize, Record)>) -> RecordFields {
+        RecordFields {
+            schema: schema.clone(),
+            masters: (0..lo.plugins.len()).map(|pi| lo.master_map(pi).to_vec()).collect(),
+            records: records.into_iter().map(|(f, pi, r)| (f, (r, pi as u8, OnceLock::new()))).collect(),
+        }
     }
 
     /// The decoded subrecords of `form`, in record order; `None` when it is not a
     /// winning record of a [`FIELD_SIGS`] type.
     pub fn get(&self, form: &FormId) -> Option<&Fields> {
-        let (r, fields) = self.records.get(form)?;
-        Some(fields.get_or_init(|| numeric_fields(&self.schema, r)))
+        let (r, plugin, fields) = self.records.get(form)?;
+        Some(fields.get_or_init(|| {
+            let masters = self.masters.get(*plugin as usize).map_or(&[][..], Vec::as_slice);
+            numeric_fields(&self.schema, r, &mut |local| match local {
+                // No form, whatever the plugin.
+                0 | u32::MAX => local,
+                _ => fnv_esm::loadorder::to_global(masters, *plugin, local),
+            })
+        }))
     }
 
     /// How many records there are (decoded or not).
@@ -1938,9 +1954,9 @@ const ACTOR_SUBS: [[u8; 4]; 25] = [
 ];
 
 /// A record's subrecords decoded by the schema, with each enum as its number (the
-/// decoder names them) so a script getter can return it.
-fn numeric_fields(schema: &Schema, r: &Record) -> Vec<([u8; 4], Json)> {
-    let mut ctx = DecodeCtx { schema, on_formid: None };
+/// decoder names them) so a script getter can return it, and each FormID as `form` maps it.
+fn numeric_fields(schema: &Schema, r: &Record, form: &mut dyn FnMut(u32) -> u32) -> Vec<([u8; 4], Json)> {
+    let mut ctx = DecodeCtx { schema, on_formid: Some(form) };
     let mut out = Vec::new();
     let actor = matches!(&r.header.sig, b"NPC_" | b"CREA");
     for s in r.subrecords().unwrap_or_default() {
@@ -2196,7 +2212,7 @@ impl GameData {
             .collect();
         clock.lap("object bounds");
         let form_flags: HashMap<FormId, u32> = winners.iter().filter(|(_, _, r)| r.header.flags != 0).map(|&(g, _, r)| (FormId(g), r.header.flags)).collect();
-        let record_fields = RecordFields::new(schema, winners.iter().filter(|(_, _, r)| FIELD_SIGS.contains(&r.header.sig)).map(|&(g, _, r)| (FormId(g), r.clone())));
+        let record_fields = RecordFields::new(schema, lo, winners.iter().filter(|(_, _, r)| FIELD_SIGS.contains(&r.header.sig)).map(|&(g, pi, r)| (FormId(g), pi, r.clone())));
         let station_flags: HashMap<FormId, u32> = winners.iter().filter(|w| &w.2.header.sig == b"TACT").map(|w| (FormId(w.0), w.2.header.flags)).collect();
         let talking_voices: HashMap<FormId, FormId> = winners
             .iter()

@@ -284,7 +284,14 @@ fn loadorder(args: &LoadOrderArgs, schema: Option<&Path>) -> anyhow::Result<Valu
                 .par_iter()
                 .map(|r| {
                     let mut fids = Vec::new();
-                    Coverage::measure(r, schema, Some(&mut |v: u32| fids.push(v)));
+                    Coverage::measure(
+                        r,
+                        schema,
+                        Some(&mut |v: u32| {
+                            fids.push(v);
+                            v
+                        }),
+                    );
                     fids
                 })
                 .collect();

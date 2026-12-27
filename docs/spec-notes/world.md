@@ -2017,6 +2017,15 @@ Code: `engine/nvforever/src/sky.rs` `dawn_glow_share`, `SkyState::twilight_colou
   place is about half as bright as Salida del Sol's square under any weather (the
   canopy's shade, darker ground), and the grade's contrast around 0.34 takes the darker
   ground to near black: display values under about 0.26 fall towards 0.
+- **Why it was there** (2026-12-27): a second player's log had the same climate, last
+  changed by a patch (`NeutralWeathers_TTW.esp`) whose masters leave out one of the
+  mod's, so the climate's globals had another plugin index in the patch than in the load
+  order. `GameData::record_field` gave scripts the patch's own numbers, the mod's script
+  closed globals that do not exist, and 49 of the 50 weathers stayed open: Dead Money's
+  came up over Goodsprings [observed: that log's `weather roll: ... among 49 eligible`,
+  and the two plugins' records and script run against stub masters]. Record fields now
+  hold the load order's FormIDs (`fnv_game::data::RecordFields`,
+  `tests/patched_record_forms.rs`).
 - **Not known**: whether the original draws that place as dark. Its HDR eye adaptation
   under the adapter's Target LUM x3 may lift the dim picture more than ours (a lift of
   0.85 EV per EV under the reference, §6 "Eye adaptation"), and the contrast

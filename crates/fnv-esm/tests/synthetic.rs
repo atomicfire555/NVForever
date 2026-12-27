@@ -459,7 +459,7 @@ mod malformed {
         visit_records(&p.nodes, &mut |r, _| {
             let _ = r.payload_checked();
             let _ = decode_record(r, schema);
-            cov.add_record(r, schema, Some(&mut |_| {}));
+            cov.add_record(r, schema, Some(&mut |v| v));
         });
         let _ = cov.to_json(10);
         let _ = fnv_esm::inventory::inventory_json(p);

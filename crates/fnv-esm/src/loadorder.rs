@@ -48,6 +48,13 @@ pub struct LoadOrder<'a> {
     pub unmappable: Vec<(u8, u32)>,
 }
 
+/// [`LoadOrder::to_global`] for a plugin at place `plugin` whose masters stand at `masters`,
+/// for a reader that outlives the load order.
+pub fn to_global(masters: &[u8], plugin: u8, local: u32) -> u32 {
+    let target = masters.get((local >> 24) as usize).copied().unwrap_or(plugin);
+    (u32::from(target) << 24) | (local & 0x00FF_FFFF)
+}
+
 impl<'a> LoadOrder<'a> {
     pub fn new(plugins: &'a [Plugin]) -> Result<LoadOrder<'a>, LoadOrderError> {
         if plugins.len() > 255 {
@@ -117,10 +124,7 @@ impl<'a> LoadOrder<'a> {
     /// GRA's own; a mod whose own records all carry 0x12 with one master loads them in
     /// the game; docs/spec-notes/esm.md]. So every FormID maps; `None` is kept for callers.
     pub fn to_global(&self, pi: usize, local: u32) -> Option<u32> {
-        let idx = (local >> 24) as usize;
-        let masters = &self.master_map[pi];
-        let target = if idx < masters.len() { masters[idx] } else { pi as u8 };
-        Some(((target as u32) << 24) | (local & 0x00FF_FFFF))
+        Some(to_global(&self.master_map[pi], pi as u8, local))
     }
 
     /// Convert a global FormID into one local to plugin `pi`, if `pi` can refer to it.

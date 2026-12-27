@@ -34,8 +34,9 @@ impl SubStatus {
 
 pub struct DecodeCtx<'a> {
     pub schema: &'a Schema,
-    /// Called with every decoded FormID value (file-local), for reference checks.
-    pub on_formid: Option<&'a mut dyn FnMut(u32)>,
+    /// Called with every decoded FormID value (file-local), for reference checks; the FormID
+    /// it returns is the one the value holds, so a caller can map it to the load order.
+    pub on_formid: Option<&'a mut dyn FnMut(u32) -> u32>,
 }
 
 pub fn formid_str(v: u32) -> String {
@@ -56,9 +57,9 @@ fn read_prim(p: Prim, c: &mut Cursor, ctx: &mut DecodeCtx) -> Result<Value, Stri
         Prim::F32 => Value::from(c.f32().map_err(e)? as f64),
         Prim::F64 => Value::from(c.f64().map_err(e)?),
         Prim::FormId => {
-            let v = c.u32().map_err(e)?;
+            let mut v = c.u32().map_err(e)?;
             if let Some(f) = ctx.on_formid.as_mut() {
-                f(v);
+                v = f(v);
             }
             Value::from(formid_str(v))
         }
@@ -322,7 +323,7 @@ struct SubOutcome {
 
 impl Coverage {
     /// Decode one record's subrecords against the schema (no shared state).
-    pub fn measure<'a>(r: &Record, schema: &'a Schema, on_formid: Option<&'a mut dyn FnMut(u32)>) -> RecordCoverage {
+    pub fn measure<'a>(r: &Record, schema: &'a Schema, on_formid: Option<&'a mut dyn FnMut(u32) -> u32>) -> RecordCoverage {
         let subs = r.subrecords().map_err(|e| e.to_string()).map(|subs| {
             let mut ctx = DecodeCtx { schema, on_formid };
             subs.iter()
@@ -371,7 +372,7 @@ impl Coverage {
         }
     }
 
-    pub fn add_record<'a>(&mut self, r: &Record, schema: &'a Schema, on_formid: Option<&'a mut dyn FnMut(u32)>) {
+    pub fn add_record<'a>(&mut self, r: &Record, schema: &'a Schema, on_formid: Option<&'a mut dyn FnMut(u32) -> u32>) {
         self.add(Self::measure(r, schema, on_formid));
     }
 
