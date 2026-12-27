@@ -1223,6 +1223,10 @@ struct Resident {
     last_drawn: Option<(f32, [f32; 3])>,
     /// A script put it somewhere (MoveTo) this frame: off its furniture at once.
     moved: bool,
+    /// Where the log last said a script put it: a mod's script may put an actor in the same
+    /// place every frame, and is told once ([observed: a player's log of 2026-12-27, five actors
+    /// of a power armour mod kept in a holding cell, 12,785 of its 28,530 lines]).
+    put_at: Option<(Option<FormId>, [f32; 3])>,
     /// Put at its package's place this frame after a script moved the clock
     /// ([`Core::after_hour_jump`]): off its furniture at once, as `moved`.
     jumped: bool,
@@ -2577,6 +2581,7 @@ impl Core {
             perched: false,
             immobile: false,
             moved: false,
+            put_at: None,
             jumped: false,
             last_space: None,
             aim_heading: None,
@@ -2757,7 +2762,7 @@ impl Core {
                 run.moved = true;
             }
             let place = game.world.peek(id).map(|s| (s.cell, s.pos));
-            let cell = place.and_then(|p| p.0).map_or_else(|| "no cell".to_string(), |c| game.data.name(c));
+            let cell_name = |game: &Game| place.and_then(|p| p.0).map_or_else(|| "no cell".to_string(), |c| game.data.name(c));
             let pos = place.map_or([0.0; 3], |p| p.1);
             // A teammate, follower, or door pursuer brought along (`fnv_game::followers`,
             // `fnv_game::door_pursuit`).
@@ -2776,11 +2781,17 @@ impl Core {
                 self.skip_refusals.forget(id.0);
                 if let Some(r) = self.list.iter_mut().find(|r| r.actor == id) {
                     r.moved = true;
+                    if r.put_at == place && why == "by a script (MoveTo)" {
+                        continue;
+                    }
+                    r.put_at = place;
+                    let cell = cell_name(game);
                     info!("ai [{}] {}: put at ({:.0}, {:.0}, {:.0}) in {cell} {why}: goes on from there", self.clock_text, r.label, pos[0], pos[1], pos[2]);
                 }
             } else if all && !self.known.contains(&id.0) {
                 self.add(refs, id, None);
                 let label = self.list.last().map_or_else(|| id.to_string(), |r| r.label.clone());
+                let cell = cell_name(game);
                 info!("ai [{}] {label}: put at ({:.0}, {:.0}, {:.0}) in {cell} {why}: a resident from there", self.clock_text, pos[0], pos[1], pos[2]);
             }
         }
