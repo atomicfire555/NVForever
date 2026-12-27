@@ -87,7 +87,7 @@ fn fixture() -> Fixture {
 
 fn game(f: &Fixture) -> Game<'_> {
     let world = World::new(&f.forms, &f.refs, SimConfig::default());
-    let mut g = Game::new(&f.data, world, GameConfig::default());
+    let mut g = fnv_extender::new_game(&f.data, world, GameConfig::default());
     g.new_game();
     g.player_entered(Some(FormId(CELL)));
     g
@@ -121,6 +121,36 @@ fn wait(g: &mut Game, seconds: f64) {
 fn opened_container(g: &mut Game, r: FormId) -> bool {
     let v = g.default_activation(FormId::PLAYER_REF, r, true).unwrap();
     v.pointer("/result").and_then(Json::as_str) == Some("opened_container")
+}
+
+/// A co-op host's word to the guests: whoever threw an actor and whether it falls or lies
+/// already, the newest throw of each. Nothing is kept with nobody to tell (single player, a
+/// guest), of the player, of a refused knockdown or of one that throws nobody.
+#[test]
+fn throws_are_kept_for_the_other_players_only_while_there_are_any() {
+    let f = fixture();
+    let mut g = game(&f);
+    push(&mut g, Some(HERO_REF), THUG_REF, 10.0);
+    assert!(g.throws.is_none() && g.take_throws(true).is_empty(), "nobody to tell");
+    // Lying already: thrown again, and the last one counts.
+    push(&mut g, Some(HERO_REF), THUG_REF, 40.0);
+    g.knock_down(THUG_REF, None, [1.0, 2.0, 3.0]);
+    assert!(g.knock_down(HERO_REF, None, [4.0, 5.0, 6.0]));
+    g.knock_down(FormId::PLAYER_REF, None, [7.0; 3]);
+    push(&mut g, Some(HERO_REF), ROCK_REF, 10.0);
+    assert_eq!(g.take_throws(true).into_iter().collect::<Vec<_>>(), [(HERO_REF, [4.0, 5.0, 6.0]), (THUG_REF, [1.0, 2.0, 3.0])]);
+    assert!(g.take_throws(true).is_empty(), "told once");
+    g.knock_down(HERO_REF, None, [0.0; 3]);
+    assert!(g.take_throws(true).is_empty(), "it throws nobody");
+    assert_eq!(g.take_shove(THUG_REF), Some([1.0, 2.0, 3.0]), "the host's own body has its throw still");
+    push(&mut g, Some(HERO_REF), THUG_REF, 10.0);
+    assert!(g.push_actor_away(None, THUG_REF, 0.0));
+    assert_eq!(g.take_shove(THUG_REF), Some([0.0; 3]));
+    assert!(g.take_throws(true).is_empty(), "the final push replaced the launch here too");
+    // The last guest left.
+    g.take_throws(false);
+    push(&mut g, Some(HERO_REF), THUG_REF, 10.0);
+    assert!(g.throws.is_none());
 }
 
 #[test]
@@ -400,4 +430,59 @@ fn own_explosion_spares_player_and_optionally_non_hostiles() {
     // Dead actors are not spared.
     assert!(g.kill(ROCK_REF, None));
     assert!(!g.own_explosion_spares(ROCK_REF));
+}
+
+/// `THUG_REF` fighting the player, as a measured fight leaves it.
+fn thug_fights_player(g: &mut Game) {
+    use fnv_game::awareness::{State, Target};
+    let a = g.awareness.actors.entry(THUG_REF).or_default();
+    a.state = State::Combat;
+    a.fighting = Some(FormId::PLAYER_REF);
+    let target = Target { band: fnv_game::detection::Band::Detected, value: 100.0, at: [0.0; 3], detected: Some(0.0), hidden_since: None };
+    a.targets.insert(FormId::PLAYER_REF, target);
+}
+
+/// An enemy knocked down keeps its red compass mark and name until it is up and after
+/// (#10202), though it can attack no one meanwhile; a neutral one gets none.
+#[test]
+fn an_enemy_knocked_down_still_shows_as_one() {
+    let f = fixture();
+    let mut g = game(&f);
+    g.extra.entry(THUG_REF).or_default().actor_values.insert(fnv_game::actor_values::AGGRESSION, 2.0);
+    assert!(g.would_attack_player_in_view(THUG_REF));
+    push(&mut g, Some(HERO_REF), THUG_REF, 10.0);
+    push(&mut g, Some(THUG_REF), HERO_REF, 10.0);
+    assert!(g.is_out_cold(THUG_REF) && g.is_out_cold(HERO_REF));
+    assert!(!g.would_attack(THUG_REF, FormId::PLAYER_REF), "it cannot fight");
+    assert!(g.would_attack_player_in_view(THUG_REF));
+    assert!(!g.would_attack_player_in_view(HERO_REF), "a neutral one on the ground");
+    // Held down by a script as well, or dead: no enemy.
+    g.extra.get_mut(&THUG_REF).unwrap().unconscious = true;
+    assert!(!g.would_attack_player_in_view(THUG_REF));
+    g.extra.get_mut(&THUG_REF).unwrap().unconscious = false;
+    assert!(g.would_attack_player_in_view(THUG_REF));
+    g.kill(THUG_REF, None);
+    assert!(!g.would_attack_player_in_view(THUG_REF));
+}
+
+/// One out cold shows as an enemy only while its fight with the player goes on; one
+/// knocked down keeps the fight that nothing but the fight itself explains.
+#[test]
+fn an_enemy_out_cold_shows_as_one_only_while_its_fight_lasts() {
+    let f = fixture();
+    let mut g = game(&f);
+    g.extra.entry(THUG_REF).or_default().actor_values.insert(fnv_game::actor_values::AGGRESSION, 2.0);
+    thug_fights_player(&mut g);
+    assert!(g.knock_out(THUG_REF, Cause::Fatigue, None));
+    assert!(g.would_attack_player_in_view(THUG_REF), "still in combat");
+    g.awareness.actors.remove(&THUG_REF);
+    assert!(!g.would_attack_player_in_view(THUG_REF), "out cold, its fight over");
+
+    let mut g = game(&f);
+    g.extra.entry(THUG_REF).or_default().actor_values.insert(fnv_game::actor_values::AGGRESSION, 0.0);
+    thug_fights_player(&mut g);
+    assert!(g.knock_out(THUG_REF, Cause::KnockedDown, None));
+    assert!(g.would_attack_player_in_view(THUG_REF));
+    g.awareness.actors.remove(&THUG_REF);
+    assert!(!g.would_attack_player_in_view(THUG_REF));
 }

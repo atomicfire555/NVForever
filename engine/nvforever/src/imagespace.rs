@@ -43,7 +43,7 @@ use bevy::render::extract_component::{ComponentUniforms, DynamicUniformIndex, Ex
 use bevy::core_pipeline::prepass::ViewPrepassTextures;
 use bevy::render::render_resource::binding_types::{sampler, texture_2d, texture_depth_2d, texture_depth_2d_multisampled, uniform_buffer};
 use bevy::render::render_resource::{
-    BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, CachedRenderPipelineId, ColorTargetState, ColorWrites, FilterMode, FragmentState,
+    BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, CachedRenderPipelineId, ColorTargetState, ColorWrites, Extent3d, FilterMode, FragmentState,
     Operations, PipelineCache, RenderPassColorAttachment, RenderPassDescriptor, RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor,
     ShaderStages, ShaderType, TextureFormat, TextureSampleType,
 };
@@ -216,6 +216,9 @@ pub struct ScreenModifiers {
     /// What held the screen black when it was logged last ([`black_text`]); `None` while
     /// the picture is not black.
     black_shown: Option<String>,
+    /// What hides the world on the screen this frame ([`hidden_text`]), for the black the
+    /// intro leaves up until the opening hides the world itself ([`publish_hidden`]).
+    hidden: Option<String>,
     /// The HDR values on the screen now: the image space's (with the weather's adapters)
     /// and the same with the modifiers on it ([`ScreenModifiers::hdr_ratio`]).
     hdr: Option<(Hdr, Hdr)>,
@@ -350,6 +353,8 @@ impl Plugin for ImageSpacePlugin {
             .add_plugins(FullscreenMaterialPlugin::<ImageSpaceGrade>::default())
             // A modifier's sounds: before sfx plays them.
             .add_systems(Update, update_grade.after(crate::sky::update_sky).before(nvf_play::sfx::SfxSet))
+            .init_resource::<nvf_play::intro::WorldHidden>()
+            .add_systems(Update, publish_hidden.after(update_grade))
             .add_systems(PostUpdate, update_motion.after(bevy::transform::TransformSystems::Propagate).after(bevy::camera::CameraUpdateSystems))
             .add_systems(PostUpdate, tile_menu_blur)
             .add_systems(PostUpdate, readable_scene_depth);
@@ -490,7 +495,7 @@ struct DofSettings {
 
 impl DofSettings {
     fn read(sim: Option<&nvf_play::sim::SimState>) -> DofSettings {
-        let get = |name: &str, or: f32| sim.and_then(|s| s.forms.setting_f32(name)).unwrap_or(or);
+        let get = |name: &str, or: f32| sim.and_then(|s| s.world.setting_f32(name)).unwrap_or(or);
         DofSettings {
             vats_range: get("fVATSDOFRange", 500.0),
             vats_strength: get("fVATSDOFStrengthCap", 0.6),
@@ -512,9 +517,8 @@ fn engine_dof(s: &DofSettings, vats_grade: f32, vats_focus: Option<f32>, aim_ble
     let vats = vats_focus
         .filter(|_| vats_grade > 0.0 && s.vats_strength > 0.0)
         .map(|f| (Dof { strength: s.vats_strength * vats_grade, distance: 0.0, range: s.vats_range, use_target: true, flags: DOF_BACK }, f.max(0.0), "VATS"));
-    let sights = (aim_blend > 0.0 && s.sights_strength > 0.0).then(|| {
-        (Dof { strength: s.sights_strength * aim_blend, distance: s.sights_distance, range: s.sights_range, use_target: false, flags: 0 }, -1.0, "iron sights")
-    });
+    let sights = (aim_blend > 0.0 && s.sights_strength > 0.0)
+        .then_some((Dof { strength: s.sights_strength * aim_blend, distance: s.sights_distance, range: s.sights_range, use_target: false, flags: 0 }, -1.0, "iron sights"));
     let talk = talk.filter(|(blend, _)| *blend > 0.0).map(|(blend, f)| {
         (Dof { strength: TALK_DOF_STRENGTH * blend, distance: TALK_DOF_DISTANCE, range: TALK_DOF_RANGE, use_target: true, flags: DOF_BACK }, f.max(0.0), "dialogue")
     });
@@ -651,6 +655,30 @@ pub(crate) fn black_over(fade: [f32; 4], f: f32) -> [f32; 4] {
     let covered = a + (1.0 - a) * f;
     let keep = if covered > 0.0 { a * (1.0 - f) / covered } else { 0.0 };
     [fade[0] * keep, fade[1] * keep, fade[2] * keep, covered]
+}
+
+/// What hides the world on the screen, in words (`nvf_play::intro::WorldHidden`): a black
+/// screen (`black`, [`black_text`]'s answer), or a fade of any colour that covers the whole
+/// picture (the opening's WhiteISFX over MQ08AllBlackedOutISFX is white); `None` while
+/// anything of the world shows through. `modifiers` names the modifiers on the screen,
+/// asked only for a fade.
+fn hidden_text(fade: [f32; 4], black: Option<&str>, modifiers: impl FnOnce() -> Vec<String>) -> Option<String> {
+    if let Some(held) = black {
+        return Some(format!("a black screen ({held})"));
+    }
+    if fade[3] < 1.0 - BLACK_WITHIN {
+        return None;
+    }
+    let names = modifiers();
+    Some(if names.is_empty() { "a fade over the whole picture".to_string() } else { format!("a fade over the whole picture ({})", names.join(", ")) })
+}
+
+/// The grade's answer to the intro's black ([`ScreenModifiers::hidden`]).
+fn publish_hidden(mods: Res<ScreenModifiers>, hidden: Option<ResMut<nvf_play::intro::WorldHidden>>) {
+    let Some(mut hidden) = hidden else { return };
+    if hidden.0 != mods.hidden {
+        hidden.0.clone_from(&mods.hidden);
+    }
 }
 
 /// How near the grade must come to black to count as a black screen in [`black_text`].
@@ -796,7 +824,8 @@ pub(crate) fn update_grade(
     // A new game shows nothing of the world before its opening runs: until the scripts
     // have started the screen is white, as the opening's first modifier then holds it
     // [engineering choice: the script data loads while the room is already drawn].
-    if new_game.is_some() && script.as_deref().is_some_and(|s| s.rt.is_none() && s.off.is_none()) {
+    let own_white = new_game.is_some() && script.as_deref().is_some_and(|s| s.rt.is_none() && s.off.is_none());
+    if own_white {
         effect.fade = [1.0; 4];
     }
     // Sleeping fades the world to black under the menu (`nvf_play::wait`), and the dead
@@ -963,8 +992,20 @@ pub(crate) fn update_grade(
             Some(t) => info!("screen black: {t}"),
             None => info!("screen black: no longer"),
         }
-        mods.black_shown = held;
+        mods.black_shown = held.clone();
     }
+    // What hides the world, for the intro's black (`nvf_play::intro`, #8457): not the
+    // engine's own white above, which is gone the moment the scripts start, before the
+    // opening has put anything on the screen.
+    let hidden = if own_white {
+        None
+    } else {
+        hidden_text(g.fade.to_array(), held.as_deref(), || match &world {
+            Some(w) => forms.iter().map(|&f| mods.record(w, f).map_or_else(|| format!("{f:#010x}"), |m| m.edid.clone())).collect(),
+            None => Vec::new(),
+        })
+    };
+    mods.hidden = hidden;
     // A 3D scope's lens: a neutral grade with only the lens's modifiers on it.
     let lens = match &world {
         Some(w) if !mods.lens_held.is_empty() => {
@@ -1196,6 +1237,19 @@ fn readable_scene_depth(mut cams: Query<&mut Camera3d, With<ImageSpaceGrade>>) {
     }
 }
 
+/// The log line of what the depth of field reads (#10228), said when it changes.
+fn dof_reads_text(picture: Extent3d, depth: Extent3d, samples: u32, render: Option<UVec2>, main: bool) -> String {
+    format!(
+        "depth of field reads: picture {}x{}, {} depth {}x{} with {samples} samples a pixel, {}",
+        picture.width,
+        picture.height,
+        if main { "main" } else { "prepass" },
+        depth.width,
+        depth.height,
+        render.map_or("not upscaled".to_string(), |r| format!("upscaled from {}x{}", r.x, r.y))
+    )
+}
+
 /// Smear the picture by its motion while a motion blur is on, draw photo mode's lens blur
 /// while its Blur is up, then blur it across and down while a modifier blurs or a depth of
 /// field is on (a view without a depth prepass is not blurred).
@@ -1209,6 +1263,7 @@ pub(crate) fn blur_pass(
     device: Res<RenderDevice>,
     mut depth_shown: Local<Option<bool>>,
     mut expansion_shown: Local<bool>,
+    mut sizes_shown: Local<String>,
     mut ctx: RenderContext,
 ) {
     let (target, index, grade, ids, prepass, main_depth, upscaled) = view.into_inner();
@@ -1249,6 +1304,14 @@ pub(crate) fn blur_pass(
         (None, _) => main_depth.map(|d| &**d),
     };
     let Some(depth) = main_depth.or_else(|| prepass.depth_only_view().map(|d| &**d)) else { return };
+    // What a report of lines in the blur needs (#10228): the sizes, the samples and which depth.
+    if grade.dof.x != 0.0 {
+        let text = dof_reads_text(target.main_texture().size(), depth.texture().size(), depth.texture().sample_count(), upscaled.map(|p| p.render_size), main_depth.is_some());
+        if text != *sizes_shown {
+            info!("{text}");
+            *sizes_shown = text;
+        }
+    }
     let wanted = [smear, bokeh, bokeh, bokeh, blur, blur];
     let mut passes = Vec::with_capacity(wanted.len());
     for (id, on) in ids.0.iter().zip(wanted) {
@@ -1283,11 +1346,22 @@ pub(crate) fn blur_pass(
 #[cfg(test)]
 mod tests {
     use super::{
-        apply_preset_tint, black_over, black_text, bokeh_text, dof_text, effective_grade_base, engine_dof, graded, motion_blur, motion_frames, split_tone_uniforms,
+        apply_preset_tint, black_over, black_text, bokeh_text, dof_reads_text, hidden_text, dof_text, Extent3d, effective_grade_base, engine_dof, graded, motion_blur, motion_frames, split_tone_uniforms,
         tile_menu_blur, tile_menu_blur_text, DofSettings, Hdr, ImageSpaceGrade, LensGrade, ScreenEffect, TileMenuBlur, MOTION_EXPOSURE, PIPBOY_BLUR, TALK_DOF_DISTANCE,
         TALK_DOF_RANGE, TALK_DOF_STRENGTH, WAIT_MENU_BLUR,
     };
     use bevy::prelude::*;
+
+    /// #10228: the log line names what a report of lines in the blur needs.
+    #[test]
+    fn the_log_names_what_the_depth_of_field_reads() {
+        let size = |width, height| Extent3d { width, height, depth_or_array_layers: 1 };
+        assert_eq!(dof_reads_text(size(1280, 800), size(1280, 800), 4, None, true), "depth of field reads: picture 1280x800, main depth 1280x800 with 4 samples a pixel, not upscaled");
+        assert_eq!(
+            dof_reads_text(size(1280, 800), size(1280, 800), 1, Some(UVec2::new(853, 533)), false),
+            "depth of field reads: picture 1280x800, prepass depth 1280x800 with 1 samples a pixel, upscaled from 853x533"
+        );
+    }
 
     /// `imagespace_blur.wesl` `depth_texel`: the texel of the bound depth at the picture's point
     /// `uv`, across the whole texture.
@@ -1731,6 +1805,18 @@ mod tests {
         // Half black over a half white fade: three quarters covered, a third of it white.
         let [r, _, _, a] = black_over([1.0, 1.0, 1.0, 0.5], 0.5);
         assert!((a - 0.75).abs() < 1e-6 && (r - 1.0 / 3.0).abs() < 1e-6, "{r} {a}");
+    }
+
+    #[test]
+    fn the_world_is_hidden_by_a_black_screen_or_a_fade_over_the_whole_picture() {
+        let opening = || vec!["WhiteISFX".to_string(), "MQ08AllBlackedOutISFX".to_string()];
+        assert_eq!(hidden_text([0.0; 4], None, Vec::new), None, "nothing on the screen: the world shows");
+        assert_eq!(hidden_text([1.0, 1.0, 1.0, 0.9], None, opening), None, "a fade the world shows through");
+        // The opening: white over a picture at no brightness, which is not a black screen.
+        assert_eq!(black_text([1.0, 1.0, 1.0, 1.0], 0.0, opening, 0.0, 0.0), None);
+        assert_eq!(hidden_text([1.0, 1.0, 1.0, 1.0], None, opening).as_deref(), Some("a fade over the whole picture (WhiteISFX, MQ08AllBlackedOutISFX)"));
+        assert_eq!(hidden_text([0.2, 0.3, 0.4, 1.0], None, Vec::new).as_deref(), Some("a fade over the whole picture"));
+        assert_eq!(hidden_text([0.0; 4], Some("held by the sleep fade (1.00)"), Vec::new).as_deref(), Some("a black screen (held by the sleep fade (1.00))"));
     }
 
     #[test]

@@ -102,6 +102,8 @@ pub struct McmJsonVar {
     pub num_var: Option<String>,
     /// Default numeric value.
     pub default: f64,
+    /// True when the JSON entry explicitly provided a finite `"default"` value.
+    pub has_default: bool,
 }
 
 /// Optional change callback (`call`) invoked after a setting is modified [hypothesis].
@@ -125,6 +127,16 @@ pub struct McmJsonOption {
     pub strings: Vec<String>,
     pub vars: Vec<McmJsonVar>,
     pub call: Option<McmJsonCall>,
+}
+
+impl McmJsonOption {
+    /// Explicit finite numeric default declared on the option's primary variable binding, if any.
+    pub fn explicit_default(&self) -> Option<f64> {
+        self.vars
+            .first()
+            .filter(|v| v.has_default && v.default.is_finite())
+            .map(|v| v.default)
+    }
 }
 
 /// One submenu (`submenus.<id>`) in a `Data/MCM/*.json` file [hypothesis].
@@ -191,14 +203,13 @@ fn json_f64(v: Option<&Json>, default: f64) -> f64 {
     if raw.is_finite() { raw } else { default }
 }
 
-fn json_version_str(v: Option<&Json>) -> Option<String> {
+// Only an omitted version permits a presence-only requirement [design].
+fn json_version_str(v: Option<&Json>) -> Result<Option<String>, String> {
     match v {
-        Some(Json::String(s)) => {
-            let t = s.trim();
-            (!t.is_empty()).then(|| t.to_owned())
-        }
-        Some(Json::Number(n)) => Some(n.to_string()),
-        _ => None,
+        None => Ok(None),
+        Some(Json::String(s)) if !s.trim().is_empty() => Ok(Some(s.trim().to_owned())),
+        Some(Json::Number(n)) => Ok(Some(n.to_string())),
+        _ => Err("invalid requirement version".into()),
     }
 }
 
@@ -228,10 +239,10 @@ pub fn parse_mcm_json(json_text: &str, translations: &BTreeMap<String, String>) 
             let kind = r.get("type").and_then(Json::as_str).unwrap_or("");
             match kind.to_ascii_lowercase().as_str() {
                 "dll" => {
-                    if let Some(f) = json_str(r.get("file")).or_else(|| json_str(r.get("name"))) {
-                        let min_version = json_version_str(r.get("version"));
-                        requirements.push(McmJsonRequirement::Dll { file: f, min_version });
-                    }
+                    let file = json_str(r.get("file")).or_else(|| json_str(r.get("name")))
+                        .ok_or("missing DLL requirement name")?;
+                    let min_version = json_version_str(r.get("version"))?;
+                    requirements.push(McmJsonRequirement::Dll { file, min_version });
                 }
                 "file" => {
                     if let Some(f) = json_str(r.get("file")) {
@@ -244,7 +255,7 @@ pub fn parse_mcm_json(json_text: &str, translations: &BTreeMap<String, String>) 
                     }
                 }
                 "nvse" => {
-                    let v = json_version_str(r.get("version")).unwrap_or_default();
+                    let v = json_version_str(r.get("version"))?.unwrap_or_default();
                     requirements.push(McmJsonRequirement::Nvse(v));
                 }
                 _ => {}
@@ -360,6 +371,9 @@ pub fn parse_mcm_json(json_text: &str, translations: &BTreeMap<String, String>) 
                                 ui_trait: json_str(vo.get("uiTrait")),
                                 num_var: json_str(vo.get("numVar")),
                                 default: json_f64(vo.get("default"), 0.0),
+                                has_default: vo
+                                    .get("default")
+                                    .is_some_and(|v| json_f64_raw(Some(v), f64::NAN).is_finite()),
                             });
                         }
                     }
@@ -519,16 +533,20 @@ const SUPPORTED_NVSE_VERSION: (u32, u32, u32) = (6, 4, 9);
 /// Parse an NVSE version string (`"6"`, `"6.3"`, `"6.49"`, `"6.4.9"`) and verify that
 /// NVForever's reported xNVSE `6.4.9` satisfies it [design].
 pub fn nvse_version_satisfied(raw: &str) -> bool {
-    let trimmed = raw.trim().trim_matches('"').trim_start_matches(['v', 'V']);
+    let trimmed = raw.trim();
     if trimmed.is_empty() {
         return true;
     }
+    let trimmed = trimmed.strip_prefix(['v', 'V']).unwrap_or(trimmed);
     let parts: Vec<&str> = trimmed.split('.').collect();
     if parts.is_empty() || parts.len() > 3 {
         return false;
     }
     let mut nums = [0u32; 3];
     for (i, part) in parts.iter().enumerate() {
+        if !part.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
         let Ok(n) = part.parse::<u32>() else {
             return false;
         };
@@ -543,48 +561,31 @@ pub fn nvse_version_satisfied(raw: &str) -> bool {
     SUPPORTED_NVSE_VERSION >= req
 }
 
-/// Support status of an extender DLL in NVForever [design].
-///
-/// Separates plugins with an observed/known numeric version from plugins whose presence
-/// NVForever implements (`fnv_script::vm::jip::PLUGINS`, `UNOBSERVED_VERSION`) without an
-/// observed version number. Versioned requirements (`version: Some(_)`) are rejected for
-/// `PresentUnversioned` plugins rather than spoofing an unbounded version.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum PluginSupport {
-    Versioned(f64),
-    PresentUnversioned,
-}
+pub use fnv_script::vm::PluginSupport;
 
-/// Resolve a DLL requirement filename (with or without path or `.dll` suffix) against
-/// NVForever's actual implemented extender plugins (`nvse_plugins::DLLS` and
-/// `fnv_script::vm::jip::PLUGINS`). Unknown or unsupported DLLs return `None` [design].
+/// Native requirements accept registered names and DLL paths. Keep the game-dependent
+/// MCM shim distinct from the registered MCM Extensions plugin [design].
 pub fn supported_dll(g: &Game<'_>, raw_name: &str) -> Option<PluginSupport> {
-    let norm = raw_name.trim().replace('\\', "/");
-    let file = norm.rsplit('/').next().unwrap_or(&norm);
-    let stem = file
-        .strip_suffix(".dll")
-        .or_else(|| file.strip_suffix(".DLL"))
-        .unwrap_or(file)
-        .to_ascii_lowercase();
-    match stem.as_str() {
-        "jip_nvse" => Some(PluginSupport::Versioned(57.30)),
-        "johnnyguitar" | "johnnyguitarnvse" => Some(PluginSupport::Versioned(528.0)),
-        "showoffnvse" | "showoff_nvse" => Some(PluginSupport::Versioned(184.0)),
-        "knvse" => Some(PluginSupport::Versioned(37.0)),
+    let file = raw_name.trim().rsplit(['/', '\\']).next()?.to_ascii_lowercase();
+    let stem = file.strip_suffix(".dll").unwrap_or(&file);
+    match stem {
         "mcm" => crate::mcm_shim::effective_mcm_mod_index(g)
             .map(|_| PluginSupport::Versioned(crate::mcm_shim::MCM_VERSION_VALUE)),
         "nvse_1_4" | "nvse_steam_loader" => Some(PluginSupport::Versioned(6.49)),
-        "nvse_stewie_tweaks" | "stewie_tweaks" => Some(PluginSupport::Versioned(975.0)),
-        "ui_organizer" | "uio" => Some(PluginSupport::PresentUnversioned),
-        "supnvse" | "sup_nvse" => Some(PluginSupport::PresentUnversioned),
-        "climatecontrol" => Some(PluginSupport::PresentUnversioned),
-        "anhnvse" => Some(PluginSupport::PresentUnversioned),
-        "improvedconsole" => Some(PluginSupport::Versioned(3.0)),
-        "nvse_engine_optimizations" => Some(PluginSupport::Versioned(100.0)),
-        "highreslocalmaps" => Some(PluginSupport::Versioned(12.0)),
-        "ttw_nvse" => Some(PluginSupport::Versioned(1.0)),
-        _ => None,
+        _ => fnv_script::vm::plugin_support(stem)
+            .or_else(|| g.dynamic_plugin_version(stem).map(PluginSupport::Versioned)),
     }
+}
+
+/// Accept a nonnegative integer or decimal with one optional version prefix [design].
+fn dll_minimum(raw: &str) -> Option<f64> {
+    let raw = raw.trim();
+    let digits = raw.strip_prefix(['v', 'V']).unwrap_or(raw);
+    let valid = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    if !digits.split('.').all(valid) {
+        return None;
+    }
+    digits.parse::<f64>().ok().filter(|v| v.is_finite())
 }
 
 /// Check whether a JSON mod's `requirements[]` are satisfied against the active `Game`
@@ -619,10 +620,10 @@ pub fn requirements_met(
                     let PluginSupport::Versioned(have) = support else {
                         return false;
                     };
-                    let Ok(need) = req_ver.trim().trim_start_matches(['v', 'V']).parse::<f64>() else {
+                    let Some(need) = dll_minimum(req_ver) else {
                         return false;
                     };
-                    if !need.is_finite() || have < need {
+                    if have < need {
                         return false;
                     }
                 }
@@ -790,9 +791,28 @@ pub fn read_ini_f64(path: &Path, section_key: &str) -> Option<f64> {
 /// [`std::io::ErrorKind::NotFound`] is treated as a new empty file; all other read errors
 /// are returned without modifying `path` [design].
 pub fn write_ini_f64(path: &Path, section_key: &str, value: f64, decimals: u8) -> std::io::Result<()> {
+    let game_root = crate::mod_files::data_dir().and_then(|d| d.parent().map(Path::to_path_buf));
+    write_ini_f64_checked(path, section_key, value, decimals, game_root.as_deref())
+}
+
+/// Write or update a numeric INI setting, refusing writes inside `game_root` (in addition to
+/// any remembered game install or original user folder) via [`fnv_install::guard_write`] so
+/// `..` segments and Windows case differences are checked consistently [design].
+pub(crate) fn write_ini_f64_checked(
+    path: &Path,
+    section_key: &str,
+    value: f64,
+    decimals: u8,
+    game_root: Option<&Path>,
+) -> std::io::Result<()> {
     let Some((section, key)) = section_key.split_once(':') else {
         return Ok(());
     };
+    let synthetic_game = game_root.map(|r| fnv_install::GameInstall {
+        root: r.to_path_buf(),
+        data: r.join("Data"),
+    });
+    fnv_install::guard_write(path, synthetic_game.as_ref()).map_err(std::io::Error::other)?;
     let section = section.trim();
     let key = key.trim();
     let formatted = if decimals == 0 && (value - value.round()).abs() < 1e-6 {
@@ -911,7 +931,9 @@ pub fn write_ini_f64(path: &Path, section_key: &str, value: f64, decimals: u8) -
     for line in lines {
         out.extend_from_slice(&line);
     }
-    std::fs::write(path, out)
+    std::fs::write(path, out)?;
+    crate::mod_files::files_changed();
+    Ok(())
 }
 
 /// Read the current value of an MCM Extender JSON option from its primary variable binding.
@@ -934,6 +956,20 @@ pub fn read_option_value_cached(
     config_dir: Option<&Path>,
     cache: &mut IniCache,
 ) -> f64 {
+    read_option_value_cached_with_fallback(g, save_file, opt, config_dir, None, cache)
+}
+
+/// Read the current value of an MCM Extender JSON option, checking NVForever's writable
+/// `config_dir` first and falling back read-only to `fallback_config_dir` (e.g. the game's
+/// `Data/Config`) when no override exists yet [design: `docs/design/install-layout.md`].
+pub fn read_option_value_cached_with_fallback(
+    g: &Game<'_>,
+    save_file: Option<&str>,
+    opt: &McmJsonOption,
+    config_dir: Option<&Path>,
+    fallback_config_dir: Option<&Path>,
+    cache: &mut IniCache,
+) -> f64 {
     let Some(var) = opt.vars.first() else {
         return 0.0;
     };
@@ -954,10 +990,12 @@ pub fn read_option_value_cached(
             }
         }
     }
-    if let (Some(dir), Some(ini_key)) = (config_dir, &var.config_ini) {
-        if let Some(path) = ini_target_path(dir, save_file, var) {
-            if let Some(v) = cache.read_f64(&path, ini_key) {
-                return v;
+    if let Some(ini_key) = &var.config_ini {
+        for dir in [config_dir, fallback_config_dir].into_iter().flatten() {
+            if let Some(path) = ini_target_path(dir, save_file, var) {
+                if let Some(v) = cache.read_f64(&path, ini_key) {
+                    return v;
+                }
             }
         }
     }
@@ -1211,6 +1249,8 @@ mod tests {
         assert!(!nvse_version_satisfied("6.5.0"));
         assert!(!nvse_version_satisfied("7.0"));
         assert!(!nvse_version_satisfied("not-a-version"));
+        assert!(!nvse_version_satisfied("vv6"));
+        assert!(!nvse_version_satisfied("+6"));
     }
 
     #[test]
@@ -1270,6 +1310,7 @@ mod tests {
             ui_trait: None,
             num_var: None,
             default: 0.0,
+            has_default: false,
         };
 
         // Safe relative names (including subfolders with `/` or `\`) are accepted.
@@ -1390,6 +1431,34 @@ mod tests {
         assert_eq!(cache.read_f64(&ini_path, "Main:fTarget"), Some(12.75));
         assert_eq!(cache.load_count(), 1);
 
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn write_ini_f64_refuses_game_folder() {
+        let tmp = std::env::temp_dir().join(format!("nvf-mcm-guard-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let data = tmp.join("Data");
+        let cfg = data.join("Config");
+        std::fs::create_dir_all(&cfg).unwrap();
+        let target = cfg.join("DemoMenu.ini");
+        std::fs::write(&target, "[General]\nValue=1\n").unwrap();
+
+        let res = write_ini_f64_checked(&target, "General:Value", 9.0, 0, Some(&tmp));
+        assert!(res.is_err(), "write_ini_f64_checked must refuse paths inside the game folder");
+
+        let traversal = cfg.join("..").join("Config").join("DemoMenu.ini");
+        let res_dotdot = write_ini_f64_checked(&traversal, "General:Value", 9.0, 0, Some(&tmp));
+        assert!(res_dotdot.is_err(), "write_ini_f64_checked must refuse unnormalized .. paths inside the game folder");
+
+        #[cfg(windows)]
+        {
+            let diff_case = tmp.join("data").join("config").join("demomenu.ini");
+            let res_case = write_ini_f64_checked(&diff_case, "General:Value", 9.0, 0, Some(&tmp));
+            assert!(res_case.is_err(), "write_ini_f64_checked must refuse case-variant paths inside the game folder");
+        }
+
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "[General]\nValue=1\n");
         let _ = std::fs::remove_dir_all(&tmp);
     }
 

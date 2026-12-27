@@ -15,6 +15,7 @@
 //! Log: `destroyed: <ref> drawn with <model> (destruction stage <n>)`, `… drawn intact
 //! again`; `damage stage: <ref> shape <name> shown/hidden at model stage <n>`.
 
+use fnv_extender::traits::*;
 use crate::world::{base_object_with_model, ref_affine, spawn_model, CellEntity, Streamer, WorldData};
 use bevy::math::Affine3A;
 use bevy::prelude::*;
@@ -47,8 +48,10 @@ pub struct DestroyedPlugin;
 impl Plugin for DestroyedPlugin {
     fn build(&self, app: &mut App) {
         // After the full-detail ring streams its cells and before fade_ring gives its
-        // cells' new meshes their range (#5047).
-        app.add_systems(Update, (staged_shapes, swap_models).after(crate::world::stream).after(crate::full_detail::stream).before(crate::full_detail::fade_ring));
+        // cells' new meshes their range (#5047). The swap comes after the intact model's
+        // smoke is switched off: the look that finds the wreck can fall in the very frame
+        // the stage changes, and the model would go with its smoke still on (#10204).
+        app.add_systems(Update, (staged_shapes, swap_models.after(crate::particles::staged_addons)).after(crate::world::stream).after(crate::full_detail::stream).before(crate::full_detail::fade_ring));
     }
 }
 
@@ -91,7 +94,7 @@ fn swap_models(
     *wait = LOOK_EVERY;
     let Some(game) = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game) else { return };
     let mut want: HashMap<u32, String> = game.damaged_refs().filter_map(|r| game.destruction_model(r).map(|m| (r.0, m.to_string()))).collect();
-    // SetRefrModelPath's models (`fnv_game::nvse_jip14`), before a destruction stage's.
+    // SetRefrModelPath's models (`fnv_extender::nvse_jip14`), before a destruction stage's.
     for (r, m) in game.ref_models() {
         if let Some(m) = m {
             want.insert(r.0, m.clone());

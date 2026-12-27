@@ -63,7 +63,7 @@ pub const AMBER_RGB: [u8; 3] = [255, 182, 66];
 static HUD_RGB: AtomicU32 = AtomicU32::new(pack(AMBER_RGB));
 static PIPBOY_RGB: AtomicU32 = AtomicU32::new(pack(AMBER_RGB));
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 std::thread_local! {
     static TEST_COLOURS: std::cell::Cell<Option<([u8; 3], [u8; 3])>> =
         const { std::cell::Cell::new(None) };
@@ -71,8 +71,8 @@ std::thread_local! {
 
 /// Isolate authored palette changes from other test apps.
 /// Systems that consume the override must run on this thread.
-#[cfg(test)]
-pub(crate) fn colours_at(hud: [u8; 3], pipboy: [u8; 3]) -> impl Drop {
+#[cfg(any(test, feature = "test-support"))]
+pub fn colours_at(hud: [u8; 3], pipboy: [u8; 3]) -> impl Drop {
     struct Restore(Option<([u8; 3], [u8; 3])>);
     impl Drop for Restore {
         fn drop(&mut self) {
@@ -92,7 +92,7 @@ fn unpack(v: u32) -> [u8; 3] {
 
 /// The HUD's and the menus' colour.
 pub fn hud_rgb() -> [u8; 3] {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Some((hud, _)) = TEST_COLOURS.get() {
         return hud;
     }
@@ -100,7 +100,7 @@ pub fn hud_rgb() -> [u8; 3] {
 }
 
 pub fn set_hud_rgb(rgb: [u8; 3]) {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Some((_, pipboy)) = TEST_COLOURS.get() {
         TEST_COLOURS.set(Some((rgb, pipboy)));
         return;
@@ -110,7 +110,7 @@ pub fn set_hud_rgb(rgb: [u8; 3]) {
 
 /// The Pip-Boy screens' colour.
 pub fn pipboy_rgb() -> [u8; 3] {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Some((_, pipboy)) = TEST_COLOURS.get() {
         return pipboy;
     }
@@ -118,7 +118,7 @@ pub fn pipboy_rgb() -> [u8; 3] {
 }
 
 pub fn set_pipboy_rgb(rgb: [u8; 3]) {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Some((hud, _)) = TEST_COLOURS.get() {
         TEST_COLOURS.set(Some((hud, rgb)));
         return;
@@ -503,9 +503,33 @@ pub fn font_units(units: f32) -> FontSize {
 static VIEW_PX: AtomicU32 = AtomicU32::new(0);
 static VIEW_SCALE: AtomicU32 = AtomicU32::new(0x3F80_0000);
 
+#[cfg(any(test, feature = "test-support"))]
+std::thread_local! {
+    static TEST_VIEW: std::cell::Cell<Option<(f32, f32)>> = const { std::cell::Cell::new(None) };
+}
+
+/// Until the guard drops, this thread has a view size of its own ([`view_px`]), which
+/// [`follow_view`] on this thread keeps: another test app's window does not make this one's
+/// menus draw again. The app's systems must run on this thread.
+#[cfg(any(test, feature = "test-support"))]
+pub fn view_at(px: f32, scale: f32) -> impl Drop {
+    struct Restore(Option<(f32, f32)>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            TEST_VIEW.set(self.0);
+        }
+    }
+    Restore(TEST_VIEW.replace(Some((px, scale))))
+}
+
 /// Keep the view's size for [`line`].
 pub fn follow_view(windows: Query<&Window, With<bevy::window::PrimaryWindow>>) {
     if let Ok(w) = windows.single() {
+        #[cfg(any(test, feature = "test-support"))]
+        if TEST_VIEW.get().is_some() {
+            TEST_VIEW.set(Some((w.physical_height() as f32, w.scale_factor().max(0.01))));
+            return;
+        }
         VIEW_PX.store((w.physical_height() as f32).to_bits(), Ordering::Relaxed);
         VIEW_SCALE.store(w.scale_factor().max(0.01).to_bits(), Ordering::Relaxed);
     }
@@ -517,7 +541,7 @@ pub fn follow_view(windows: Query<&Window, With<bevy::window::PrimaryWindow>>) {
 /// apart [observed: playtest screenshots, 2026-11-27]. With a whole width a line's two
 /// edges round alike wherever it stands.
 pub fn line(units: f32) -> Val {
-    let (h, sf) = (f32::from_bits(VIEW_PX.load(Ordering::Relaxed)), f32::from_bits(VIEW_SCALE.load(Ordering::Relaxed)));
+    let (h, sf) = view_px();
     if h <= 0.0 {
         return u(units);
     }
@@ -527,6 +551,10 @@ pub fn line(units: f32) -> Val {
 /// The view's height in physical pixels as [`follow_view`] last saw it (0 before), and its
 /// physical pixels to a logical one.
 pub fn view_px() -> (f32, f32) {
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(view) = TEST_VIEW.get() {
+        return view;
+    }
     (f32::from_bits(VIEW_PX.load(Ordering::Relaxed)), f32::from_bits(VIEW_SCALE.load(Ordering::Relaxed)))
 }
 
@@ -1528,6 +1556,15 @@ pub(crate) fn needs_cjk_line(face: &Face, line: &Line) -> bool {
     crate::cjk_font::enabled() && line.glyphs.iter().any(|g| face.font.needs_cjk_fallback(g.ch))
 }
 
+/// Whether an outline font draws a letter of the line, the face having no picture for it.
+pub(crate) fn needs_outline_line(face: &Face, line: &Line) -> bool {
+    line.glyphs.iter().any(|g| outline(face, g).is_some()) || needs_cjk_line(face, line)
+}
+
+fn outline(face: &Face, placed: &fnv_font::Placed) -> Option<(crate::cjk_font::GlyphKey, std::sync::Arc<crate::cjk_font::Raster>)> {
+    crate::cjk_font::lookup(face.font.placed_outline(placed)?, face.font.size, face.font.bold_outlines())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_marked(
     p: &mut ChildSpawnerCommands,
@@ -1556,7 +1593,7 @@ fn draw_marked(
         });
         return;
     }
-    if !needs_cjk_line(face, line) {
+    if !needs_outline_line(face, line) {
         set_bevy_line(p, face, line.text_spaced(&face.font), x, base, color, mark);
         return;
     }
@@ -1583,12 +1620,13 @@ fn draw_marked(
     let shift = face.vector.as_ref().map_or(0.0, |v| v.shift);
     for &placed in &line.glyphs {
         let mut native = placed;
+        if let Some((key, glyph)) = outline(face, &placed) {
+            flush(p, &mut run, start);
+            let place = face.font.outline_place(placed.ch, glyph.metrics);
+            set_cjk_glyph(p, key, glyph, place, x + shift + placed.x, base, 1.0, color, mark.clone(), halo);
+            continue;
+        }
         if face.font.needs_cjk_fallback(placed.ch) {
-            if let Some((key, glyph)) = crate::cjk_font::lookup(placed.ch, face.font.size) {
-                flush(p, &mut run, start);
-                set_cjk_glyph(p, key, glyph, x + shift + placed.x, base, 1.0, color, mark.clone(), halo);
-                continue;
-            }
             native.ch = '?';
         }
         if run.glyphs.is_empty() {
@@ -1660,7 +1698,7 @@ pub fn dark_ink(color: Color) -> bool {
 }
 
 /// Draw one bitmap glyph starting at `x` and standing on `base`. Its offsets and ink
-/// are in the face's units multiplied by `scale`. A missing CJK glyph can use an outline
+/// are in the face's units multiplied by `scale`. A missing glyph can use an outline
 /// atlas entry with precisely the metrics used in layout.
 #[allow(clippy::too_many_arguments)]
 pub fn set_glyph(
@@ -1688,11 +1726,10 @@ fn set_bitmap_glyph(
     mark: impl Bundle,
     halo: Option<Entity>,
 ) {
-    if face.font.needs_cjk_fallback(placed.ch) {
-        if let Some((key, glyph)) = crate::cjk_font::lookup(placed.ch, face.font.size) {
-            set_cjk_glyph(p, key, glyph, x, base, scale, color, mark, halo);
-            return;
-        }
+    if let Some((key, glyph)) = outline(face, placed) {
+        let place = face.font.outline_place(placed.ch, glyph.metrics);
+        set_cjk_glyph(p, key, glyph, place, x, base, scale, color, mark, halo);
+        return;
     }
     let Some((image, size)) = &face.image else {
         return;
@@ -1732,6 +1769,7 @@ fn set_cjk_glyph(
     p: &mut ChildSpawnerCommands,
     key: crate::cjk_font::GlyphKey,
     raster: std::sync::Arc<crate::cjk_font::Raster>,
+    g: fnv_font::Glyph,
     x: f32,
     base: f32,
     scale: f32,
@@ -1739,7 +1777,6 @@ fn set_cjk_glyph(
     mark: impl Bundle,
     halo: Option<Entity>,
 ) {
-    let g = raster.metrics;
     if !g.drawn() {
         return;
     }
@@ -2433,6 +2470,28 @@ pub(crate) mod tests {
         assert_eq!(slot_font_path(21, &extra).as_deref(), Some("textures\\fonts\\mapmo_hud_caps_font.fnt"));
         assert_eq!(slot_font_path(22, &extra).as_deref(), Some("textures\\fonts\\override_22.fnt"));
         assert_eq!(slot_font_path(42, &extra), None);
+    }
+}
+
+#[cfg(test)]
+mod view_at_tests {
+    use super::*;
+
+    /// A thread's own view: its app's window sets it, no other thread sees it, and it ends
+    /// with the guard (#10210).
+    #[test]
+    fn a_threads_own_view_follows_its_window_and_stays_its_own() {
+        let own = |v: (f32, f32)| v.0 == 4321.0 || v.0 == 8642.0;
+        {
+            let _view = view_at(4321.0, 1.0);
+            assert_eq!(view_px(), (4321.0, 1.0));
+            let mut app = App::new();
+            app.world_mut().spawn((Window { resolution: bevy::window::WindowResolution::new(100, 8642), ..default() }, bevy::window::PrimaryWindow));
+            bevy::ecs::system::RunSystemOnce::run_system_once(app.world_mut(), follow_view).unwrap();
+            assert_eq!(view_px(), (8642.0, 1.0));
+            assert!(!own(std::thread::spawn(view_px).join().unwrap()));
+        }
+        assert!(!own(view_px()));
     }
 }
 

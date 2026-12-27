@@ -67,7 +67,8 @@ open and close the runtime's menu), plus `--new-game` in `engine/nvforever/src/m
      including ScriptEffectStart/Update/Finish of effect scripts (scripts.md §7.6).
    - **The player's cell** (`RefState::cell`, kept by `player.rs`): when it changes,
      `Game::player_entered` loads it (the 5×5 grid outdoors [hypothesis, scripts.md
-     §7.2]) and the scripted references now in newly loaded cells get OnLoad, chosen as
+     §7.2]) and the scripted references now in newly loaded cells get OnLoad (not again in a
+     cell still kept since the player left it, scripts.md §7.2.1), chosen as
      `Game::active_refs` chooses those whose GameMode blocks run: a reference moved or
      created there runs it with that cell, and one moved away does not run it with the cell
      it was placed in [design: `Game::scripted_refs_in`; hypothesis: that the original
@@ -146,8 +147,9 @@ CollisionMarker references only), so the test is geometric, once per frame. Roun
 follows docs/spec-notes/level-design.md §11.2 T1–T3:
 
 - **Who** [documented, T1]: any actor, not only the player: the player and every
-  present, living NPC and creature (ACHR, ACRE) of the loaded cells (and actors a script
-  moved there), at the simulation's position (placed NPCs have no AI movement yet, so
+  present, living NPC and creature (ACHR, ACRE) standing in the loaded cells now, wherever
+  it was placed and whether or not it has a script of its own (#9861,
+  docs/spec-notes/trigger-occupancy.md §4), at the simulation's position (placed NPCs have no AI movement yet, so
   they stand where they were placed). The subject and the action reference are the
   actor; the runtime matches a block parameter (`Begin OnTriggerEnter player`, as both
   opening triggers have) against the subject, so such a block runs only for the
@@ -281,7 +283,7 @@ finished":
   containers. At 5 s the pre-order packs' quest adds 150 items (one line, "19 items
   added (150 in all)") with four message boxes; Old World Blues, Honest Hearts and
   Lonesome Road show their two boxes each, set their MQ00 stage 10 and display objective
-  10 ("Objective: Investigate the midnight showing at the Mojave Drive-in." …) and
+  10 (shown on screen as an objective) and
   enable their radio references; Gun Runners' Arsenal's boxes at 20 s. 48 OnLoad blocks
   ran as the 25 cells loaded. Script time 0.23–0.25 ms per frame on average, longest
   1.4–2.4 ms (about 2,260–2,560 frames). The unhandled calls are mostly two per-frame
@@ -306,7 +308,7 @@ finished":
 - **Freeside → Strip gate** 0x00116425 (`--world FreesideWorld --cell=-2,-3 --play`,
   `NVF_PLAY_TEST_NEAR=00116425`, 24 s): the layer4-play.md open item. E at 9 s runs the
   gate's OnActivate (SCPT 0x00119787); without a passport it calls `Activate` and the
-  default action says "Gate is locked (requires a key)". The aid sets
+  default action says that the gate is locked and needs a key. The aid sets
   `VFreeformFreeside.PlayerPassport` to 1 (the stand-in for the Securitron's dialogue);
   the gate's GameMode unlocks it (the prompt turns from "Locked (requires a key)" to
   "Open: The Strip"). E at 15 s: OnActivate starts the Strip quests, then `Activate`

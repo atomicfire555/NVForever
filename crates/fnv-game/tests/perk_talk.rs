@@ -387,7 +387,7 @@ fn fixture() -> Fixture {
 
 fn game(f: &Fixture) -> Game<'_> {
     let world = World::new(&f.forms, &f.refs, SimConfig::default());
-    let mut g = Game::new(&f.data, world, GameConfig { strict: true, ..GameConfig::default() });
+    let mut g = fnv_extender::new_game(&f.data, world, GameConfig { strict: true, ..GameConfig::default() });
     g.new_game();
     g.player_entered(Some(FormId(CELL)));
     g
@@ -427,8 +427,8 @@ fn activate_entries_are_read() {
 }
 
 /// Devour is offered on a corpse to a player with the perk; picking it runs the perk's
-/// script on the corpse: the player in the act for a while, the corpse eaten when it is
-/// over; it is not offered again; the default action is the last button.
+/// script on the corpse: the player in the act for 8.5 s, the corpse eaten from its start
+/// on; it is not offered again; the default action is the last button.
 #[test]
 fn cannibal_devours_a_corpse() {
     let f = fixture();
@@ -446,11 +446,14 @@ fn cannibal_devours_a_corpse() {
     assert!(matches!(picked, Some(Picked::Choice(ref c)) if c.label == "Devour"));
     assert_eq!(g.menu, None);
     no_errors(&g);
-    // Eaten when the act is over (capture ac4: still 0 while it lasts).
-    assert_eq!(call(&mut g, victim, OP_HAS_BEEN_EATEN, &[]), 0.0);
+    // Eaten from the start (capture p52l_cannibal_ai_on_9523).
+    assert_eq!(call(&mut g, victim, OP_HAS_BEEN_EATEN, &[]), 1.0);
     assert_eq!(call(&mut g, P, OP_GET_CANNIBAL, &[]), 1.0);
     assert!(g.activate_choices(victim).is_empty(), "not offered during the act");
-    g.time += 10.0;
+    g.time += 8.4;
+    g.tick();
+    assert_eq!(call(&mut g, P, OP_GET_CANNIBAL, &[]), 1.0, "the act outlasts the 7.667 s clip");
+    g.time += 0.2;
     g.tick();
     assert_eq!(call(&mut g, P, OP_GET_CANNIBAL, &[]), 0.0);
     assert_eq!(call(&mut g, victim, OP_HAS_BEEN_EATEN, &[]), 1.0);
@@ -571,6 +574,43 @@ fn a_talking_activator_with_no_actor_set_speaks_for_the_actor_its_script_names()
     // Cleared by script: the activator's own voice, not the scripted actor again.
     call(&mut g, bunker, OP_SET_TALKING_ACTOR, &[]);
     assert_eq!(g.talker(bunker), (bunker, Some(bunker)));
+    no_errors(&g);
+}
+
+/// StartConversation called on the player, with a talking activator or an actor as the
+/// target, is the player's conversation with it, the target speaking (#9932: a house door
+/// in Arefu, TTW, has the player start one with the talker beside it). It was taken for a
+/// chat between two actors, for which the player has no line, and nothing happened.
+#[test]
+fn a_conversation_started_on_the_player_is_the_players_talk_with_the_target() {
+    let f = fixture();
+    let mut g = game(&f);
+    let (intercom, benny) = (FormId(INTERCOM_REF), FormId(BENNY_REF));
+    let start = g.data.table.by_name("StartConversation").unwrap();
+    let with = |r: u32| [ArgValue::Value(Value::Ref(r))];
+    // Through a talking activator: its talking actor speaks.
+    call(&mut g, intercom, OP_SET_TALKING_ACTOR, &with(BENNY_REF));
+    call(&mut g, P, start, &with(INTERCOM_REF));
+    let c = g.dialogue.clone().expect("the player's conversation is open");
+    assert_eq!((c.actor, c.through), (benny, Some(intercom)));
+    assert!(g.events.iter().any(|e| matches!(e.kind, EventKind::LineStarted { speaker, info, .. } if speaker == benny && info == FormId(LINE_BENNY))));
+    assert!(!g.events.iter().any(|e| matches!(e.kind, EventKind::ActorConversationStarted { .. } | EventKind::NoLine { .. })));
+    // While it runs another is refused, and it goes on.
+    call(&mut g, P, start, &with(VICTIM_REF));
+    assert_eq!(g.dialogue.as_ref().map(|c| c.actor), Some(benny));
+    g.end_dialogue();
+    // Without a talking actor the activator speaks for itself.
+    call(&mut g, intercom, OP_SET_TALKING_ACTOR, &[]);
+    call(&mut g, P, start, &with(INTERCOM_REF));
+    assert_eq!(g.dialogue.as_ref().map(|c| (c.actor, c.through)), Some((intercom, Some(intercom))));
+    g.end_dialogue();
+    // An actor.
+    call(&mut g, P, start, &with(VICTIM_REF));
+    assert_eq!(g.dialogue.as_ref().map(|c| (c.actor, c.through)), Some((FormId(VICTIM_REF), None)));
+    g.end_dialogue();
+    // One with nothing to say to the player: refused, no error of the script.
+    call(&mut g, P, start, &with(BENNY_REF));
+    assert!(g.dialogue.is_none());
     no_errors(&g);
 }
 

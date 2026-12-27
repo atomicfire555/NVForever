@@ -200,7 +200,7 @@ pub fn set_faction_reaction(g: &mut Game, _ctx: &Ctx, a: &Args) -> Result<Value,
 // ---- Cells and the world ----------------------------------------------------------------
 
 /// Whether `cell` is an exterior cell (in a worldspace).
-pub(crate) fn exterior(g: &Game, cell: FormId) -> bool {
+pub fn exterior(g: &Game, cell: FormId) -> bool {
     g.world.placed.cell_world.contains_key(&cell)
 }
 
@@ -232,6 +232,13 @@ pub fn reset_interior(g: &mut Game, _ctx: &Ctx, a: &Args) -> Result<Value, Strin
         return Err(format!("{} is an exterior cell: ResetInterior refused", g.data.name(cell)));
     }
     g.forms.expired_cells.insert(cell);
+    none()
+}
+
+/// `PurgeCellBuffers`: the cells left and still kept are dropped, so that coming back runs
+/// their OnLoad blocks (`crate::kept_cells`) [observed: observer capture p101].
+pub fn purge_cell_buffers(g: &mut Game, _ctx: &Ctx, _a: &Args) -> Result<Value, String> {
+    g.purge_kept_cells();
     none()
 }
 

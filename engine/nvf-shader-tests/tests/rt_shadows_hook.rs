@@ -7,7 +7,7 @@
 //! 0, bindings 59-61); without it, its composed items are those of a `pbr_functions` without the hook
 //! (the hook is made only in a run with the aid's hard arm; even then, without the def, nothing).
 
-mod support;
+use crate::support;
 use support::{Compiled, Compiler};
 
 const NIF: &str = "nvf_assets/nif_material.wesl";
@@ -85,8 +85,71 @@ fn wet_ground_is_available_outside_faithful_bounce() {
         ] {
             let compiled = compiler.compile(shader, defs);
             assert_eq!(compiled.wgsl.contains("surface_weather"), wet, "{shader} {defs:?}");
-            assert_eq!(compiled.wgsl.contains("wet_ground"), wet, "{shader} {defs:?}");
+            for symbol in ["wet_ground", "weather_cell", "impulse_slope", "weather_impulses"] {
+                assert_eq!(compiled.wgsl.contains(symbol), wet, "{shader} {defs:?}: {symbol}");
+            }
         }
+    }
+}
+
+#[test]
+fn weather_height_reads_survive_discard_and_bindless_specialization() {
+    let mut compiler = Compiler::with_rt_shadows_hook();
+    for uvs in [false, true] {
+        for bindless in [false, true] {
+            for discard in [false, true] {
+                let mut defs = vec!["NVF_SURFACE_WEATHER"];
+                if bindless {
+                    defs.push("BINDLESS");
+                }
+                if discard {
+                    defs.push("MAY_DISCARD");
+                }
+                let mesh = compiler.compile_with_uvs(NIF, &defs, uvs);
+                let height = mesh.module.functions.iter().find(|(_, f)| {
+                    f.name.as_deref().is_some_and(|name| name.contains("height_texel"))
+                });
+                assert_eq!(height.is_some(), uvs, "{defs:?}");
+                assert!(mesh.wgsl.contains("wet_ground"));
+                if let Some((_, function)) = height {
+                    assert!(function.expressions.iter().any(|(_, expression)| matches!(
+                        expression,
+                        naga::Expression::ImageSample { level: naga::SampleLevel::Gradient { .. }, .. }
+                    )), "{defs:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn weather_uses_existing_height_readers_and_separates_clothing() {
+    let mut compiler = Compiler::with_rt_shadows_hook();
+    let mesh = compiler.compile(NIF, &["NVF_SURFACE_WEATHER"]);
+    assert!(mesh.wgsl.contains("height_texel"));
+    assert!(mesh.wgsl.contains("wet_clothing"));
+
+    let clothing = compiler.compile(NIF, &["NVF_SURFACE_WEATHER", "SKINNED"]);
+    assert!(clothing.wgsl.contains("wet_clothing"));
+    assert!(!clothing.wgsl.contains("wet_ground"));
+
+    let fallback = compiler.compile("nvforever/terrain.wesl", &["NVF_SURFACE_WEATHER", "TERRAIN_HEIGHT_BLEND"]);
+    assert!(fallback.wgsl.contains("weather_colour_depth"));
+    assert!(fallback.wgsl.contains("terrain_height"));
+    assert!(!fallback.wgsl.contains("parallax_depth_at_taps"));
+    let mut physical = Compiler::with_physical_pbr();
+    for extra in [
+        &[][..],
+        &["TERRAIN_ANTI_TILING", "TERRAIN_HEIGHT_BLEND"][..],
+        &["TERRAIN_ANTI_TILING", "NVF_PHYSICAL_PBR"][..],
+    ] {
+        let mut defs = vec!["NVF_SURFACE_WEATHER", "TERRAIN_PARALLAX"];
+        defs.extend_from_slice(extra);
+        let lighting = if extra.contains(&"NVF_PHYSICAL_PBR") { &mut physical } else { &mut compiler };
+        let terrain = lighting.compile("nvforever/terrain.wesl", &defs);
+        assert!(terrain.wgsl.contains("parallax_depth_at_taps"), "{defs:?}");
+        assert!(terrain.wgsl.contains("weather_cell"), "{defs:?}");
+        assert!(!terrain.wgsl.contains("wet_clothing"), "{defs:?}");
     }
 }
 
@@ -254,7 +317,12 @@ fn faithful_keeps_its_composed_text() {
     // and then for its hooks in `environment_map.wesl` and `pbr_fragment.wesl` (`nvf_sky_way`, `nvf_sky_colour`, `nvf_round_level`,
     // `nvf_relief`), which without the def NVF_VEGAS_FRAME (none of these sets has it) give back what they are given or 1,
     // and for the longer arrays of `Globals::vegas`, which these sets do not read,
-    // with the four sets of definitions
+    // and for #8996, whose `DIRECTIONAL_LIGHT_FLAGS_NVF_FAR_FADE_BIT` in vendored `mesh_view_types.wesl` and last-cascade fade in `shadows.wesl` change the composed text,
+    // and for #9699, whose only change to the composed text is `nif_material.wesl`'s vertex colours: an additive shape's
+    // are made linear by the power 2.2 (`emissive_rule.z` 2),
+    // and for #10052, whose only change to the composed text is `nif_material.wesl`'s `stacked_blend`, a particle
+    // system's blended squares (`emissive_rule.z` below 0) kept from the single sheet's factor, and that factor in a view
+    // without the copy of the frame), with the four sets of definitions
     // below. Sorting removes cache traversal order. Every mismatch is said at once, with the
     // value the base gives, so a moved base is pinned again in one run.
     let mut wrong = Vec::new();

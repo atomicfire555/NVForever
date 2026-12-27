@@ -61,7 +61,10 @@ A refused action is dropped and counted (`Session::guard_stats`). A guest's stat
   - An orange sweep (VATS mode's look) is the signal to draw. Each game judges its own shot
     against the other's body, and the challenger's game says who landed first.
   - No damage is done: the host drops hits on the opponent while the duel lasts. The loser is
-    knocked down and thrown back in its own game; the others see it lying through its ordinary state, not thrown the same.
+    knocked down and thrown back in its own game; the others see it lying through its ordinary state,
+    its body thrown there with the velocity its game told (`Msg::Thrown`), so it may land a little
+    differently on each screen. The loser's camera follows the body from the winner's side until
+    it is up.
   - A duel ends when either player goes. There is no stake (that is the minigames' piece).
 - **Trade**:
   - Each player browses what the other carries and asks for items, on the barter menu's
@@ -170,7 +173,9 @@ A refused action is dropped and counted (`Session::guard_stats`). A guest's stat
 - [design] Every player's game shows and sounds a blast the others caused: a projectile's, a
   throw's or a charge's (item kind 0x13, net `VERSION` 150), so a grenade or a missile
   that goes off in one game is seen and heard in all. Damage is not part of it: it already
-  reaches the host's world as hits.
+  reaches the host's world as hits. The impact on the ground under it (the EXPL's data set:
+  dirt, decal, sound) is not sent: each game picks it from its own ground when the blast
+  arrives, as for its own blasts.
 - [design] A guest runs none of the host world's scripts, so a script's blast (a
   `PlaceAtMe` of an explosion, which has no cause) exists only in the host's game. The
   host shares it like any other. [observed: FalloutNV.esm] The Boomers' artillery at Nellis is such a
@@ -219,6 +224,14 @@ A refused action is dropped and counted (`Session::guard_stats`). A guest's stat
   the way the shot went) and what the scripts' hit blocks read (`GetHit3DData`,
   `GetHitExtendedFlag 7`). The same goes the other way: the host's NPCs' hits on a guest's
   player carry their effects.
+- [design] A blast's knockdown and its limb damage (the torso and the legs) are decided by
+  the game that applies the hit, as for a blast of its own: by its own EXPL record's flags,
+  the target as it is there and its own roll (`blast_knockdown`, `blast_limb_hits`). A
+  guest's blast has them only with a weapon that can set that explosion off. A blast's hit
+  fills the message's place with the blast's centre and its way with the push on that target,
+  for the way the body is thrown. The message's layout is the same, and a game from before
+  this drops both for a blast; without them the body is thrown level away from the shooter.
+- As before, the scripts' hit blocks read no place for a blast.
 - The host's checks (guard rules): the ammunition must be one the weapon loads; the blast
   form must be an explosion and the poison form an item a player can carry; a point must lie within
   `BLAST_REACH` (30000 units) of the guest's feet, and is only used within `HIT_POINT_REACH`
@@ -231,6 +244,11 @@ A refused action is dropped and counted (`Session::guard_stats`). A guest's stat
 - Not carried [design]: the hit's projectile, the base weapon damage the scripts' getter
   reads, and an unarmed effect that needs a power attack. Those hits still land with their
   damage and their other effects.
+- [design] The host tells a guest who hit it: a player by its puppet's reference (its id,
+  the host's 0, added to 0xFE00C000; `attacker_out`), since the host's own number for a player, or for a
+  stand-in, means another or nobody in the guest's game; anyone else by reference; 0 for
+  nobody. The guest takes its own id for itself, and 0x14, which a host from before this sends
+  for its own player, for the host's puppet (`hit_on_me`). The message's layout is the same.
 - Single player is unchanged: the new fields are set on every hit (`HitInfo.ammo`, `blast`) but read only by co-op.
 - Smoke: none yet (the test guest has no window); the pieces are unit-tested (the codec, the
   guard's checks, the host's checks, the effects, the push).
@@ -267,7 +285,7 @@ A refused action is dropped and counted (`Session::guard_stats`). A guest's stat
 
 ## Settings
 
-Gameplay > Co-op: `name-tags`, `name-tag-near`, `name-tag-far`. All three are greyed while the
+The Co-op tab: `name-tags`, `name-tag-near`, `name-tag-far`. All three are greyed while the
 Co-op switch is off. Their entries are in [settings-reference](../settings-reference.md).
 
 ## The Lobby menu (pause menu)
@@ -279,10 +297,19 @@ with three tabs; Back closes it to the pause menu. The Co-op screen has no Lobby
 `nvf_play::lobby_settings` (one place to add a setting):
 
 - **Gameplay** (the host's): friendly fire (off by default), players can kill NPCs in conversation
-  (`kill-in-conversation`), the difficulty lock, asking before players join.
+  (`kill-in-conversation`), the difficulty lock, the V.A.T.S. style lock, asking before players join.
   The difficulty lock (`difficulty-lock`: Off, the five levels, or Custom; Off by default) applies the host's level to every
   player while a session is open: every player's own Difficulty rows, the host's too (the host owns the lock instead), are greyed and the lock's level is handed to the game
   each frame, and the player's own choice returns when the lock is Off or the session ends (single player is never locked). While the lock is Custom, the host's own three Custom rows (shown while its own level is Custom) stay editable: they are the numbers it sends; a guest's stay greyed.
+  The V.A.T.S. style lock (`vats-style-lock`: Off, Classic, Mark and Fire or Real Time; Off by default) is the same for
+  the V.A.T.S. key: while a session is open, every player's V.A.T.S. key starts the locked style, the host's too, and every
+  player's own "V.A.T.S. style" row is greyed ("Set by the host."); the player's own choice is kept and
+  counts again when the lock is Off or the session ends (`nvf_play::vats_classic::in_use`) [design: the fork owner
+  2026-12-11]. The row uses the negotiated required wire feature `vats-style-lock`
+  (issue #5257, revision 1, `engine/nvf-coop/features/vats-style-lock.wire`).
+  A build without it refuses to join because it would drop the unknown lobby key and keep its own style.
+  [design] A joining guest can start V.A.T.S. once the host's style row arrives, including when
+  it says Off. The time slowdown setting follows the effective style while in the game.
 - **Progression**: a guest's own switch, Quest Sync (and its Questlines): whether the host's quest progress
   also counts in the guest's own save (`quest-sync`; a guest in a lobby with a character has it as the Quest
   Sync button, the same answer). It does nothing for the host of an open lobby and is greyed there. The rest

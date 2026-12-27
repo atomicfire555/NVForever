@@ -2,7 +2,7 @@
 
 Three small xNVSE families: the `Con_…` functions (a console command run from a script),
 the base actor's animation list (AddAnimation …) and the generic embedded-list functions
-(Generic…Form). Built in `crates/fnv-game/src/nvse_console.rs` and `nvse_lists.rs`
+(Generic…Form). Built in `crates/fnv-extender/src/nvse_console.rs` and `nvse_lists.rs`
 (commit dc19c50e); this note is the plain-language account they follow (issues #913,
 #914). Sources: the GECK wiki export, `functions.xml` [documented: the page named], and
 the in-game probe set nvse-eighth [observed] (`docs/handoff/probe-sets.md`).
@@ -108,13 +108,17 @@ generic.5.ref.0 and generic.5.base.0 both give Doc Mitchell's first package].
   and `w4d_04_generic_form_neg_idx` (#3802 / PR #3803: `flstC1(g=0,a=-1,r=0,d=0,n=36)`,
   confirming FLST + code 1 rejection across Get, Add, Replace, and Delete); `CREA` and
   codes 6/7/10 follow [documented: GenericGetForm's list codes] / [hypothesis]].
+- **Code 7 takes the same index edges as code 13** (above), on fresh copies of an actor base
+  with 0, 1 and 3 leveled spells; code 5 refuses a leveled spell (`-1`, nothing added), as its
+  list holds packages [observed: `p89a_generic_form_leveled_spells_7902`]. The other codes with
+  forms of their own type were not tried.
 - Delete takes out the form at the index and gives it [documented]; past the end (`>= len`)
   or on an empty list returns `0`, while negative indices (`-1`, `-2`, `-3`) on a
   non-empty list each remove an entry (returning a non-zero form and decrementing the
   count `39 -> 38 -> 37 -> 36`) [observed: `w4d_04_generic_form_neg_idx` (#3802 / PR
-  #3803): `emp(...,d=0/0/0/0:0,...)` and `ne(...,d=1:38/1:37/1:36/0:36)`]. Removing
-  index `0` (head of the list) for negative indices is [hypothesis] (`w4d_04` checks
-  non-zero return and decremented counts, not which position was removed).
+  #3803): `emp(...,d=0/0/0/0:0,...)` and `ne(...,d=1:38/1:37/1:36/0:36)`]. A negative index takes
+  out the **first** entry, on a form list and on an actor base's leveled spells alike
+  [observed: `o45n_generic_form_7902`, `p89a_generic_form_leveled_spells_7902`].
 - Replace puts the new form at the index and gives the old one [documented]
   [observed: generic.10.replace and its restore]; `-2` replaces the last entry on a
   non-empty list (returning the previous last form) and on an empty list returns `0` while

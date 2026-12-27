@@ -138,7 +138,7 @@ fn fixture() -> Fixture {
 
 fn game(f: &Fixture) -> Game<'_> {
     let world = World::new(&f.forms, &f.refs, SimConfig::default());
-    let mut g = Game::new(&f.data, world, GameConfig { strict: true, ..GameConfig::default() });
+    let mut g = fnv_extender::new_game(&f.data, world, GameConfig { strict: true, ..GameConfig::default() });
     g.new_game();
     g
 }
@@ -174,4 +174,15 @@ fn a_talking_activator_has_its_base_s_voice_type() {
     assert_eq!(g.select_line(intercom, Some(FormId::PLAYER_REF), FormId(T_VOICE)), Some(FormId(L_VOICE)));
     // The robot shares the voice type: the gate passes for it too.
     assert_eq!(g.select_line(FormId(ROBOT_REF), Some(FormId::PLAYER_REF), FormId(T_VOICE)), Some(FormId(L_VOICE)));
+}
+
+#[test]
+fn actor_voice_setter_updates_script_readback_on_the_base() {
+    let f = fixture();
+    let mut g = game(&f);
+    let value = g.run_query(
+        "Begin Function {}\nPlayerREF.SetActorVoiceType RobotVoice\nSetFunctionValue (GetActorVoiceType Player)\nEnd\n",
+        Default::default(),
+    ).unwrap();
+    assert_eq!(value, fnv_script::vm::XVal::Ref(VOICE_UNIQUE));
 }

@@ -37,6 +37,31 @@ impl JipStores {
     pub fn is_empty(&self) -> bool {
         self.aux.is_empty() && self.refmaps.is_empty() && self.strmaps.is_empty()
     }
+
+    /// What of the temporary (`*`) names a load in the same session keeps
+    /// (jip-variable-stores.md §1): all of it but what belongs to the game left behind,
+    /// which is array values and the references that game made (0xFF ids, which the loaded
+    /// game gives out again) as owner, key or value [design].
+    pub fn for_session(mut self) -> Self {
+        let made = |id: u32| id >> 24 == 0xFF;
+        let stays = |v: &XVal| !matches!(v, XVal::Array(_)) && !matches!(v, XVal::Ref(id) if made(*id));
+        self.aux.retain(|owner, names| {
+            // An element's place in its variable counts, so one bad element drops them all.
+            names.retain(|_, values| values.iter().all(stays));
+            !made(*owner) && !names.is_empty()
+        });
+        self.refmaps.retain(|_, pairs| {
+            pairs.retain(|(key, v)| !made(*key) && stays(v));
+            !pairs.is_empty()
+        });
+        self.strmaps.retain(|_, pairs| {
+            pairs.retain(|_, (_, v)| stays(v));
+            !pairs.is_empty()
+        });
+        self.cursor.clear();
+        self.strmap_cursor.clear();
+        self
+    }
 }
 
 /// Between a private name and its plugin in a store's key.
@@ -94,6 +119,18 @@ pub const JIP_VERSION: f64 = 57.3;
 /// The plugin names JIP LN registers [documented: ext-version.md §2a].
 pub const JIP_NAMES: [&str; 1] = ["JIP NVSE Plugin"];
 
+/// Native capability independent of the script-only compatibility version [design].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PluginSupport {
+    /// A numeric minimum can be checked against this version.
+    Versioned(f64),
+    /// Only presence is known.
+    PresentUnversioned,
+}
+
+use PluginSupport::{PresentUnversioned, Versioned};
+
+/// Registered names, additional DLL stems for file requirements, and support [design].
 /// The extender plugins NVForever reports as installed, by the name each registers, at
 /// the version the owner's game reports (the one whose behaviour NVForever's functions
 /// follow, extender-compat.md §5.7) [observed: the peer's lu-leveled and mcm sets,
@@ -103,7 +140,7 @@ pub const JIP_NAMES: [&str; 1] = ["JIP NVSE Plugin"];
 /// could be read; Tale of Two Wastelands' start-up checks (`TTWGenericHandlerScript`:
 /// "lStewieAl's Tweaks" at least 941, `IsPluginInstalled ttw_nvse`) showed their "plugin
 /// missing" messages although NVForever runs the functions TTW calls from them
-/// (`TTW_GetPlugins` and the other `TTW_*`, StewieGetValue; `fnv_game::nvse_small`)
+/// (`TTW_GetPlugins` and the other `TTW_*`, StewieGetValue; `fnv_extender::nvse_small`)
 /// [design, owner 2026-11-08: "technically the dll is present, just in engine"]:
 /// Stewie's Tweaks started at 941 (TTW 3.4's minimum), was promoted to 945 once the
 /// 9.42–9.45 changelog features and Casino Rewards Fix 1.1 consumers were verified
@@ -155,9 +192,9 @@ pub const JIP_NAMES: [&str; 1] = ["JIP NVSE Plugin"];
 ///
 /// Still not reported: the plugins whose registered name no page gives (One111, ppNVSE,
 /// vheyes-nvse and the smaller ones): ext-version.md §6.
-pub const PLUGINS: [(&str, f64); 22] = [
-    ("JIP NVSE Plugin", JIP_VERSION),
-    ("JIP LN NVSE", JIP_VERSION),
+pub const PLUGINS: &[(&str, &[&str], PluginSupport)] = &[
+    ("JIP NVSE Plugin", &["jip_nvse"], Versioned(JIP_VERSION)),
+    ("JIP LN NVSE", &[], Versioned(JIP_VERSION)),
     // Legacy Lutana NVSE alias: Lutana NVSE was merged into JIP LN NVSE in v40.00
     // (2017-03-21) [documented: JIP LN NVSE Nexus mod 58277 changelog, v40.00].
     // [observed: JIP Selective-Fire.esm v1.21 (Nexus mod 49478), QUST JIPSFMain
@@ -167,35 +204,35 @@ pub const PLUGINS: [(&str, f64); 22] = [
     // unobserved here [hypothesis]; reporting `1` / `19.0` alongside JIP LN is an
     // explicit compatibility choice [design: any version above 12 passes the JIP
     // Selective-Fire gate; 19 is NVForever's pick].
-    ("lutana_nvse", 19.0),
-    ("ShowOffNVSE Plugin", 184.0),
-    ("kNVSE", 37.0),
-    ("JohnnyGuitarNVSE", 528.0),
-    ("MCM Extensions", 1.0),
-    ("lStewieAl's Tweaks", 975.0),
-    ("ttw_nvse", 1.0),
-    ("CUI", 120.0),
-    ("hNVSE", 120.0),
-    ("SUP NVSE Plugin", UNOBSERVED_VERSION),
-    ("JIP PP LN", UNOBSERVED_VERSION),
-    ("AnhNVSE", UNOBSERVED_VERSION),
-    ("Extensions for NVSE", UNOBSERVED_VERSION),
-    ("UI Organizer Plugin", UNOBSERVED_VERSION),
-    ("ClimateControl", UNOBSERVED_VERSION),
-    ("Improved Console", 3.0),
+    ("lutana_nvse", &[], Versioned(19.0)),
+    ("ShowOffNVSE Plugin", &["showoffnvse", "showoff_nvse"], Versioned(184.0)),
+    ("kNVSE", &[], Versioned(37.0)),
+    ("JohnnyGuitarNVSE", &["johnnyguitar"], Versioned(528.0)),
+    ("MCM Extensions", &[], Versioned(1.0)),
+    ("lStewieAl's Tweaks", &["nvse_stewie_tweaks", "stewie_tweaks"], Versioned(975.0)),
+    ("ttw_nvse", &[], Versioned(1.0)),
+    ("CUI", &[], Versioned(120.0)),
+    ("hNVSE", &[], Versioned(120.0)),
+    ("SUP NVSE Plugin", &["supnvse", "sup_nvse"], PresentUnversioned),
+    ("JIP PP LN", &[], PresentUnversioned),
+    ("AnhNVSE", &[], PresentUnversioned),
+    ("Extensions for NVSE", &[], PresentUnversioned),
+    ("UI Organizer Plugin", &["ui_organizer", "uio"], PresentUnversioned),
+    ("ClimateControl", &[], PresentUnversioned),
+    ("Improved Console", &["improvedconsole"], Versioned(3.0)),
     // No script functions of their own; their work (engine speed-ups, a sharper local map)
     // is the engine's own here, as UIO's lists are (ext-version.md §4). Nuclear Sunset's
     // start-up Script Runner check shows "Outdated xNVSE plugins detected!" without them
     // [observed in FadedLight's Nuclear Sunset fork: an installed copy's nvse.log,
     // "Engine Optimizations; version 100", "HighResLocalMaps; version 12" (#4491)].
-    ("Engine Optimizations", 100.0),
-    ("HighResLocalMaps", 12.0),
+    ("Engine Optimizations", &["nvse_engine_optimizations"], Versioned(100.0)),
+    ("HighResLocalMaps", &[], Versioned(12.0)),
     // `"Plugins+"` (registered name in `docs/spec-notes/ext-version.md` §2a;
     // correspondence with `ppNVSE` is [hypothesis]). Reports `UNOBSERVED_VERSION`
     // pending an original-game capture [design].
-    ("Plugins+", UNOBSERVED_VERSION),
+    ("Plugins+", &[], PresentUnversioned),
     // ITR NVSE 2.3.0 [observed, operator report: itr230 capture, `itr-nvse` 20300].
-    ("itr-nvse", 20300.0),
+    ("itr-nvse", &[], Versioned(20300.0)),
 ];
 
 /// The version reported for a plugin the engine builds whose own number is neither
@@ -1386,6 +1423,33 @@ fn fast_atan2(y: f64, x: f64) -> f64 {
         a = -a;
     }
     f64::from(a).to_degrees()
+}
+
+#[cfg(test)]
+mod session_tests {
+    use super::{JipStores, XVal};
+
+    /// A load in the same session keeps the temporary names but what the old game made.
+    #[test]
+    fn a_session_keeps_all_but_what_the_old_game_made() {
+        let (player, made) = (0x14, 0xFF00_0801);
+        let mut s = JipStores::default();
+        let names = s.aux.entry(player).or_default();
+        names.insert("*num".into(), vec![XVal::Num(2.5), XVal::Str("x".into())]);
+        names.insert("*made".into(), vec![XVal::Num(1.0), XVal::Ref(made)]);
+        s.aux.entry(made).or_default().insert("*num".into(), vec![XVal::Num(1.0)]);
+        s.refmaps.insert("*map".into(), vec![(made, XVal::Num(1.0)), (0x0100_0800, XVal::Ref(player))]);
+        s.refmaps.insert("*gone".into(), vec![(player, XVal::Ref(made))]);
+        s.strmaps.entry("*str".into()).or_default().insert("k".into(), ("K".into(), XVal::Num(3.0)));
+
+        let kept = s.for_session();
+        assert_eq!(kept.aux.len(), 1);
+        assert_eq!(kept.aux[&player].len(), 1);
+        assert_eq!(kept.aux[&player]["*num"], [XVal::Num(2.5), XVal::Str("x".into())]);
+        assert_eq!(kept.refmaps.len(), 1);
+        assert_eq!(kept.refmaps["*map"], [(0x0100_0800, XVal::Ref(player))]);
+        assert_eq!(kept.strmaps["*str"]["k"].1, XVal::Num(3.0));
+    }
 }
 
 #[cfg(test)]

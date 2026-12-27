@@ -117,7 +117,7 @@ fn fixture() -> Fixture {
 
 fn game(f: &Fixture) -> Game<'_> {
     let world = World::new(&f.forms, &f.refs, SimConfig::default());
-    Game::new(&f.data, world, GameConfig { strict: true, ..GameConfig::default() })
+    fnv_extender::new_game(&f.data, world, GameConfig { strict: true, ..GameConfig::default() })
 }
 
 fn q(g: &mut Game, body: &str) -> XVal {
@@ -153,6 +153,18 @@ fn forms(g: &mut Game, expr: &str) -> Vec<u32> {
             v => panic!("{expr}[{i}]: {v:?}"),
         })
         .collect()
+}
+
+#[test]
+fn modifying_a_base_actor_value_keeps_the_existing_modifier() {
+    let f = fixture();
+    let mut g = game(&f);
+    let base = n(&mut g, "player.GetBaseActorValue Strength");
+    q(&mut g, "player.ModActorValueAlt 5 1");
+    let current = n(&mut g, "player.GetActorValue Strength");
+    q(&mut g, "player.ModBaseActorValue Strength 1");
+    assert_eq!(n(&mut g, "player.GetBaseActorValue Strength"), base + 1.0);
+    assert_eq!(n(&mut g, "player.GetActorValue Strength"), current + 1.0);
 }
 
 #[test]
@@ -266,7 +278,7 @@ fn radios_prompts_primitives_shaders() {
     assert_eq!(s(&mut g, "TestPlainRef.GetRefActivationPromptOverride"), "");
     q(&mut g, "TestPlainRef.SetRefActivationPromptOverride \"Go\"");
     assert_eq!(s(&mut g, "TestPlainRef.GetRefActivationPromptOverride"), "Go");
-    assert_eq!(fnv_game::nvse_jg6::activation_prompt(&g, FormId(REF_PLAIN)).as_deref(), Some("Go"));
+    assert_eq!(fnv_extender::nvse_jg6::activation_prompt(&g, FormId(REF_PLAIN)).as_deref(), Some("Go"));
     // [documented: GetPrimitiveType 1 box; RemovePrimitive 1 on success].
     assert_eq!(n(&mut g, "TestBoxRef.GetPrimitiveType"), 1.0);
     assert_eq!(n(&mut g, "TestPlainRef.GetPrimitiveType"), 0.0);
@@ -276,7 +288,9 @@ fn radios_prompts_primitives_shaders() {
     // [documented: GetPlayingEffectShaders; observed: w6d3p2_35 bare returns empty array].
     assert_eq!(n(&mut g, "ar_Size (GetPlayingEffectShaders)"), 0.0);
     assert_eq!(forms(&mut g, "TestPlainRef.GetPlayingEffectShaders"), Vec::<u32>::new());
+    assert_eq!(n(&mut g, "TestPlainRef.HasEffectShader TestShader"), 0.0);
     q(&mut g, "TestPlainRef.PlayMagicShaderVisuals TestShader");
+    assert_eq!(n(&mut g, "TestPlainRef.HasEffectShader TestShader"), 1.0);
     assert_eq!(forms(&mut g, "TestPlainRef.GetPlayingEffectShaders"), vec![EFSH]);
     assert_eq!(n(&mut g, "TestPlainRef.GetMineArmedEx"), 0.0);
 }

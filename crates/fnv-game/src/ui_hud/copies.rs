@@ -195,12 +195,12 @@ pub fn build(ui: &mut Ui) {
 /// NVForever's own word): the load order's setting when it defines one, else ours in the
 /// language shown, as `crate::ui_loading::load` does it (#5956) [design].
 pub fn build_named(ui: &mut Ui, word: &dyn Fn(&str, &'static str) -> String) {
-    // Seed engine-owned `x`/`y` layout traits on `Info`, `InfoWrap`, and `ReticleCenter`
+    // Seed engine-owned `x`/`y` layout traits on `Info`, `InfoWrap`, `ReticleCenter`, `Messages`
     // when omitted from `hud_main_menu.xml`, so startup scripts
     // (`SetUIFloatMultiple "HUDMainMenu/Info" "x" -5000`) running before the first HUD
     // write find and override them cleanly [design].
     if let Some(root) = ui.find_tile("HUDMainMenu") {
-        for name in ["Info", "InfoWrap", "ReticleCenter"] {
+        for name in ["Info", "InfoWrap", "ReticleCenter", "Messages"] {
             if let Some(tile) = ui.find_child_path(root, name) {
                 ui.seed_code_trait(tile, "x", Value::Num(0.0));
                 ui.seed_code_trait(tile, "y", Value::Num(0.0));
@@ -598,6 +598,34 @@ fn write_animations(ui: &mut Ui, root: TileId, shown: Shown, input: &Frame) {
     }
 }
 
+/// The picture of a map marker the player has been to: the filled triangle [observed: the
+/// owner's screenshots, hud.md §11; its name in `interfaceshared.tai`]. The template's own
+/// picture is the hollow one [documented: `menus/prefabs/hudtemplates.xml`,
+/// `template_compass_icon_marker`].
+const FOUND_PICTURE: &str = "Interface\\HUD\\glow_hud_compass_landmark_discovered.dds";
+/// The template's picture of a slot that shows [`FOUND_PICTURE`] now, for when the slot's
+/// next mark is a place not found yet [design].
+const PLACE_PICTURE: &str = "_NVFHudPlacePicture";
+
+/// Give map marker slot `tile` the filled picture while its mark is a `found` place, and
+/// its template's (a HUD mod's too) otherwise (#9765).
+fn write_marker_picture(ui: &mut Ui, tile: TileId, found: bool) {
+    let now = ui.tile(tile).get("filename").map(|v| v.text().to_string()).unwrap_or_default();
+    match (found, now == FOUND_PICTURE) {
+        (true, false) => {
+            ui.set_trait_str(tile, PLACE_PICTURE, &now);
+            ui.set_trait_str(tile, "filename", FOUND_PICTURE);
+        }
+        (false, true) => {
+            let place = ui.tile(tile).get(PLACE_PICTURE).map(|v| v.text().to_string());
+            if let Some(place) = place {
+                ui.set_trait_str(tile, "filename", &place);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn write_marks(ui: &mut Ui, root: TileId, marks: &[CompassMark]) {
     let Some(window) = ui.find_child_path(root, "HitPoints/compass_window") else { return };
     // Reuse slots, hiding the surplus [design]. Ten NPC slots were captured;
@@ -659,6 +687,9 @@ fn write_marks(ui: &mut Ui, root: TileId, marks: &[CompassMark]) {
             if matches!(mark.kind, MarkKind::Actor | MarkKind::Hostile) {
                 // [observed: private jobs hud_enemy2 g0-g2, hud_enemy3 h1]
                 num(ui, tile, "systemcolor", if mark.kind == MarkKind::Hostile { 2.0 } else { 1.0 });
+            }
+            if matches!(mark.kind, MarkKind::Place | MarkKind::Found) {
+                write_marker_picture(ui, tile, mark.kind == MarkKind::Found);
             }
             num(ui, tile, "_Heading", mark.heading);
             num(ui, tile, "x", mark.heading);

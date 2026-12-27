@@ -516,7 +516,7 @@ Calls / cond.: the catalogue's script calls and condition uses over the ten mast
 | GetWeaponAnimType | 0x106C | 14 / 44 | match | - | - |  |
 | GetWeaponHealthPerc | 0x11F4 | 2 / 0 | match | - | - |  |
 | GetXPForNextLevel | 0x1215 | 3 / 0 | match | - | differs 1 |  |
-| HasBeenEaten | 0x107F | 6 / 4 | built | Cannibal and Mister Sandman | same 1 | 0 at rest matches [observed: probes]; still 0 while the act lasts [observed: ac4], 1 once it is over [hypothesis], saved (perk-activation.md). |
+| HasBeenEaten | 0x107F | 6 / 4 | built | Cannibal and Mister Sandman | same 1 | 0 at rest matches [observed: probes]; 1 once the act is over [design]; in the original 1 from 0.2 s into it [observed: p52l_cannibal_ai_on_9523], saved (perk-activation.md). |
 | HasLoaded3D | 0x122E | 4 / 0 | match | - | differs 5, same 1 | The original needed 1 game loop after a cell load or MoveTo [observed: probes]; ours answers at once. |
 | HasMagicEffect | 0x10D6 | 41 / 5 | match | - | - | As IsSpellTarget, an effect whose conditions fail included [observed: probes abilities-1]. |
 | HasPerk | 0x11C1 | 126 / 493 | match | - | - |  |
@@ -596,7 +596,7 @@ Calls / cond.: the catalogue's script calls and condition uses over the ten mast
 | PlaySound | 0x1026 | 502 / 0 | match | - | - |  |
 | PlaySound3D | 0x10B2 | 120 / 0 | match | - | - |  |
 | PreloadMagicEffect | 0x1163 | 1 / 0 | match | - | - | No-op (script-stubs.md §5). |
-| PurgeCellBuffers | 0x1189 | 32 / 0 | match | - | - | No-op (script-stubs.md §5). |
+| PurgeCellBuffers | 0x1189 | 32 / 0 | match | - | - | Drops the kept cells, so OnLoad runs again (scripts.md §7.2.1). |
 | PushActorAway | 0x118A | 35 / 0 | open | knockdowns and knock-outs | - | Built 2026-10-18 (unconscious.md §5); force scale and time down are design guesses. |
 | ReleaseWeatherOverride | 0x1158 | 11 / 0 | match | - | - |  |
 | RemoveAllItems | 0x10AD | 59 / 0 | match | - | - | retainOwnershipFlag 0 clears moved items' owner [documented]. |

@@ -18,6 +18,7 @@
 //!   then [observed: hud.md §14.3]), the area is hidden and its clock stands still
 //!   [design], so a message is not used up behind a menu ([`held`], issue #1239).
 
+use fnv_extender::traits::*;
 use crate::interface::{amber, at, bc_supported, file_name, plain_font, set_text, u, Face, Picture, Pictures, Set};
 use crate::message_menu::MessagePanel;
 use crate::script_events::Note;
@@ -271,7 +272,8 @@ fn note_notices(mut script: Option<ResMut<crate::script::ScriptState>>, mut corn
         info!("note notice: {text}");
         corner.push(Note::from(text));
     }
-    // ShowOff's and ITR's corner-message handlers (#9041); they run on the game's next tick.
+    // ShowOff's and ITR's corner-message handlers (#9041): they run now, in the frame the
+    // line was queued (#9310).
     for (text, icon, seconds) in corner.take_announced() {
         rt.game.notify_corner_message(&text, &icon, seconds);
     }
@@ -279,6 +281,13 @@ fn note_notices(mut script: Option<ResMut<crate::script::ScriptState>>, mut corn
     if rt.game.events.is_empty() && (rt.game.hud.corner_queue != total || !rt.game.hud.corner_queue_synced) {
         rt.game.hud.sync_corner_queue(total);
     }
+}
+
+/// Whether a script moved the original's message area off the screen (`Messages` far above
+/// or left of it, a mod showing the messages itself): the hand-built area is hidden then
+/// too, its clock running [design: 1000 units, well past any place on the screen].
+fn moved_away(g: &fnv_game::Game) -> bool {
+    ["x", "y"].iter().any(|t| g.ui_tree.get_float(&format!("HUDMainMenu/Messages/{t}")).is_some_and(|v| v < -1000.0 || v > 10000.0))
 }
 
 // The area's root; the marker lives with the tile HUD's, which hides it while the HUD is
@@ -381,9 +390,10 @@ fn draw(
     // rest of the HUD (`crate::photo_mode`; its "Photo saved" is its own).
     let photo = photo.is_some_and(|p| p.on);
     let held = held(panel.view.is_some(), state.map(|s| *s.get()), driven.is_some_and(|d| d.0), cut || photo);
+    let away = script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| moved_away(&rt.game));
     if !despawned {
         for (_, mut v) in &mut roots {
-            v.set_if_neq(if held { Visibility::Hidden } else { Visibility::Inherited });
+            v.set_if_neq(if held || away { Visibility::Hidden } else { Visibility::Inherited });
         }
     }
     let sync_count = |script: &mut Option<ResMut<crate::script::ScriptState>>, total: usize| {
@@ -702,8 +712,7 @@ End)"#;
         app.update();
         let mut script = app.world_mut().resource_mut::<crate::script::ScriptState>();
         let game = &mut script.rt.as_mut().unwrap().game;
-        game.console_out.clear();
-        game.tick();
+        // In the frame it was queued (#9310), not on the next tick.
         assert_eq!(game.console_out, ["Challenge completed: Test|3"]);
         game.console_out.clear();
         game.tick();

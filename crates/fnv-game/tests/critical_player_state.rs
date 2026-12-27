@@ -1,5 +1,6 @@
 //! Owned source/compiler controls for critical damage, player motion and Hardcore
 //! eligibility (ext-last-core.md). No native encoding or original-game claim.
+use fnv_extender::traits::*;
 use crate::common::*;
 use fnv_esm::{LoadOrder, Plugin, Schema};
 use fnv_game::{Game, GameConfig, GameData, game::{GameSnapshot, RunCtx}, functions::senses::Motion};
@@ -28,7 +29,7 @@ fn fixture() -> Fixture {
     Fixture { data, forms, refs }
 }
 fn game(f: &Fixture) -> Game<'_> {
-    Game::new(&f.data, World::new(&f.forms, &f.refs, SimConfig::default()), GameConfig { strict: true, ..Default::default() })
+    fnv_extender::new_game(&f.data, World::new(&f.forms, &f.refs, SimConfig::default()), GameConfig { strict: true, ..Default::default() })
 }
 fn query(g: &mut Game, body: &str) -> XVal {
     g.run_query(&format!("ref empty\nBegin Function {{}}\n{body}\nEnd"), RunCtx::default()).unwrap()
@@ -39,7 +40,7 @@ fn source(g: &mut Game, expression: &str) -> XVal {
 fn restored<'a>(f: &'a Fixture, g: &Game<'_>) -> Game<'a> {
     let snap: GameSnapshot = serde_json::from_str(&serde_json::to_string(&g.snapshot()).unwrap()).unwrap();
     let world = World::restore(&f.forms, &f.refs, &snap.sim).unwrap();
-    Game::restore(&f.data, world, g.cfg, &snap).unwrap()
+    fnv_extender::restore(&f.data, world, g.cfg, &snap).unwrap()
 }
 
 #[test]
@@ -121,7 +122,7 @@ fn canonical_critical_damage_preserves_readback_and_reaches_the_combat_view() {
     // Same-run baseline and mutated reloads via take_session/put_session carry loaded
     // base-form overrides and exclude transient TempCloneForm clones.
     let session = g.take_session();
-    let mut same_run_base = Game::restore(&f.data, World::restore(&f.forms, &f.refs, &baseline_snap.sim).unwrap(), g.cfg, &baseline_snap).unwrap();
+    let mut same_run_base = fnv_extender::restore(&f.data, World::restore(&f.forms, &f.refs, &baseline_snap.sim).unwrap(), g.cfg, &baseline_snap).unwrap();
     same_run_base.put_session(session);
     assert_eq!(source(&mut same_run_base, "GetWeaponCritDamage OwnedCriticalWeapon"), XVal::Num(37.0));
     assert_eq!(same_run_base.weapon_critical_damage_override(WEAPON), Some(37));
@@ -134,6 +135,33 @@ fn canonical_critical_damage_preserves_readback_and_reaches_the_combat_view() {
 }
 
 #[test]
+fn button_masks_and_control_enablement_follow_script_input() {
+    let f = fixture();
+    let mut g = game(&f);
+    query(&mut g, "HoldButton 4096");
+    assert_eq!(source(&mut g, "IsButtonPressed 4096"), XVal::Num(1.0));
+    assert_eq!(source(&mut g, "IsButtonPressed 8192"), XVal::Num(0.0));
+    query(&mut g, "ReleaseButton 4096");
+    assert_eq!(source(&mut g, "IsButtonPressed 4096"), XVal::Num(0.0));
+    query(&mut g, "DisableControl 5");
+    assert_eq!(source(&mut g, "IsControlDisabled 5"), XVal::Num(1.0));
+    query(&mut g, "EnableControl 5");
+    assert_eq!(source(&mut g, "IsControlDisabled 5"), XVal::Num(0.0));
+}
+
+#[test]
+fn numeric_ini_settings_update_existing_keys_only() {
+    let mut f = fixture();
+    f.data.ini_texts.push("[Owned]\nfValue=1.5\n".into());
+    let mut g = game(&f);
+    assert_eq!(source(&mut g, r#"GetNumericIniSetting "fValue:Owned""#), XVal::Num(1.5));
+    assert_eq!(source(&mut g, r#"SetNumericINISetting "fValue:Owned" 2.5"#), XVal::Num(1.0));
+    assert_eq!(source(&mut g, r#"GetNumericIniSetting "fvalue:owned""#), XVal::Num(2.5));
+    assert_eq!(source(&mut g, r#"SetNumericINISetting "fAbsent:Owned" 3"#), XVal::Num(0.0));
+    assert_eq!(source(&mut g, r#"GetNumericIniSetting "fAbsent:Owned""#), XVal::Num(-1.0));
+}
+
+#[test]
 fn player_swimming_source_tracks_player_motion_across_call_contexts() {
     let f = fixture();
     let mut g = game(&f);
@@ -142,6 +170,7 @@ fn player_swimming_source_tracks_player_motion_across_call_contexts() {
         g.set_motion(OTHER, Motion { swimming: other, ..Default::default() });
         assert_eq!(source(&mut g, "IsPlayerSwimming"), XVal::Num(f64::from(u8::from(player))));
         assert_eq!(source(&mut g, "OwnedOtherWeapon.IsPlayerSwimming"), XVal::Num(f64::from(u8::from(player))));
+        assert_eq!(source(&mut g, "PlayerREF.GetWaterImmersionPerc"), XVal::Num(f64::from(u8::from(player))));
         assert_eq!(source(&mut g, "PlayerREF.IsSwimming"), XVal::Num(0.0));
     }
     g.set_motion(FormId::PLAYER_REF, Motion { swimming: false, ..Default::default() });

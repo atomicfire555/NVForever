@@ -66,10 +66,20 @@ for models placed in cells (§5: fires, steam, smoke). Code:
   points. For [observed]: the sparks' gravity object is turned so the axis points down
   (strength 360); the flame's is named `Wind…` and points up (900: fire rises); the
   smoke trail's drifts sideways and up (9). `force_type` 1 pulls towards the object.
+  The direction does not turn with the effect: the flame's fire rises whichever way the
+  flamer points, and turned with it the same pull would drive the fire along or down
+  [hypothesis]. Open: a sideways pull in an effect turned about the vertical, and what
+  `world_aligned` changes (nif-engine-gap-audit.md, row 23).
 - **Drag.** The share `percentage` of the speed along `drag_axis` is lost 30 times a
   second (`DRAG_STEPS_PER_SECOND`). The rate is fitted, not read: the flame is thrown
   at 2,700 units/s with 0.14 on each axis, and at 30 steps a second it travels about
   600 units, near its projectile's range of 640.
+  The axis is the drag object's in the file and turns with the effect (rotation only, not
+  its scale) [hypothesis: as the bombs' axes and the colliders' do; #10168]. Until
+  2026-12-26 it was taken in the world's axes, which only an effect standing turned shows:
+  Megaton's cloud, turned with its marker, braked along its width instead of its thin side
+  and hardly spread, while the original's grows for 45 s [observed: #10168]. The flame's
+  three equal drags brake the same whichever way it points.
 - **Grow and fade.** Size goes from `base_scale` to 1 times the radius over
   `grow_time`, and back to `base_scale` over `fade_time` before death.
 - **Simple colour.** Three colours over the life: the first until "color 1 end", a
@@ -102,6 +112,51 @@ for models placed in cells (§5: fires, steam, smoke). Code:
   unlit shapes' vertex colours, nif.md §6; the impact dust's 0.27–0.43 greys drew as
   0.57–0.69 when used as linear values, too pale and too visible on walls (owner,
   playtest list 5 item 48)].
+  Converted once, as the mesh is built: the material leaves the shader's own conversion of
+  unlit vertex colours off (`nvf_assets::particles` `take_linear_colors`). Since #2435 both
+  ran, and the dirt dust's 0.27 drew as 0.06: a black cloud at noon [observed].
+- **Blended squares in a stack** (#10052). That second conversion had hidden another fault:
+  the colour factor of blended unlit shapes was fitted for a single sheet and darkens a
+  stack of thin squares. Each square of a blended system now takes the colour and alpha with
+  which the stack comes to what a blend in display values gives (nif.md §6 "Alpha blend of
+  unlit shapes").
+- **Alpha counted twice** (#10052) [hypothesis]. A blended system that tests alpha as well
+  (`NiAlphaProperty` bit 9) has the simple colour modifier's alpha, fades included,
+  squared (`SimpleColor::alpha_twice`); one without the test has it once. From five effects:
+  the swamp gas, an ashtray's smoke and a missile's fire have the test and come near the
+  original's frames only when squared; a chimney's and a missile launcher's smoke have
+  none, and squared they come out too faint or vanish. No other field compared (emissive
+  colour, material alpha, shader flags) separates the two groups. Why the test should do
+  this is not known. The share of the ground hidden at the thickest place (median) and how
+  much brighter the smoke makes the picture there (display values, lowest and highest of
+  the frames), the original [observed: p67a_thin_smoke_10052] beside NVForever:
+
+  | view | original | NVForever |
+  |---|---|---|
+  | swamp gas, 12:00 | 25 %, 13-23 | 28 %, 16-37 |
+  | swamp gas from above, 12:00 | 28 %, 11-27 | 32 %, 14-26 |
+  | swamp gas, 23:00 | 20 %, 7-12 | 24 %, 5-20 |
+  | ashtray, close | 6 %, 2-4 | 9 %, 4-6 |
+  | chimney from above, 12:00 | 46 %, 74-95 | 36 %, 58-83 |
+
+  Open: the chimney's smoke hides too little, and the launcher's puff is fainter and
+  shorter than the original's.
+- **How many particles a shot gives** (#10052), open. A pistol shot into dirt gives birth
+  here to 22 squares of dust and 52 flecks: the emitters' rates over the impact record's
+  effect duration, which is how long the effect's model stays [design]. That dust hides
+  about 95 % of what is behind it where all the squares overlap; the original's hides about
+  30 %, with 2 or 3 flecks [observed, one shot]. In the original the amount does not follow
+  that duration: the same model from a record with about a quarter of it gives as many flecks,
+  gone as soon, and four times the duration gives no longer puff [observed:
+  p84a_sword_impact_dust_10052, the records set on a bullet's impact]. What ends the births
+  is not known: observer check 10052-particles-per-shot.
+
+- **An impact's duration does not decide how much dust it raises** [observed:
+  p84a_sword_impact_dust_10052]. The sword's and the 10mm pistol's dirt impacts name one model,
+  and the sword's lasts about a quarter as long. The pistol fired with either, three shots each
+  in slow motion, raised as many flecks (7 to 18 and 8 to 11 darkened squares at 0.11 s) and the
+  last were gone at 0.23 to 0.29 s. Four times the pistol's duration brought no later flecks.
+  Four swings of a melee weapon at the ground raised nothing; walls and objects were not tried.
 
 ## 3. Engine
 
@@ -154,7 +209,7 @@ for models placed in cells (§5: fires, steam, smoke). Code:
   system with `explosionfire01.dds` plus a `BSValueNode` add-on node 14 (ADDN
   `MPSFireSmall01`) [observed, `fnvtool world refs`, `fnvtool nif decode`, 2026-10-20].
   A reference's scale moves and sizes the emitter box but not the particles' radii
-  [hypothesis: the game's rule not known]. An add-on node below a `BSDamageStage` node
+  [hypothesis: the game's rule not known] (one model excepted since #5841, §7.7). An add-on node below a `BSDamageStage` node
   emits only while its reference is at one of that node's model damage stages (a
   motorcycle's smoke once it is damaged, never on the Prospector Saloon's static bikes):
   `destruction-stages.md`.
@@ -534,6 +589,24 @@ whichever is larger (`put_back`) [observed: a logged run at that globe, every es
 began on the glass's surface; after the change a placed globe tipped on its side keeps
 its snow]. A test runs flakes in a globe placed there, upright and tilted.
 
+Carried (2026-12-21, #9481): a player who grabbed the Goodsprings globe four times and
+dropped it left its flakes scattered about the ground outside the glass [observed: player
+report R-H94EUFHW, NVForever]. Particles live in the world, each with its colliders where
+they were at its birth (`Particle::frame`), so the flakes and their glass stayed behind
+while the drawn globe went on [observed in code]. Now, when a placed model moves, the
+particles inside a spherical collider of its own go with it: their place, velocity and
+colliders are moved and turned as the model was (`particles.rs` `Live::carry_to`), and kept
+on the side of the glass and of the base plane they were on, as each frame's rounding far
+from the origin would take one through in time (`Collider::keep_side`). A bounce is also
+checked against the other colliders in the same step: in the corner of glass and base, the
+glass could put a flake back under the base, in a globe standing still too [observed: a
+simulation of the two colliders, 2 of 3,000 flakes, none since]. They still fall by
+the world's gravity. All other particles stay in the world. In the masters only the snow
+globes have such a collider (the count above) [observed]. That the original's flakes keep
+inside a carried globe is the owner's and the report's expectation; how they move in it
+(at once with the glass, or lagging and swirling) is not known [hypothesis: observer check
+9481-snow-globe-carried].
+
 ### 7.4 References a script enables (97 references; fixed)
 
 References disabled at the start are drawn by nvf-play when a script enables them
@@ -668,8 +741,46 @@ v\FuseSparks.dds`), below the node
     particle-emitting references are scaled (53 below 0.5), including 9 of 10
     `dlc03fxdarksmoke.nif` at `0.23`–`0.37` vs `0x00137F86` at scale `1` [observed:
     #3673 `fnvtool world refs` survey].
-  - The placed-reference radius still follows the fountain rule above. Observer
-    check 87 tracks the original-game smoke comparison.
+  - The placed-reference radius still follows the fountain rule above (one model
+    excepted since #5841, below).
+    Observer check 87 tracks the original-game smoke comparison.
+- **Update (#5841, 2026-12-13): one model sizes its particles by its reference's scale.**
+  - A second player report (TTW 0.9.0 and 0.9.1, Riverboat Landing, Fallout3.esm cell
+    `DLC04RiverboatLanding` 0x0A000E13) shows the same three references hiding the
+    steamboat behind one cloud wider than the boat [observed: the players' logs and
+    screenshots, private].
+  - The file's own fields are read as nif.xml names them [observed: `fnvtool nif decode`]:
+    `NiPSysGrowFadeModifier` grow time 20 s, fade time 0, base scale 0.08; the box
+    emitter's initial radius 2,447.5, radius variation 82.7, life 21 s. The grow/fade
+    reading (§3 "Grow and fade") gives 0.08 of the radius at birth and the whole radius
+    after 20 s; that is not what inflates the puffs.
+  - The radius is. Unscaled, a puff grows to about 2,450 units (half a cell) from an
+    emitter placed at 0.03; the file's own plume mesh (9,886 units tall) is drawn at
+    the reference's scale, so the puffs no longer fit it. A system node's scale and its
+    parents' already size the radius (`system_scale`); a reference's scale is one more
+    parent of the same nodes [hypothesis: the original composes the scales the same
+    way, as a scene graph does].
+  - Turning that on for every placed reference would undo the fountain fit above (the
+    Ultra-Luxe fountain's drops at half their #1547 size, Gomorrah's second roof fire
+    at 1.2 a fifth larger, the dark smoke at 0.23 to 0.37 and the tyre smoke smaller)
+    on a hypothesis. The maintainer's decision of 2026-12-13 on #7791: wait for
+    observer check 87 and fix this model alone meanwhile.
+  - Now [design, #5841]: placed references of the models in
+    `particles::RADIUS_TAKES_REFERENCE_SCALE`, only
+    `effects\tests\testsmokepillermesh01.nif`, multiply the radius of the particles
+    they give birth to by the reference's scale (`particles::frame_scale`), as the
+    grass-fire flames' holders already did (`ModelEmitter::scale_radius_with_holder`,
+    set by `ModelEmitter::placed` and `placed_from` from that list). Every other placed
+    reference keeps the fountain rule. Riverboat Landing's puffs are born at 260 to 278
+    units (scale 0.11) and 71 to 76 (0.03) and drawn at 0.08 of that, growing to it over
+    20 s. The log names each such reference's first births: `particles: <ref> <model> at
+    scale <k> sizes its particles by it: <system> radius <file> born <radius>, <drawn>
+    at <share> of its size` (smoke `ttw-riverboat-landing-smoke`).
+  - Settled by observer check 87 (the fountain and FalloutNV.esm's dark smoke) and
+    observer check 5841-riverboat-landing-smoke-size (this model in Fallout 3's Point
+    Lookout): if the original scales the radius by the reference everywhere, the list
+    goes and the rule applies to every placed reference; if not, the list's one entry
+    needs another explanation.
   - Grass-fire flames are runtime-spawned effects. Their holders contribute to
     the radius scale and `ModelEmitter::size` divides out that contribution during
     growth and shrink, so the radius keeps the linear growth factor [design, #3673].

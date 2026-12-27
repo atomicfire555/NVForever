@@ -13,7 +13,8 @@
 //! - What a buffer holds [hypothesis]: the cells drawn most recently, the drawn ones
 //!   included (36 = the 5 × 5 loaded cells and the 11 left last; the interior buffer is
 //!   the interior the player is in and the two before). An interior does not touch the
-//!   exterior buffer (the Strip example) nor the other way round.
+//!   exterior buffer (the Strip example) nor the other way round. Scripts have their own
+//!   account of the same cells, for OnLoad (`fnv_game::kept_cells`).
 //! - Actors in "interior cells that have not been visited, but are accessible through
 //!   teleport doors within player's loaded cell grid" are at Mid-Low, and "once actor's
 //!   level goes up to Mid-Low, it never seems to go back to Low" (Chet in Goodsprings)
@@ -27,6 +28,7 @@
 //!   of the grid into cells never drawn would drop at once to the 120 s rate, which left
 //!   Sunny Smiles's dog behind her]. Such a cell leaves the buffer like any other.
 
+use fnv_extender::traits::*;
 use bevy::prelude::*;
 use fnv_nav::Space;
 use std::collections::HashMap;
@@ -35,10 +37,7 @@ use crate::world::{Streamer, WorldData};
 use fnv_sim::{FormId, RefTable};
 use std::collections::HashSet;
 
-/// Exterior cells kept [observed: `uExterior Cell Buffer`, Fallout_default.ini].
-pub const EXTERIOR_CELLS: usize = 36;
-/// Interior cells kept [observed: `uInterior Cell Buffer`, Fallout_default.ini].
-pub const INTERIOR_CELLS: usize = 3;
+pub use fnv_game::kept_cells::{EXTERIOR_CELLS, INTERIOR_CELLS};
 
 /// The cells drawn most recently (module notes).
 #[derive(Debug, Default)]
@@ -215,7 +214,7 @@ pub fn remember(mut streamer: ResMut<Streamer>, world: Res<WorldData>, sim: Opti
 }
 
 /// Tell the scripts' game the cells kept, when they change (GetBufferedCells,
-/// GetCellBuffered; `fnv_game::nvse_jip12`): the exterior squares as their cells.
+/// GetCellBuffered; `fnv_extender::nvse_jip12`): the exterior squares as their cells.
 pub fn tell_game(streamer: Res<Streamer>, script: Option<ResMut<nvf_play::script::ScriptState>>, mut told: Local<Vec<(u32, (i32, i32))>>, mut told_in: Local<Vec<u32>>) {
     let Some(rt) = script.and_then(|s| s.into_inner().rt.as_mut()) else { return };
     let (ext, int) = streamer.buffer.cells();

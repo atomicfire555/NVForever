@@ -69,7 +69,7 @@ pub fn build(g: &mut fnv_game::game::Game, defaults: &[(FormId, f32)], dt: Optio
         .held_perks(player)
         .into_iter()
         .map(|(id, rank)| {
-            let def = g.data.perks.get(&id);
+            let def = g.data.perk(id);
             let name = def.map(|d| d.name.clone()).filter(|n| !n.is_empty()).or_else(|| label(g, id));
             json!({ "perk": hex(id), "name": name, "rank": rank, "trait": def.is_some_and(|d| d.is_trait), "hidden": def.is_some_and(|d| d.hidden) })
         })
@@ -154,7 +154,7 @@ pub fn build(g: &mut fnv_game::game::Game, defaults: &[(FormId, f32)], dt: Optio
             "ref": hex(id), "edid": label(g, id), "base": base.map(hex), "base_name": base.and_then(|b| label(g, b)),
             "distance": dist.round(), "pos": pos.map(|p| [p[0].round(), p[1].round(), p[2].round()]),
             "health": (health * 10.0).round() / 10.0,
-            "dead": x.is_some_and(|x| x.dead), "unconscious": x.is_some_and(|x| x.unconscious),
+            "dead": x.is_some_and(|x| x.dead), "unconscious": x.is_some_and(|x| x.set_unconscious()),
             "package": x.and_then(|x| x.current_package).map(hex),
             "combat_target": g.fighting_target_of(id).map(hex),
         }));

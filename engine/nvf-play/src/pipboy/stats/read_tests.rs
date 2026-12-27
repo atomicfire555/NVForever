@@ -338,6 +338,13 @@ fn pipboy_stats_skips_unnamed_perks() {
     let snap = snapshot(&mut forms, &mut sim, Some(&mut script));
     let names: Vec<&str> = snap.perks.iter().map(|r| r.name.as_str()).collect();
     assert_eq!(names, vec!["Named Perk"]);
+    assert_eq!(snap.perks[0].icon, None);
+
+    // The icon a script gave the perk (#9643).
+    let g = &mut script.rt.as_mut().unwrap().game;
+    g.run_query("Begin Function {}\nSetTexturePath \"perk.dds\" NamedPerk\nEnd\n", Default::default()).unwrap();
+    let snap = snapshot(&mut forms, &mut sim, Some(&mut script));
+    assert_eq!(snap.perks[0].icon.as_deref(), Some("perk.dds"));
 }
 
 #[test]
@@ -467,6 +474,23 @@ fn a_spell_effect_shows_while_its_condition_holds() {
     assert_eq!(line.text, model::changes_text(&changes));
 }
 
+/// #9747: an effect that started from an entry a script had changed or added keeps its value
+/// on EFF after a load, when the scripts' changes are gone.
+#[test]
+fn a_scripted_effect_keeps_its_value_on_eff_after_a_load() {
+    let (mut forms, mut sim, mut script) = spells_game(5.0);
+    {
+        let g = &mut script.rt.as_mut().unwrap().game;
+        assert!(!g.effects_edited(FormId(RAD_POISONING)));
+        let e = g.effects.iter_mut().find(|e| e.source == FormId(RAD_POISONING) && !e.inactive && e.change.is_some()).unwrap();
+        (e.scripted, e.index) = (true, 9);
+        e.change.as_mut().unwrap().code = LUCK;
+    }
+    let snap = snapshot(&mut forms, &mut sim, Some(&mut script));
+    let line = snap.effects.iter().find(|l| l.name == "Radiation Poisoning").expect("still listed");
+    assert!(line.text.contains(&forms.short_name(LUCK)), "{}", line.text);
+}
+
 #[test]
 fn only_aid_items_and_spells_are_sources_of_their_own_lines() {
     assert!(listed_source(Some(*b"ALCH")));
@@ -591,4 +615,25 @@ fn zero_and_hidden_variable_changes_are_not_shown() {
     }
     assert!(shown_change(61, 5.0), "EMP Resistance is shown");
     assert!(shown_change(72, 1.0), "Ignore Crippled Limbs is shown");
+}
+
+/// #9747: the ITEMS card and the EFF list tell an enchantment's effects as scripts changed
+/// them.
+#[test]
+fn the_pages_tell_the_effects_scripts_changed() {
+    let plugins: &'static [fnv_esm::Plugin] = Box::leak(Box::new([plugin()]));
+    let lo: &'static LoadOrder<'static> = Box::leak(Box::new(LoadOrder::new(plugins).unwrap()));
+    let schema: &'static Schema = Box::leak(Box::new(Schema::load_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../schemas/fnv")).unwrap()));
+    let mut forms = Forms::new(lo, schema);
+    let mut script = ScriptState::over_plugins(plugins);
+    let g = &mut script.rt.as_mut().unwrap().game;
+    let hat = forms.item_ench(HAT).unwrap();
+    let was = forms.ench(hat);
+    let now = forms.live_ench(Some(g), hat);
+    assert_eq!((&now.changes, &now.effects), (&was.changes, &was.effects));
+    g.run_query(&format!("Begin Function {{}}\nref h\nref e\nlet h := StringToRef \"{HAT:08X}\"\nlet e := StringToRef \"{hat:08X}\"\nSetNthEffectTraitNumeric e 0 0 9\nSetObjectEffect h\nEnd"), Default::default()).unwrap();
+    let now = forms.live_ench(Some(g), hat);
+    assert_eq!((now.changes[0].1, now.changes.len(), &now.name), (9.0, was.changes.len(), &was.name));
+    assert_eq!(forms.live_item_ench(Some(g), HAT), None);
+    assert_eq!(forms.live_item_ench(None, HAT), Some(hat));
 }

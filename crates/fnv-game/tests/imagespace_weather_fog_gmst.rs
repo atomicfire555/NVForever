@@ -2,6 +2,7 @@
 //! (15..=20), revision/instance-id isolation, and `SetNumericGameSetting` /
 //! `SetStringSetting` live GMST readback (docs/spec-notes/world.md §6).
 
+use fnv_extender::traits::*;
 use crate::common;
 
 use common::*;
@@ -117,7 +118,7 @@ fn fixture() -> Fixture {
 
 fn game(f: &Fixture) -> Game<'_> {
     let world = World::new(&f.forms, &f.refs, SimConfig::default());
-    Game::new(&f.data, world, GameConfig { strict: true, ..GameConfig::default() })
+    fnv_extender::new_game(&f.data, world, GameConfig { strict: true, ..GameConfig::default() })
 }
 
 fn q(g: &mut Game<'_>, body: &str) -> XVal {
@@ -216,7 +217,7 @@ fn imagespace_and_weather_fog_tokens_track_live_edits_and_isolate_instances() {
     // while preserving saved SetCellImageSpace.
     let snap = g.snapshot();
     let world2 = World::new(&f.forms, &f.refs, SimConfig::default());
-    let g2 = Game::restore(&f.data, world2, GameConfig { strict: true, ..GameConfig::default() }, &snap).unwrap();
+    let g2 = fnv_extender::restore(&f.data, world2, GameConfig { strict: true, ..GameConfig::default() }, &snap).unwrap();
     assert_ne!(g2.image_space_sync_token().0, id0, "new/restored Game must have distinct instance_id");
     assert_eq!(g2.image_space_sync_token().1, 0);
     assert!(g2.image_space_trait_overrides(FormId(IMGS_A)).is_empty());
@@ -391,6 +392,8 @@ fn weather_visual_and_worldspace_imagespace_tokens_track_live_edits_and_isolate_
          SetWeatherRGBColor OwnedWeatherA 3 1 040080120\n\
          SetWeatherRGBColor OwnedWeatherA 2 1 120140160 2",
     );
+    assert_eq!(q(&mut g, "SetFunctionValue (GetWeatherRGBColor OwnedWeatherA 1 1)"), XVal::Num(200100050.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (GetWeatherRGBColor OwnedWeatherA 2 1 2)"), XVal::Num(120140160.0));
     let vis_rev1 = g.weather_visual_sync_token().1;
     assert!(vis_rev1 > vis_rev0);
     assert_eq!(g.weather_fog_sync_token().1, fog_rev0, "RGB edits must not bump weather_fog_revision");
@@ -404,6 +407,8 @@ fn weather_visual_and_worldspace_imagespace_tokens_track_live_edits_and_isolate_
     q(&mut g, "SetWeatherRGBColor OwnedWeatherA 1 1 200100050");
     assert_eq!(g.weather_visual_sync_token().1, vis_rev1);
 
+    q(&mut g, "SetImageSpaceModTrait OwnedCartoAdpt 1 0.75");
+    assert_eq!(q(&mut g, "SetFunctionValue (GetImageSpaceModTrait OwnedCartoAdpt 1)"), XVal::Num(0.75));
     // SetWeatherImageSpaceMod (assign and omitted clear to 0) bumps weather_visual_revision;
     // non-IMAD forms and explicit null 0 are no-ops [observed: w6d2p2_17_weather_traits_rgb_imad_textures].
     q(&mut g, "SetWeatherImageSpaceMod OwnedWeatherA 1 OwnedCartoAdpt");
@@ -437,7 +442,7 @@ fn weather_visual_and_worldspace_imagespace_tokens_track_live_edits_and_isolate_
 
     // Game::restore gets a distinct instance_id and clears session-only weather visual overrides.
     let snap = g.snapshot();
-    let g2 = Game::restore(&f.data, World::new(&f.forms, &f.refs, SimConfig::default()), GameConfig { strict: true, ..GameConfig::default() }, &snap).unwrap();
+    let g2 = fnv_extender::restore(&f.data, World::new(&f.forms, &f.refs, SimConfig::default()), GameConfig { strict: true, ..GameConfig::default() }, &snap).unwrap();
     assert_ne!(g2.weather_visual_sync_token().0, id0);
     assert_eq!(g2.weather_visual_sync_token().1, 0);
     assert!(g2.weather_color_overrides().is_empty());

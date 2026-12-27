@@ -124,10 +124,15 @@ actors keep #2536's rule.
 
 0 on 2,601 NPCs and 1.0 on 1,124; the rest lie between 0.85 and 1.1. Height is on the
 Traits tab, so a templated NPC with "Use Traits" takes its template's [documented: GECK
-wiki Traits Tab - NPC, Category:NPC; `fnv_actor::resolve`, #7380]. The drawn scale of an
-NPC is the reference's scale × the race's height for its sex (actors.md §3) × its
-height, where 0 counts as 1 [hypothesis: the NVSE functions GetNPCHeight / SetNPCHeight
-read and write it; the wiki does not say how it is applied]. Hit volumes and the
+wiki Traits Tab - NPC, Category:NPC; `fnv_actor::resolve`, #7380]. An NPC is drawn at the
+reference's scale × its own height, which **replaces** the race's height for its sex
+(actors.md §3); 0 stands for the race's [observed: the pelvis of people standing on one
+floor, as a share of an adult man's: 0.85 for Pete, who has a height of his own, and 0.80 for two
+Boomer kids who leave it to their race; jobs p70b_pete_on_the_couch_8727 and
+p90a_children_standing_and_on_the_couch_8727, #8727]. Before, we multiplied the two and drew
+Pete at 0.68. Of the NPCs whose race has another height than 1, he is the only one the rule
+changes, in the base game and in TTW 3.4: the others leave theirs to the race, or have
+the same as it [observed: records]. Hit volumes and the
 character capsule are not scaled by it.
 
 ## 6. Chance none on leveled actor lists (LVLN, LVLC)
@@ -249,6 +254,7 @@ does nothing on it; each settle of the awareness drops whatever alarms, targets 
 calls for help it was given; and the engine fixes its heading as for a Turning Speed
 of 0. [documented: GECK wiki Stats Tab for Creatures and AI Data; observed: in the
 masters the placed fixtures are MrHouse and MrHouseOFFLINE (Mr. House's screens),
+YesManMainframe (Yes Man's, below),
 NVCRMrHouse (his life-support chamber, Turning Speed 30) and NVCRFestus; the turrets,
 also Immobile and Unaggressive, carry their guns (tests/fixtures_data.rs);
 hypothesis: the original lets such an actor take no part in a fight; owner ruling
@@ -259,6 +265,21 @@ which House's body can be killed as the owner ruled. Before, a screen became hos
 after House's death: the murder made it a crime enemy (`Game::crime_enemy` comes
 before Aggression) or a script's StartCombat or a hit did [hypothesis: which one the
 owner's game took is not in the report]. Observer check 181.
+
+**Whose Immobile flag** (#9900): the creature's own, as for Is Ghost and Invulnerable
+(§3): no actor template supplies it, and a leveled list, placed or supplying the Base
+Data, stands for its pick (`Game::is_immobile`, `GameData::own_flags_source_at_with`).
+`YesManMainframe` (0x0016A21D), Yes Man's screen in the penthouse, is flagged Immobile
+with a Turning Speed of 0 itself and takes its Base Data from `VMQTopsYesMan`
+(0x001164F9), a Securitron that walks [observed: FalloutNV.esm, the two records, #9900].
+From 2026-12-09 to 2026-12-24 (#7069) the flag was read from the Base Data template, so
+the screen was not held still and could be set on the player. [hypothesis: that the
+original counts the own flag; a flag the template overruled would do nothing, and the
+owner's rule is that the screens never turn, #2150.] In the masters it is the only
+creature whose own flag differs from its Base Data template's; it is placed twice,
+0x0016A21E and 0x00171B45, and both now read Immobile, Turning Speed 0 and a fixture
+[observed: the test `yes_mans_screen_is_immobile_by_its_own_record`, tests/fixtures_data.rs,
+run with the game's data, 2026-12-24]. Smoke: `yes-man-screen-never-turns`.
 
 ## 10. Checks
 

@@ -97,7 +97,7 @@ fn fixture() -> Fixture {
 
 fn game(f: &Fixture) -> Game<'_> {
     let world = World::new(&f.forms, &f.refs, SimConfig::default());
-    let mut g = Game::new(&f.data, world, GameConfig { strict: true, ..GameConfig::default() });
+    let mut g = fnv_extender::new_game(&f.data, world, GameConfig { strict: true, ..GameConfig::default() });
     g.player_entered(Some(FormId(CELL)));
     g
 }
@@ -144,6 +144,9 @@ fn attach_ash_pile_places_one_linked_pile() {
     assert_eq!(s.base, FormId(GOO));
     assert_eq!(s.pos, [100.0, 200.0, 10.0]);
     assert_eq!(s.rot, [0.0, 0.0, 1.5]);
+    let on = fnv_game::game::RunCtx { self_ref: Some(pile), ..Default::default() };
+    let source = g.run_query("Begin Function { }\nSetFunctionValue (GetAshPileSource)\nEnd\n", on).unwrap();
+    assert_eq!(source, fnv_script::vm::XVal::Ref(RAIDER_REF.0));
     assert_eq!(g.ash_pile_source(pile), Some(RAIDER_REF));
     assert_eq!(g.misc_stat(fnv_game::misc_stats::DISINTEGRATIONS), 1.0);
     // A second call leaves the one pile.

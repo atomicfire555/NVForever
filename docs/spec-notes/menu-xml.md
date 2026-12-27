@@ -1875,6 +1875,13 @@ power of two (`256`, `512`, `1024`, `2048`) [design], driving both the render-ta
 `textureSize`, or specifies a non-finite / `< 1` / invalid value, NVForever defaults to
 `1024` so unmodded vanilla behavior is unchanged [design].
 
+Interiors with rooms [design, #8923]: NVForever hides the rooms the player's eye does not
+see (level-design.md §3) by moving their meshes to a render layer of their own. The
+minimap's camera draws that layer too, as it looks from above: the picture had lost the
+walls and floors of every room but those in the player's view. [observed: Fallout3.esm,
+SpringvaleSchool02, the cell of the report] the cell has 7 room markers and 5 portals.
+[hypothesis] That the original's plugin draws those rooms too was not checked.
+
 Placement on wide windows [design, #5767]: the window is laid out as the HUD's other mod
 tiles, in the HUD's interface units, with `screen()` written in those units while no menu is up
 (`tiles::write_hud_screen`, §4.2's `screen()` row), so a window anchored to a corner by
@@ -1888,19 +1895,69 @@ minimap: window at …"). Open: that this is the fault in report R-JF4JSXE5 is a
 tile's visibility and move it off-screen for a rendering path that depends on
 `Depth Resolve`. The third-party XML interaction is unverified in the original game.
 
-[design] While `Depth Resolve` is absent from NVForever's `PLUGINS` registry, startup
-temporarily disables only an enabled UIO entry that matches all three identifiers:
-`stentorious\realtimepipboymap\modernminimap.xml` as the include,
-`menus\prefabs\stentorious\modernminimap\main.xml` as a prefab target, and
-`modernminimap` as the tile. The HUD prefab retains its layout and other injections
-still apply. This temporary compatibility exception is NVForever behavior, separate
-from original-game behavior. No mod DLL or source code was consulted. The loader
-tests use synthetic XML and trait values.
+[observed: Realtime Pip-Boy Map v1.4.2 (<https://www.nexusmods.com/newvegas/mods/92277>),
+Script Runner input `ln_RealtimePipBoyMap.txt` lines 30–37, inspected as text on
+2026-12-27] The startup check treats a missing Modern Minimap dependency separately.
+Its Depth Resolve warning covers installed versions below 131 and excludes the absent
+result (-1). This is a file observation; original-game rendering remains unverified.
+
+[design] Apply enabled UIO injections in normal order and run matching Script
+Runner files on each applicable load. The former workaround disabled one
+prefab override by name and skipped its initialization file. Neither loader
+should infer dependency requirements from filenames, tile names or placement.
+Leave unknown plugin versions absent (see ext-version.md §4). Synthetic tests
+cover an off-screen override, an independent injection, repeated loads and
+the cases without an override or UIO.
 
 [hypothesis] The plugin's camera is orthographic with north up. This has not been observed
-in the original game. Open: the plugin's exact look (classic mode's shading, interiors
-under a ceiling 10,000 over the player) and any other INI settings future versions may add
-are not read; the picture is the lit scene from above.
+in the original game.
+
+[design] Orthographic scale check for the contract above. For a half-extent
+H, a square texture of N texels maps a world displacement d along a camera axis
+to d × N / (2H) texels. Drawing the texture at twice the window width W
+therefore gives d × W / H interface units, the same scale as the marker
+displacement. The clip exposes H world units across the window. Camera
+clearance changes the depth slice only. A second zoom, a perspective field of
+view or a room-dependent fit would break this correspondence. The projection
+onto a model uses the already laid out crop (see `held-ui-projection-state.md`).
+
+[design] A local picture must use the same coordinate basis as its
+origin displacement. In the existing tile adapter, the optional cell angle
+is in degrees. Rotate the capture axes so a displacement (x, y) projects to
+(x cos a − y sin a, x sin a + y cos a) before the screen Y inversion. Leave
+the subsequent picture turn and icon layout to the menu. An absent or
+non-finite angle gives north-up. This choice concerns presentation only.
+It makes no change to the reported cell rotation or the separate probe
+evidence in `jip-world-12.md`.
+
+[design] Interior ceiling clearance and scene-settle gating (`nvforever::minimap_render`):
+in interior cells (`Streamer::interior.is_some()`, falling back to `Location::interior`),
+`camera_for` caps `_CameraOffset` at `INTERIOR_MAX_OFFSET = 120.0` game units above the
+player's feet (just above standing eye height and strictly below low interior shack and
+standard 256-unit ceilings) so high offsets (`10000`, `200`) do not render unlit exterior
+roof/ceiling slabs above the room, while preserving smaller explicit offsets and full
+exterior offsets.
+`minimap_render::update` also defers rendering while a loading screen is active/held
+(`Loading::active() || Loading::world_held()`) or `Streamer::settled` is false, captures
+the `(Request, interior)` pose at staging activation so the camera stays fixed through
+settlement, renders into a separate staging `back` texture while `RuntimeImages` continues
+serving the last completed `front` texture, and uses a bounded `RenderSettle` heuristic
+(requiring at least 3 active frames and 2 consecutive fresh `PipelineGate::frames()` quiet
+samples with `busy == 0 && pending_uploads == 0`, or 3 main-world ticks when `PipelineGate`
+is absent) before swapping `back` into `front` and writing the captured
+`_MapOriginX`/`_MapOriginY`. [design] At the 90-frame limit, if no picture has
+been published yet, swap in the latest staging image with its captured origin even
+if some draws may still be missing. Later timeouts keep the previous front and its
+origin together. Both timeouts deactivate the camera for a 30-frame retry cooldown.
+
+[observed: #2418, Windows Vulkan, FalloutNV.esm, cold pipeline cache, smoke-dev]
+In minimap-rooms the first minimap view requested 34 additional pipelines. The last
+mesh pipeline took 4.930 s to compile, longer than the original four seconds from
+scheduled request to screenshot. The HUD still showed the placeholder at capture.
+The scenario checks publication before the later screenshot. Inspect the floor
+plan separately since publication alone cannot establish that every room drew.
+Open: the plugin's exact look (classic mode's shading) and any other INI settings future
+versions may add are not read; the picture is the lit scene from above.
 
 ## 12. BookMenu layout variants and JIP TextInput layout (`BookMenu`, `TextEditMenu`)
 
@@ -1943,7 +2000,7 @@ menu layouts.
   default 0), and `user3` (y offset, default 0), plus `NOGLOW_BRANCH/TEM_TitleText`,
   `NOGLOW_BRANCH/TEM_TextInputBox/TEM_InputText`, and `NOGLOW_BRANCH/TEM_OKButton`.
 - [design: `crates/fnv-game/src/ui_text_input.rs`, `crates/fnv-game/src/ui_loading.rs`,
-  `crates/fnv-game/src/nvse_jip12.rs`, `engine/nvf-play/src/chargen.rs`]
+  `crates/fnv-extender/src/nvse_jip12.rs`, `engine/nvf-play/src/chargen.rs`]
   - While `ShowTextInputMenu` is active (`Game::text_input().is_some()`),
     `ui_loading::sync` prefers `nvse\plugins\textinput\texteditmenu.xml` when present in
     the VFS, falling back to the indexed `TextEditMenu` class path

@@ -15,27 +15,28 @@
 //! our wording of the GECK wiki) unless tagged otherwise. docs/spec-notes/scripts.md §7
 //! lists every function with its evidence.
 
-pub(crate) mod actor;
+pub mod actor;
 mod ai_state;
 pub mod camera;
 pub mod console;
 pub mod codemod;
 mod fighting;
-pub(crate) mod fo3;
+pub mod fo3;
 pub mod toggles;
 pub(crate) mod furniture;
-pub(crate) mod items;
+pub mod items;
 mod magic;
 pub mod misc;
 pub mod navigation;
-pub(crate) mod objects;
+pub mod objects;
 pub use objects::{critical_stage_culls, CRITICAL_DISINTEGRATE_END, CRITICAL_GOO_END};
 pub(crate) mod player;
 pub(crate) mod player_source;
 mod quest;
-pub(crate) mod refs;
+pub mod refs;
 pub use refs::FADE_OUT_HOLD;
-mod reputation;
+pub(crate) use fighting::fire_waiting;
+pub(crate) mod reputation;
 pub mod senses;
 pub mod stubs;
 pub mod ui;
@@ -768,7 +769,7 @@ pub fn registry() -> &'static [(u16, &'static str, Kind)] {
             (0x11A7, "PipBoyRadio", Impl(crate::radio::pipboy_radio)),
             (0x11C4, "SetNPCRadio", Impl(crate::radio::set_npc_radio)),
             (0x11FB, "SetRumble", NoOp("controller rumble: no controller rumble on the PC version")),
-            (0x1189, "PurgeCellBuffers", NoOp("memory: the original's cell buffers; cells here load and unload by distance")),
+            (0x1189, "PurgeCellBuffers", Impl(fo3::purge_cell_buffers)),
             (0x1163, "PreloadMagicEffect", NoOp("loading: effect particles load when drawn")),
             (0x1223, "ForceTerminalBack", Impl(ui::force_terminal_back)),
             // The console's camera (camera.rs; opcodes of our own, fnv_script::table::CONSOLE_OPCODE_BASE).

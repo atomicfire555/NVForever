@@ -190,7 +190,7 @@ fn fixture() -> Fixture {
 
 fn game(f: &Fixture) -> Game<'_> {
     let world = World::new(&f.forms, &f.refs, SimConfig::default());
-    let mut g = Game::new(&f.data, world, GameConfig { strict: true, ..GameConfig::default() });
+    let mut g = fnv_extender::new_game(&f.data, world, GameConfig { strict: true, ..GameConfig::default() });
     g.player_entered(Some(FormId(CELL)));
     g
 }
@@ -219,7 +219,7 @@ fn roundtrip<'a>(g: &Game<'a>) -> Game<'a> {
     let bytes = serde_json::to_vec(&g.checked_snapshot().unwrap()).unwrap();
     let snapshot: GameSnapshot = serde_json::from_slice(&bytes).unwrap();
     let world = World::restore(g.world.forms, g.world.placed, &snapshot.sim).unwrap();
-    Game::restore(g.data, world, g.cfg, &snapshot).unwrap()
+    fnv_extender::restore(g.data, world, g.cfg, &snapshot).unwrap()
 }
 
 #[test]
@@ -230,12 +230,14 @@ fn add_spell_propagates_to_siblings_creatures_and_newly_spawned_actors() {
     // Pre-sync RefB so its `abilities_given` fast path is already warm before RefA.AddSpell.
     g.sync_actor_effects(FormId(REF_B));
     assert_eq!(n(&mut g, "RefB.IsSpellTarget BuffAbility"), 0.0);
+    assert_eq!(n(&mut g, "RefB.IsSpellTargetAlt BuffAbility"), 0.0);
     assert_eq!(n(&mut g, "RefB.GetAV DamageThreshold"), 0.0);
 
     q(&mut g, "RefA.AddSpell BuffAbility");
     assert_eq!(n(&mut g, "RefA.IsSpellTarget BuffAbility"), 1.0);
     assert_eq!(n(&mut g, "RefA.GetAV DamageThreshold"), 15.0);
     assert_eq!(n(&mut g, "RefB.IsSpellTarget BuffAbility"), 1.0);
+    assert_eq!(n(&mut g, "RefB.IsSpellTargetAlt BuffAbility"), 1.0);
     assert_eq!(n(&mut g, "RefB.GetAV DamageThreshold"), 15.0);
     assert_eq!(n(&mut g, "GetNumActorEffects SharedNpc"), 1.0);
     assert_eq!(n(&mut g, "GetNthActorEffect 0 SharedNpc"), f64::from(BUFF_ABILITY));

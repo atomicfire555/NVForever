@@ -29,6 +29,12 @@ struct Globals {
     @if(NVF_SURFACE_WEATHER)
     // NVForever surface wetness and rain, packed as two UNORM16 values.
     surface_weather: u32,
+    @if(NVF_SURFACE_WEATHER || NVF_VEGAS_FRAME) weather_params: vec4<f32>,
+    @if(NVF_SURFACE_WEATHER || NVF_VEGAS_FRAME) weather_grid: vec4<f32>,
+    @if(NVF_SURFACE_WEATHER || NVF_VEGAS_FRAME) weather_cells: array<vec4<u32>, 256>,
+    @if(NVF_SURFACE_WEATHER || NVF_VEGAS_FRAME) weather_impulses: array<vec4<f32>, 8>,
+    @if(NVF_SURFACE_WEATHER || NVF_VEGAS_FRAME) weather_radii: array<vec4<f32>, 2>,
+    // After the weather field, which stands here whenever these do (Rust writes both).
     // NVForever: what the ported Vegas Shaders effects read (globals.rs `VegasFrame`).
     @if(NVF_VEGAS_FRAME)
     vegas: VegasFrame,

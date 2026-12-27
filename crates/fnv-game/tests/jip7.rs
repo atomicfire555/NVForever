@@ -2,6 +2,7 @@
 //! ammunition, ammo effects, projectiles, explosions, impact data, weathers and climates,
 //! armour.
 
+use fnv_extender::traits::*;
 use crate::common;
 
 use common::*;
@@ -169,7 +170,7 @@ fn fixture() -> Fixture {
 
 fn game(f: &Fixture) -> Game<'_> {
     let world = World::new(&f.forms, &f.refs, SimConfig::default());
-    Game::new(&f.data, world, GameConfig { strict: true, ..GameConfig::default() })
+    fnv_extender::new_game(&f.data, world, GameConfig { strict: true, ..GameConfig::default() })
 }
 
 /// The value a query's last line sets.
@@ -201,7 +202,11 @@ fn ammunition_and_its_effects() {
     q(&mut g, "SetAmmoTraitNumeric TestAmmo 0 2500");
     q(&mut g, "SetAmmoTraitNumeric TestAmmo 2 0.25");
     q(&mut g, "SetAmmoTraitNumeric TestAmmo 3 12");
+    assert_eq!(n(&mut g, "GetAmmoTraitNumeric TestAmmo 0"), 2500.0);
     assert_eq!(n(&mut g, "GetAmmoSpeed TestAmmo"), 2500.0);
+    q(&mut g, "SetWeaponProjectile TestProjectile2 TestGun");
+    assert_eq!(n(&mut g, "GetWeaponProjectile TestGun"), f64::from(PROJ2));
+    assert_eq!(g.projectile_for_launch(FormId(WEAP), None, Some(FormId(PROJ)), None).0, Some(FormId(PROJ2)));
     assert_eq!(n(&mut g, "GetAmmoConsumedPercent TestAmmo"), 0.25);
     assert_eq!(g.num_field(FormId(AMMO), "DATA", "clip_rounds"), 12.0);
     q(&mut g, "SetAmmoTraitNumeric TestAmmo 1 3");
