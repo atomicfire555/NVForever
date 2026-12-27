@@ -369,6 +369,7 @@ pub const SECTIONS: &[Section] = &[
             "controls:bind:Toggle Visual Preset",
             "controls:bind:Visual Preset Editor",
             "controls:bind:Vegas Shaders Menu",
+            "controls:bind:Mod Scanner",
             "controls:bind:Console",
             "controls:bind:Screenshot",
         ],

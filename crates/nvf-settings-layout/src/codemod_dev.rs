@@ -92,6 +92,7 @@ pub const DEFAULT_CONTROL_KEYS: &[(&str, &str)] = &[
     ("Toggle Visual Preset", ""),
     ("Visual Preset Editor", ""),
     ("Vegas Shaders Menu", "O"),
+    ("Mod Scanner", "F11"),
     ("Console", "`"),
     ("Screenshot", "F12"),
     ("Accept", ""),

@@ -112,6 +112,7 @@ pub mod yui_ini;
 mod ysi_filename;
 mod ysi_predicates;
 pub mod source_compile;
+pub mod mod_scan;
 pub mod script_misses;
 pub mod softlock;
 pub mod split_premade;

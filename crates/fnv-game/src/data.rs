@@ -2397,7 +2397,7 @@ impl GameData {
         let table = std::mem::take(&mut d.table);
         if long_way {
             let recompiled = crate::source_compile::compile_picked(lo, schema, &table, &units);
-            d.source_units.extend(crate::source_compile::apply(&mut units, recompiled, &mut d.issues));
+            d.source_units.extend(crate::source_compile::apply(&mut units, recompiled, &table, &mut d.issues));
         }
         let recompiled = std::thread::scope(|scope| {
             let compile = scope.spawn(|| if long_way { crate::source_compile::Recompiled::none() } else { crate::source_compile::compile_picked(lo, schema, &table, &units) });
@@ -2706,7 +2706,7 @@ impl GameData {
             recompiled
         });
         d.table = table;
-        d.source_units.extend(crate::source_compile::apply(&mut units, recompiled, &mut d.issues));
+        d.source_units.extend(crate::source_compile::apply(&mut units, recompiled, &d.table, &mut d.issues));
         for (u, c) in units.iter_mut().enumerate() {
             if let UnitOwner::Script { form } = c.unit.owner {
                 // SCHR flag "Enabled" clear: non-UDF scripts do not run [documented: xEdit

@@ -203,6 +203,9 @@ pub enum Control {
     /// Open and close the Vegas Shaders menu (`nvforever::vegas_menu`), on O as in Vegas
     /// Shaders; O is free in the original's key layout [fork only].
     VegasShadersMenu,
+    /// Open and close the mod scanner (`nvforever::mod_scan_menu`), on F11, which no default
+    /// binding has [fork only].
+    ModScanner,
     /// Open and close the console (the original's ` key; Stewie's Tweaks iConsoleKey), a
     /// binding like any other [design: owner 2026-11-16: "make the console hotkey and
     /// screenshot hotkey a normal rebindable key"].
@@ -232,7 +235,7 @@ pub enum Control {
 /// opens it meanwhile) [design, #3634: the maintainer's decision]; Vanity Camera on Z, Grab's
 /// key, with no controller button (module notes) [design, #6536: the owner's choice of key];
 /// co-op Chat on Y, free in the original's key layout, rebindable [design, #8124].
-pub const GAME_CONTROLS: [(Control, &str, u32); 75] = [
+pub const GAME_CONTROLS: [(Control, &str, u32); 76] = [
 
     (Control::Forward, "Forward", 0x0011FF13),
     (Control::Back, "Back", 0x001FFF14),
@@ -308,6 +311,7 @@ pub const GAME_CONTROLS: [(Control, &str, u32); 75] = [
     (Control::ToggleVisualPreset, "Toggle Visual Preset", 0xFFFFFFFF),
     (Control::VisualPresetEditor, "Visual Preset Editor", 0xFFFFFFFF),
     (Control::VegasShadersMenu, "Vegas Shaders Menu", 0x0018FFFF),
+    (Control::ModScanner, "Mod Scanner", 0x0057FFFF),
     // Bound by default, as before they were bindings (the keys as the INI codes them).
     (Control::Console, "Console", 0x0029FFFF),
     (Control::Screenshot, "Screenshot", 0x0058FFFF),
@@ -386,7 +390,7 @@ pub const SCREEN_CONTROLS: [Control; 17] = [
 /// Where the Tweaks tab's keys start in [`GAME_CONTROLS`]: none is bound unless the
 /// player binds it (`crate::tweaks`), but Push to Talk ([`Control::VoicePushToTalk`],
 /// bound to B by default, left unbound when an INI without its line already uses B), the
-/// Vegas Shaders menu's (O, as in Vegas Shaders) and,
+/// Vegas Shaders menu's (O, as in Vegas Shaders), the mod scanner's (F11) and,
 /// at the end, the console's and the screenshot's ([`BOUND_EXTRA_CONTROLS`]), bound by
 /// default.
 pub const TWEAK_CONTROLS: usize = 35;
@@ -1028,6 +1032,7 @@ pub fn label(c: Control) -> &'static str {
         ToggleVisualPreset => "Toggle Visual Preset",
         VisualPresetEditor => "Visual Preset Editor",
         VegasShadersMenu => "Vegas Shaders Menu",
+        ModScanner => "Mod Scanner",
         Console => "Console",
         Screenshot => "Screenshot",
         Accept => "Accept",
@@ -1272,8 +1277,9 @@ pub fn read_controls(text: &str, b: &mut Bindings, bad: &mut Vec<String>) -> (us
     // default key (B). If a control of that INI already holds the key, Push to Talk stays
     // unbound: the chat's microphone must never open on a key the player uses for
     // something else (the lines above are applied without a swap). The co-op Chat (Y) is
-    // kept the same way, so its line never opens on a key the player gave to another control.
-    for control in [Control::VoicePushToTalk, Control::Chat] {
+    // kept the same way, so its line never opens on a key the player gave to another control,
+    // and so is the mod scanner (F11).
+    for control in [Control::VoicePushToTalk, Control::Chat, Control::ModScanner] {
         if ini_get(text, SECTION, Bindings::name(control)).is_some() {
             continue;
         }
@@ -3039,11 +3045,12 @@ mod tests {
         let extra = GAME_CONTROLS.len() - MODE_CONTROLS - BOUND_EXTRA_CONTROLS;
         // Push to Talk, the voice chat's, starts on B and the co-op Chat on Y (keys no other
         // default binding uses).
-        for (c, _, _) in GAME_CONTROLS[TWEAK_CONTROLS..extra].iter().filter(|(c, _, _)| !matches!(c, Control::VoicePushToTalk | Control::Chat | Control::VegasShadersMenu)) {
+        for (c, _, _) in GAME_CONTROLS[TWEAK_CONTROLS..extra].iter().filter(|(c, _, _)| !matches!(c, Control::VoicePushToTalk | Control::Chat | Control::VegasShadersMenu | Control::ModScanner)) {
             assert_eq!(b.get(*c), Binding { key: None, mouse: None }, "{c:?}");
         }
         assert_eq!(b.get(Control::VoicePushToTalk), Binding { key: Some(KeyCode::KeyB), mouse: None });
         assert_eq!(b.get(Control::Chat), Binding { key: Some(KeyCode::KeyY), mouse: None });
+        assert_eq!(b.get(Control::ModScanner), Binding { key: Some(KeyCode::F11), mouse: None });
         assert_eq!(b.get(Control::Console), Binding { key: Some(KeyCode::Backquote), mouse: None });
         assert_eq!(b.get(Control::Screenshot), Binding { key: Some(KeyCode::F12), mouse: None });
     }

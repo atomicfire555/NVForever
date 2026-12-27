@@ -447,6 +447,8 @@ impl ScriptState {
 /// The running game and what the engine side remembers between frames.
 pub struct Runtime {
     pub game: Game<'static>,
+    /// What the mod scanner has met (`crate::mod_scan`).
+    pub scan: crate::mod_scan::ModScan,
     pub(crate) codemods: Option<Box<crate::codemods::Session>>,
     /// The cell last handed to `Game::player_entered`.
     player_cell: Option<FormId>,
@@ -609,6 +611,12 @@ impl ScriptState {
         ok
     }
 
+    /// What the mod scanner found so far, and its state for the mods' names; `None` before the
+    /// scripts are ready.
+    pub fn mod_scan(&self) -> Option<(fnv_game::mod_scan::Report, &crate::mod_scan::ModScan)> {
+        self.rt.as_ref().map(|rt| (rt.scan.report(&rt.game), &rt.scan))
+    }
+
     /// A new game whose opening has not started yet (the scripts are loading, or wait for
     /// the player to stand in the world).
     fn before_opening(&self) -> bool {
@@ -723,6 +731,7 @@ fn script_runner(rt: &mut Runtime, sim: &mut SimState, m: Moment) {
         return;
     }
     let runs = with_world(rt, sim, |rt| rt.game.run_script_runner(m));
+    rt.scan.runner(&runs);
     log_script_runner(runs, m);
 }
 
@@ -1123,6 +1132,7 @@ impl Runtime {
             ticked: false,
             stats: TickStats::default(),
             aid: crate::aid::AidStats::default(),
+            scan: Default::default(),
             activate_again: None,
             choices_passed: None,
             activate_pick: None,
@@ -3022,12 +3032,16 @@ fn run_pending_script_runner_files(rt: &mut Runtime, allow_files: bool, covered:
         }
         rt.new_game_files_waited = 0;
         if std::mem::take(&mut rt.load_files) && allow_files {
-            log_script_runner(rt.game.run_script_runner(Moment::Load), Moment::Load);
+            let runs = rt.game.run_script_runner(Moment::Load);
+            rt.scan.runner(&runs);
+            log_script_runner(runs, Moment::Load);
             #[cfg(test)]
             startup_tests::note(startup_tests::Hook::LoadFiles);
         }
         if std::mem::take(&mut rt.new_game_files) && allow_files {
-            log_script_runner(rt.game.run_script_runner(Moment::NewGame), Moment::NewGame);
+            let runs = rt.game.run_script_runner(Moment::NewGame);
+            rt.scan.runner(&runs);
+            log_script_runner(runs, Moment::NewGame);
             #[cfg(test)]
             startup_tests::note(startup_tests::Hook::NewGameFiles);
         }
@@ -3356,9 +3370,7 @@ pub(crate) fn run_scripts(
                 let tweaks = tweak_settings.as_deref().map(|settings| &settings.game);
                 let mut rt = st.init_runtime(data, &mut sim, play.0.packages, tweaks, voice.is_some_and(|settings| settings.fast_silent));
                 // Before any script runs, so the restart's and the load's questions count.
-                if crate::mod_log::on() {
-                    crate::mod_log::keep_questions(&mut rt.game);
-                }
+                rt.scan = crate::mod_scan::ModScan::start(&mut rt.game);
                 tiles.install_measure(&mut rt.game);
                 let mut restored = false;
                 if let Some(PendingGame(snap, path, saved_code_mods)) = st.pending_game.take() {
@@ -3557,7 +3569,7 @@ pub(crate) fn run_scripts(
                     data.quests.len()
                 );
                 if crate::mod_log::on() {
-                    st.mod_log = Some(crate::mod_log::start(&mut rt.game));
+                    st.mod_log = Some(crate::mod_log::start(&rt.game));
                 }
                 // The AnimGroupOverride folders, read on a thread of their own from now on
                 // (when the Data folder's roots are set; else once they are, `mod_file_roots`).
@@ -3592,8 +3604,9 @@ pub(crate) fn run_scripts(
             if mods_ticks.frames == 1 {
                 info!("scripts: MenuMode {} blocks run under the pause menu's Mods page", fnv_game::game::menus::START);
             }
+            let asked = rt.scan.questions(&mut rt.game);
             if let Some(log) = st.mod_log.as_mut() {
-                crate::mod_log::mods_page(log, &mut rt.game);
+                crate::mod_log::mods_page(log, &asked, &rt.game);
             }
         }
         return;
@@ -3930,8 +3943,10 @@ pub(crate) fn run_scripts(
     }
     let t = secs(rt.started);
     let gt = rt.game.time;
+    rt.scan.frame(&rt.game, &events);
+    let asked = rt.scan.questions(&mut rt.game);
     if let Some(log) = st.mod_log.as_mut() {
-        crate::mod_log::frame(log, &mut rt.game, &events);
+        crate::mod_log::frame(log, &asked, &events);
     }
     for e in &events {
         log_event(rt.game.data, e);
@@ -4321,11 +4336,14 @@ fn run_exit_scripts(mut exit: MessageReader<AppExit>, mut script: ResMut<ScriptS
     if runs.is_empty() {
         return;
     }
+    rt.scan.runner(&runs);
     log_script_runner(runs, Moment::Exit);
     let events = rt.game.events.split_off(from);
     rt.stats.events += events.len() as u64;
+    rt.scan.frame(&rt.game, &events);
+    let asked = rt.scan.questions(&mut rt.game);
     if let Some(log) = st.mod_log.as_mut() {
-        crate::mod_log::frame(log, &mut rt.game, &events);
+        crate::mod_log::frame(log, &asked, &events);
     }
     for e in &events {
         log_event(rt.game.data, e);
@@ -4352,8 +4370,12 @@ fn write_final(mut exit: MessageReader<AppExit>, mut script: ResMut<ScriptState>
         return;
     }
     let st = &mut *script;
-    if let (Some(log), Some(rt)) = (st.mod_log.as_mut(), st.rt.as_mut()) {
-        crate::mod_log::finish(log, &mut rt.game);
+    if let Some(rt) = st.rt.as_mut() {
+        let asked = rt.scan.questions(&mut rt.game);
+        if let Some(log) = st.mod_log.as_mut() {
+            crate::mod_log::finish(log, &asked);
+        }
+        rt.scan.finish(&rt.game);
     }
     let Some(rt) = st.rt.as_ref() else {
         info!("scripts: never ran ({})", st.off.as_deref().unwrap_or("not ready before exit"));
@@ -4476,6 +4498,7 @@ impl ScriptState {
             ticked: false,
             stats: TickStats::default(),
             aid: crate::aid::AidStats::default(),
+            scan: Default::default(),
             activate_again: None,
             choices_passed: None,
             activate_pick: None,
@@ -5111,6 +5134,28 @@ mod exit_script_tests {
 
         set_roots(Roots::default());
         std::fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn the_mod_scanner_has_the_run_s_script_files_and_dlls() {
+        let _guard = crate::mod_roots_test_lock();
+        let base = tempfile::tempdir().unwrap();
+        let scripts = base.path().join("NVSE/Plugins/Scripts");
+        std::fs::create_dir_all(&scripts).unwrap();
+        std::fs::write(scripts.join("gx_thing.txt"), "NoSuchCommandHere 1\r\n").unwrap();
+        std::fs::write(scripts.join("gx_works.txt"), "PrintC \"ran\"\r\n").unwrap();
+        std::fs::write(base.path().join("NVSE/Plugins/Thing.dll"), "").unwrap();
+        set_roots(Roots { read: vec![base.path().to_path_buf()], ..Roots::default() });
+
+        let mut app = fresh_app();
+        app.world_mut().write_message(AppExit::Success);
+        app.update();
+        let (report, _) = app.world().resource::<ScriptState>().mod_scan().unwrap();
+        let found: Vec<(String, _)> = report.findings.iter().map(|f| (f.file.to_ascii_lowercase(), f.cause)).collect();
+        let ours = fnv_game::mod_scan::Cause::NvForever;
+        assert_eq!(found, [("nvse\\plugins\\scripts\\gx_thing.txt".to_string(), ours), ("nvse\\plugins\\thing.dll".to_string(), ours)], "{report:?}");
+
+        set_roots(Roots::default());
     }
 
     fn scripts_app(script: ScriptState) -> App {
