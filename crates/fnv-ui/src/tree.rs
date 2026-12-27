@@ -350,7 +350,8 @@ impl Origin {
         Self::File { path: path.to_string(), loose: src.is_loose(path) }
     }
 
-    fn mod_added(&self) -> bool {
+    /// Whether a mod's file or an injection made the tile, or a template of either kind.
+    pub fn mod_added(&self) -> bool {
         matches!(self, Self::Injected | Self::Template | Self::File { loose: true, .. })
     }
 }

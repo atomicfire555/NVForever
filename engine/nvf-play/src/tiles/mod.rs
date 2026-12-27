@@ -45,6 +45,7 @@ pub mod repair_services_menu;
 pub mod runtime_images;
 pub mod local_map_service;
 pub mod projected_ui;
+mod hud_mods;
 pub mod modern_minimap;
 mod item_menu;
 pub mod dialog_menu;
@@ -939,6 +940,7 @@ fn write(
     mut menu_tiles: MenuTiles,
     mut mods_entry: ResMut<crate::pause::ModsEntry>,
     mut start_names: Local<mods::KeptNames>,
+    mut hud_mods: Local<hud_mods::HudMods>,
 ) {
     let Some(rt) = script.rt.as_mut() else { return };
     let before = counts_on().then(|| rt.game.ui_tree.trait_write_counts());
@@ -951,6 +953,9 @@ fn write(
         let _span = info_span!("tiles::write::sync").entered();
         files.write(&mut rt.game);
         hud_follows(&mut rt.game);
+        if rt.game.ui_files.is_some() {
+            hud_mods::mark(&mut rt.game.ui_tree, &mut hud_mods);
+        }
         // Menu expressions can read Globals even when the HUD writes are deferred.
         if rt.game.ui_files.is_some() {
             fonts.write_globals_widths(&mut rt.game.ui_tree);
@@ -1012,6 +1017,9 @@ fn write(
     {
         let _span = info_span!("tiles::write::hud_write").entered();
         fnv_game::ui_hud::write_game(&mut rt.game, shown, &texts);
+        if rt.game.ui_files.is_some() {
+            hud_mods::anchor(&mut rt.game.ui_tree, texts.frame.ui_scale, &mut hud_mods);
+        }
     }
     // The text tiles' widths from the strings just written, before scripts read them
     // [design: ui-tile-tree.md §4.1; observed widths: hud.md §14.1].

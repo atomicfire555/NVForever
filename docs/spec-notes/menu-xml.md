@@ -438,6 +438,7 @@ docs/handoff/ui-tile-tree-tasks.md]: `x` `y` `width` `height` `depth` `alpha` `v
   (`fnv_ui::input::mark_clip_windows`, the private trait `_NVFClipWindow`): today the
   tutorial menu alone, while drawn from tiles. Off, every menu lays out and takes the
   pointer as before. Reading it everywhere is a follow-up, with the other menus' checks.
+  In a mod's HUD tiles every `clipwindow` is on, by the rule observed next (hud.md §16).
   - [observed: FalloutNV.exe 1.4.0.525, 2026-12-08, GSDocMitchellHouse, pure-vanilla
     FalloutNV.esm + BSAs, xNVSE 6.4.9, JIP LN 57.30, JohnnyGuitar 528, 1280x720 windowed,
     isolated staging copy, zero third-party mods] Under a `<clipwindow>1</clipwindow>`
@@ -713,6 +714,7 @@ stands unchanged: every picture stretched, the shared atlas only.
     50 / 100 / 200): all report identical unscaled layout bounds `w=113.000000 h=31.000000`
     (`zoom=50.000000`, `100.000000`, `200.000000`). Visual glyph pixel scaling under
     `<zoom>` was not captured visually and remains unverified.
+    [observed since: a mod's HUD texts are drawn at their zoom, hud.md §16.]
   Earlier observations in the same direction: the empty `MM_Title` (font 6) read `14 x 38`
   in `hud_menus` (2026-10-31), empty MCM rows read `14` in §10.2, and Hardcore HUD words
   with `zoom` 75 read font 7's unscaled width (45 for `"H20"`) and matched `"HP"` in height

@@ -505,7 +505,8 @@ impl FontKit<'_> {
             }
             let Some(string) = t.get("string").map(Value::text) else { continue };
             let font = t.get("font").map_or(0.0, Value::num);
-            let wrap = t.get("wrapwidth").map_or(0.0, Value::num);
+            // As its glyphs' zoom wraps it (`super::hud_mods`); the width stays the font's.
+            let wrap = t.get("wrapwidth").map_or(0.0, Value::num) / fnv_ui::input::glyph_zoom(t);
             // A clipped template row reads its label's height. An injected heading
             // can use its own height to move across a clip border.
             let clips = |parent| fnv_ui::input::clips_children(ui.tile(parent));
@@ -702,6 +703,12 @@ pub enum Fit {
     /// height and width"; hypothesis: one texel a unit, as the 1024-texel compass strip
     /// turns 1024 units, hud.md §14.5, and the top-left anchor].
     Zoom(f64),
+    /// [`Fit::Natural`] (none) or [`Fit::Zoom`] of a mod's HUD picture: where its box goes on
+    /// past the picture, the picture's last texels go on to the box's edge [hypothesis: a
+    /// texture clamped at its edges; observed: MUX Menu Redesign's bar outlines are whole on
+    /// two screenshots of the original, 2026-12-26, and end short without this. A picture with
+    /// a clear edge, like the stock radiation bracket's, looks the same either way].
+    Held(Option<f64>),
     /// `tile` true: the picture repeated over the box from its top left at its texels'
     /// size times this `zoom` / 100 (100 without a numeric zoom) [hypothesis: by the
     /// trait's name; the bars' 8-texel tick picture in boxes the code sizes in steps of 8,
@@ -767,6 +774,8 @@ pub enum Placed {
     Fill,
     /// This size, cut to the box.
     At { width: f64, height: f64 },
+    /// This size, its last texels stretched on to the box's edges, cut to the box.
+    Held { width: f64, height: f64 },
     /// Repeated over the box at this size.
     Repeat { width: f64, height: f64 },
     /// The compass strip ([`Fit::Strip`]).
@@ -785,6 +794,11 @@ pub fn placed(fit: Fit, piece: bool, texels: (f64, f64)) -> Placed {
             let (width, height) = at(z);
             Placed::At { width, height }
         }
+        Fit::Held(zoom) => match placed(zoom.map_or(Fit::Natural, Fit::Zoom), piece, texels) {
+            // An atlas piece's neighbour is another picture: cut, not held.
+            Placed::At { width, height } if !piece => Placed::Held { width, height },
+            other => other,
+        },
         Fit::Tiled(z) => {
             let (width, height) = at(z);
             Placed::Repeat { width, height }
@@ -1087,7 +1101,13 @@ fn piece_from_item(ui: &Ui, item: &layout::DrawItem, whole: bool, strip: bool, r
         Kind::Image(image) if !image.filename.trim().is_empty() => {
             let fit = match () {
                 _ if strip => Fit::Strip,
-                _ if whole => fit(tile),
+                _ if whole => match fit(tile) {
+                    // A crop moves the picture under the box: left as it is.
+                    f if ["cropx", "cropy"].iter().any(|c| tile.trait_index(c).is_some()) || !super::hud_mods::of_hud_mod(ui, item.tile) => f,
+                    Fit::Natural => Fit::Held(None),
+                    Fit::Zoom(z) => Fit::Held(Some(z)),
+                    f => f,
+                },
                 _ => Fit::Stretch,
             };
             let source = match image.texatlas.as_ref().map(|a| a.text().trim().to_string()).filter(|a| !a.is_empty()) {
@@ -1697,6 +1717,30 @@ fn painted_extent(extent: f64, scale: f32) -> f64 {
     }
 }
 
+/// The parts of a held picture ([`Placed::Held`]): the picture itself at `drawn` and, where
+/// the `area` goes on past it, its last column, row and corner stretched to the edge, each
+/// with the texels it shows (`None` all of them). A part starts half a texel in, so its
+/// filtering reads the last texel alone [design].
+fn held_parts(drawn: (f32, f32), area: (f32, f32), size: Vec2) -> Vec<(Rect, Option<Rect>)> {
+    let whole = Rect::new(0.0, 0.0, drawn.0, drawn.1);
+    let mut out = vec![(whole, None)];
+    if !(size.x >= 1.0 && size.y >= 1.0 && drawn.0 > 0.0 && drawn.1 > 0.0) {
+        return out;
+    }
+    let (right, below) = (area.0 - drawn.0 > 0.01, area.1 - drawn.1 > 0.01);
+    let last = Vec2::new(size.x - 0.5, size.y - 0.5);
+    if right {
+        out.push((Rect::new(drawn.0, 0.0, area.0, drawn.1), Some(Rect::new(last.x, 0.0, size.x, size.y))));
+    }
+    if below {
+        out.push((Rect::new(0.0, drawn.1, drawn.0, area.1), Some(Rect::new(0.0, last.y, size.x, size.y))));
+    }
+    if right && below {
+        out.push((Rect::new(drawn.0, drawn.1, area.0, area.1), Some(Rect::new(last.x, last.y, size.x, size.y))));
+    }
+    out
+}
+
 fn spawn_unturned(p: &mut ChildSpawnerCommands, piece: &Piece, ctx: &Ctx<'_>, picture: Option<SizedPicture>, baked: Option<Baked>, strip: Option<StripWindow>, model: Option<model::Prepared>) -> Option<Entity> {
     let r = piece.rect;
     let (dx, dy) = piece.clip.map_or((0.0, 0.0), |c| (c.left, c.top));
@@ -1724,7 +1768,12 @@ fn spawn_unturned(p: &mut ChildSpawnerCommands, piece: &Piece, ctx: &Ctx<'_>, pi
             }
             let mut cut = node.clone();
             cut.overflow = Overflow::clip();
-            Some(match placed(*fit, rect.is_some(), (f64::from(size.x), f64::from(size.y))) {
+            let stands = match placed(*fit, rect.is_some(), (f64::from(size.x), f64::from(size.y))) {
+                // A script's shifted or masked picture has texels of its own.
+                Placed::Held { width, height } if piece.tex.is_some() => Placed::At { width, height },
+                stands => stands,
+            };
+            Some(match stands {
                 Placed::Fill => p.spawn((node, picture(NodeImageMode::Stretch), Ink::Drawn, Pickable::IGNORE)).id(),
                 Placed::Repeat { width, .. } => match baked {
                     // One image of the repeats, stretched [design: `crate::repeat`].
@@ -1751,6 +1800,15 @@ fn spawn_unturned(p: &mut ChildSpawnerCommands, piece: &Piece, ctx: &Ctx<'_>, pi
                         })
                         .id()
                 }
+                Placed::Held { width, height } => p
+                    .spawn((cut, Pickable::IGNORE))
+                    .with_children(|c| {
+                        for (part, texels) in held_parts((f(width), f(height)), (f(w), f(h)), size) {
+                            let image = ImageNode { rect: texels, ..picture(NodeImageMode::Stretch) };
+                            c.spawn((at(part.min.x, part.min.y, part.width(), part.height()), image, Ink::Drawn, Pickable::IGNORE));
+                        }
+                    })
+                    .id(),
                 // One image of the window's strip, its right end faded as the original's
                 // (`crate::compass_strip`, T12e); without the strip's texels the doubled
                 // strip moved by the heading, unfaded.
@@ -3178,6 +3236,36 @@ mod tests {
         ui.load_menu(&src, "hud.xml").unwrap();
         ui.update();
         (ui, src)
+    }
+
+    /// A mod's HUD picture without `zoom` in a larger box goes on to the box's edges by its last
+    /// texels (hud.md §16); the archive's file keeps its pictures at their texels' size.
+    #[test]
+    fn a_mods_small_hud_picture_is_held_to_its_boxs_edges() {
+        let xml = r#"<menu name="HUDMainMenu"><image name="A"><width>100</width><height>20</height><filename>a.dds</filename></image>
+          <image name="B"><width>100</width><height>20</height><filename>a.dds</filename><zoom>50</zoom></image>
+          <image name="C"><width>100</width><height>20</height><filename>a.dds</filename><cropx>4</cropx></image>
+          <image name="D"><width>100</width><height>20</height><filename>a.dds</filename><zoom>-1</zoom></image></menu>"#;
+        let fits = |src: MemSource| {
+            let mut ui = Ui::new();
+            let menu = ui.load_menu(&src, "hud.xml").unwrap();
+            ui.update();
+            let measured = |_: f64, _: &str, _: Option<f64>| (0.0, 0.0);
+            pieces(&ui, menu, &measured, Select::Whole { kept: &[], strip: None }, false).0.iter()
+                .map(|p| match &p.look { Look::Picture { fit, .. } => *fit, other => panic!("{other:?}") }).collect::<Vec<_>>()
+        };
+        assert_eq!(fits(MemSource::default().with_loose("hud.xml", xml)), [Fit::Held(None), Fit::Held(Some(50.0)), Fit::Natural, Fit::Stretch]);
+        assert_eq!(fits(MemSource::default().with("hud.xml", xml)), [Fit::Natural, Fit::Zoom(50.0), Fit::Natural, Fit::Stretch]);
+
+        assert_eq!(placed(Fit::Held(None), false, (16.0, 16.0)), Placed::Held { width: 16.0, height: 16.0 });
+        assert_eq!(placed(Fit::Held(Some(50.0)), false, (16.0, 16.0)), Placed::Held { width: 8.0, height: 8.0 });
+        assert_eq!(placed(Fit::Held(None), true, (16.0, 16.0)), Placed::Fill, "an atlas piece, as Natural");
+        assert_eq!(placed(Fit::Held(Some(50.0)), true, (16.0, 16.0)), Placed::At { width: 8.0, height: 8.0 }, "its neighbour is another picture");
+
+        let size = Vec2::splat(16.0);
+        assert_eq!(held_parts((16.0, 16.0), (100.0, 16.0), size), [(Rect::new(0.0, 0.0, 16.0, 16.0), None), (Rect::new(16.0, 0.0, 100.0, 16.0), Some(Rect::new(15.5, 0.0, 16.0, 16.0)))]);
+        assert_eq!(held_parts((16.0, 16.0), (100.0, 20.0), size).len(), 4, "the row and the corner too");
+        assert_eq!(held_parts((200.0, 40.0), (100.0, 20.0), size).len(), 1, "a larger picture is cut as before");
     }
 
     #[test]

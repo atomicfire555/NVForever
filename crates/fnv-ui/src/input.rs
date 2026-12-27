@@ -135,6 +135,27 @@ pub const OUTSIDE_CLIP: &str = "_NVFOutsideClip";
 /// its turned `clips` map pictures and padded unclipped background, `tiles::modern_minimap`].
 pub const CLIP_WINDOW_BY_CLIPS: &str = "_NVFClipWindowByClips";
 
+/// The private trait of a HUD tile whose file writes its `y` as a plain number of the
+/// 960-unit view: how much further down it stands at a HUD scale other than 100 % [design: an
+/// engine-written mark, in no game file (`nvf-play`'s `tiles::hud_mods`)]. A trait of its own,
+/// so a script reads the file's `y`; the layout reads it too.
+pub const VIEW_DOWN: &str = "_NVFViewDown";
+
+/// The private trait of a HUD text its `zoom` scales, glyphs, wrap and box alike, its top and
+/// its justified edge kept; `width` and `height` stay the unscaled measure [design: an
+/// engine-written mark, in no game file, written on mods' texts only (`nvf-play`'s
+/// `tiles::hud_mods`); the layout reads it too].
+pub const ZOOM_GLYPHS: &str = "_NVFZoomGlyphs";
+
+/// How much larger a text's `zoom` draws it: 1 unless marked [`ZOOM_GLYPHS`], and for a zoom
+/// that is no positive number.
+pub fn glyph_zoom(tile: &Tile) -> f64 {
+    if !tile.get(ZOOM_GLYPHS).is_some_and(Value::truthy) {
+        return 1.0;
+    }
+    tile.get("zoom").map(Value::num).filter(|z| z.is_finite() && *z > 0.0).map_or(1.0, |z| z / 100.0)
+}
+
 /// Whether `tile` is a `clipwindow` marked [`CLIP_WINDOW_BY_CLIPS`], so it crops only `clips`
 /// tiles under it (`window_clip`).
 pub fn clips_window_by_clips(tile: &Tile) -> bool {
@@ -260,18 +281,21 @@ fn place(ui: &Ui, t: TileId, parent: Place, measure: &Measure<'_>) -> Place {
     let tile = ui.tile(t);
     let mut area = Area {
         left: parent.area.left + num(ui, t, "x", 0.0),
-        top: parent.area.top + num(ui, t, "y", 0.0),
+        top: parent.area.top + num(ui, t, "y", 0.0) + num(ui, t, VIEW_DOWN, 0.0),
         width: num(ui, t, "width", 0.0),
         height: num(ui, t, "height", 0.0),
     };
     if tile.kind == "text" {
+        let zoom = glyph_zoom(tile);
         if tile.get("width").is_none() || tile.get("height").is_none() {
             let string = tile.get("string").map(Value::text).unwrap_or_default();
-            let wrap = tile.get("wrapwidth").map(Value::num);
+            let wrap = tile.get("wrapwidth").map(|w| w.num() / zoom);
             let (w, h) = measure(num(ui, t, "font", 0.0), &string, wrap);
             area.width = num(ui, t, "width", w);
             area.height = num(ui, t, "height", h);
         }
+        area.width *= zoom;
+        area.height *= zoom;
         area.left -= match tile.get("justify").and_then(Value::sym_name).as_deref() {
             Some("center") => area.width / 2.0,
             Some("right") => area.width,

@@ -1389,7 +1389,8 @@ and `t12b-fixes.md`, part A] Game 1.4.0.525, xNVSE 6.4.9, JIP 57.3, save `hudtes
   copies and XP readout widths are measured with the game fonts. Text zoom scales
   glyphs about the top left [hypothesis: anchor unobserved]; image zoom remains
   menu-xml.md §3.1.3's interpretation. [observed: T12e] A text's zoom 75 does not shrink
-  the original's words (§13): the tile drawing no longer scales text by `zoom`.
+  the original's words (§13): the tile drawing no longer scales text by `zoom`, but for a
+  mod's HUD texts (§16).
 
 ### 14.9 T12d: the ticks' picture, the bars as one image, smooth compass marks (2026-10-29)
 
@@ -1796,6 +1797,48 @@ width, height, alpha, visible, depth); hud_jip for the strings, §14.2]
   [hypothesis: all of the placing; observer check 190]. Not the player's own grenade in
   its first 0.5 s. The Tweaks tab's three grenade-indicator switches (tweaks.md).
 
+## 16. A mod's own HUD file (2026-12-27)
+
+Read in a player's game with MUX Menu Redesign (`hud_main_menu.xml`, "M.U.X. - Enhanced
+Vanilla Interface" 0.22) over Vanilla UI Plus: three screenshots of the original at
+3840 x 2160 and two of NVForever at HUD scales 100 % and 60 %, 2026-12-26 and 27. The file's
+numbers are from a translated copy of version 0.22, not from that player's own. No file of
+either mod is here. `engine/nvf-play/src/tiles/hud_mods.rs`; nothing of it touches a tile of
+the archive's own file.
+
+- **Plain places** [documented: the file]: its bars, compass, weapon box, message and status
+  rows write `y` as a number (870, 869, 800, 600, 895), some with the `y` of the engine's
+  piece around them taken off; `x` is worked out from `screen()`'s `width`. The original's
+  view is 960 units high in any window (§14), so such a number stands. [design] NVForever's
+  HUD scale makes the view 960 / scale high (§14, #1631), and at 60 % those pieces stood at
+  half the screen's height [observed]. Each now goes down with the edge it stands by: the
+  top third of the 960 units keeps to the top, the middle third to the middle, the last to
+  the bottom, held 80 units past a border so a sliding piece does not jump. A piece whose
+  `y` reads the view's height (`height`, `resolutionconverter`) or an engine piece's `y`
+  follows by itself, through any traits it copies, by the `onlyif` in force; one whose `y`
+  a script writes stays where the script put it. The move is a private trait
+  (`_NVFViewDown`), so `GetUIFloat` reads the file's `y`; nothing moves at 100 %.
+- **The compass** [documented: the file]: `clipwindow` 1 on the strip, 520 units wide, its
+  marks and ticks with `clips` 1 laid out over the whole turn. The HUD's `clipwindow` now
+  cuts as menu-xml.md §3.1.1 observed it in the HUD (#10007).
+- **Text `zoom`** [observed: the original]: "HP" at zoom 90 is 35 pixels high where zoom 100
+  gives 40, its top unmoved; the weapon's name, right-justified at `W - 55`, keeps that edge
+  at zoom 70; the compass's numbers at zoom 70 are 22 pixels high. So a text's zoom scales
+  its glyphs from its top and its justified edge. The box is scaled in the layout and
+  `width` keeps the unscaled measure (menu-xml.md §3.1.3's `GetUIFloat` reading). The
+  stock Hardcore words at zoom 75 are full size (§13), and why is not known; they stay so in
+  a mod's file too. [hypothesis] `wrapwidth` is the width on screen, so a zoomed text wraps
+  at `wrapwidth` / zoom.
+- **A picture smaller than its box** [observed: the original]: the bars' outlines are whole,
+  while NVForever's stopped after the picture's own texels. [hypothesis] The original clamps
+  the texture, so its last texels go on to the box's edge; drawn so for mods' HUD pictures
+  only (`draw::Fit::Held`). A picture whose edge is clear looks the same either way, as the
+  radiation bracket's (menu-xml.md §3.1.3).
+- `&sActionPointsShort;` is a label no master defines; it reads "AP"
+  (`fnv_ui::strings::BUILT_IN`), as `sHitPointsShort` "HP".
+
+Observer checks: a zoomed, wrapped HUD text's line breaks; a solid 8-texel picture without
+`zoom` in a wider box.
 
 ### Hover text consumers of the ammo copy's alpha
 

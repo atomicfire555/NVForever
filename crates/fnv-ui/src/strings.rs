@@ -56,6 +56,7 @@ pub type Entry = (&'static str, &'static str, &'static str);
 /// (`sInventoryMod`, `sInventoryRepair`, `sRepairItem`, `sRepairSkill` and the rest) keep their
 /// spelling.
 pub const BUILT_IN: &[Entry] = &[
+    ("sActionPointsShort", "AP", "setting name + hud_main_menu.xml: the action points bar's label in mods' HUD files, beside sHitPointsShort's [observed: MUX Menu Redesign]"),
     ("sAccept", "Accept", "setting name + barter_menu.xml, recipe_menu.xml, vats_menu.xml: a button"),
     ("sAcceptText", "Accept", "setting name + caravan_bet_menu.xml: a button"),
     ("sAddText", "Add", "setting name + caravan_builddeck_menu.xml: a button"),
@@ -313,6 +314,8 @@ mod tests {
         // The maintainer's examples, and lookups without case.
         assert_eq!(built_in("sCloseButton"), Some("Close"));
         assert_eq!(built_in("SNEXT"), Some("Next"));
+        // The two bars' labels in a mod's HUD (hud.md §16).
+        assert_eq!((built_in("sHitPointsShort"), built_in("sActionPointsShort")), (Some("HP"), Some("AP")));
         assert_eq!(built_in("sOk"), built_in("sOK"));
         assert_eq!(built_in("squit"), built_in("sQuit"));
         assert_eq!(built_in("sNvfNowhere"), None);

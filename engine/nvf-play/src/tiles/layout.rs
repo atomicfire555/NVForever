@@ -289,8 +289,9 @@ pub(super) fn mark_zoom_scaled_texts(ui: &mut Ui, texts: &[TileId]) {
 /// the meter [design].
 pub(super) fn text_scale(ui: &Ui, id: TileId, measure: &Measure<'_>) -> f64 {
     let tile = ui.tile(id);
+    // A mod's HUD text (`super::hud_mods`): its box is the layout's own to scale.
     if !zoom_scaled_text(tile) {
-        return 1.0;
+        return fnv_ui::input::glyph_zoom(tile);
     }
     let zoom = text_zoom(tile);
     let Some(parent) = tile.parent.map(|parent| ui.tile(parent)).filter(|parent| is_condition_run(tile) && parent.name.eq_ignore_ascii_case("ConditionInfo")) else {
@@ -363,16 +364,19 @@ fn kind(tile: &Tile) -> Kind {
 fn place(tile: &Tile, kind: &Kind, parent: Context, measure: &Measure<'_>) -> Context {
     let mut rect = Rect {
         left: parent.rect.left + number(tile, "x", 0.0),
-        top: parent.rect.top + number(tile, "y", 0.0),
+        top: parent.rect.top + number(tile, "y", 0.0) + number(tile, fnv_ui::input::VIEW_DOWN, 0.0),
         width: number(tile, "width", 0.0),
         height: number(tile, "height", 0.0),
     };
     if let Kind::Text(text) = kind {
+        let zoom = fnv_ui::input::glyph_zoom(tile);
         if tile.get("width").is_none() || tile.get("height").is_none() {
-            let (w, h) = measure(text.font, &text.string, text.wrapwidth);
+            let (w, h) = measure(text.font, &text.string, text.wrapwidth.map(|w| w / zoom));
             rect.width = number(tile, "width", w);
             rect.height = number(tile, "height", h);
         }
+        rect.width *= zoom;
+        rect.height *= zoom;
         rect.left -= match text.alignment {
             Alignment::Left => 0.0,
             Alignment::Center => rect.width / 2.0,

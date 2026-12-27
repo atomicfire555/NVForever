@@ -749,7 +749,7 @@ pub(super) fn apply(tex: &TexMod, piece: &Piece, d: Drawing<'_>, picture: Option
             Some((across, node, out)) if mask.is_some() => (across, out, Some(node)),
             _ => ((pw, ph), (pw, ph), None),
         },
-        (Placed::At { width, height }, _) => ((pw, ph), resolution((pw, ph), span((pw, ph)), (width, height)), None),
+        (Placed::At { width, height } | Placed::Held { width, height }, _) => ((pw, ph), resolution((pw, ph), span((pw, ph)), (width, height)), None),
         _ => ((pw, ph), resolution((pw, ph), span((pw, ph)), (piece.rect.width, piece.rect.height)), None),
     };
     let shift = (texel_shift(tex.offset.0, pw), texel_shift(tex.offset.1, ph));

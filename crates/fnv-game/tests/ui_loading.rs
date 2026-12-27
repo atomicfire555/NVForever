@@ -341,7 +341,7 @@ fn the_engines_vats_screen_builds_while_it_is_up() {
 fn an_opening_menu_raises_screen_to_the_menus_units() {
     use fnv_game::{game::menus, ui_loading::{MenuScreen, ScreenView}};
     let f = fixture();
-    let mut g = fnv_extender::new_game(&f.data, World::new(&f.forms, &f.refs, SimConfig::default()), GameConfig::default());
+    let mut g = Game::new(&f.data, World::new(&f.forms, &f.refs, SimConfig::default()), GameConfig::default());
     let src = lifetime_files().with("menus/added/chest.xml", r#"<menu name="ContainerMenu"><class>&ContainerMenu;</class><rect name="Box"><x><copy src="screen()" trait="width"/><div>2</div></x></rect></menu>"#);
     let paths = src.files.keys().cloned().collect::<Vec<_>>();
     ui_loading::load(&mut g, Box::new(src), paths);

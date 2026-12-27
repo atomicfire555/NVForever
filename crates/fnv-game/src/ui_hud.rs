@@ -74,6 +74,36 @@ pub const HIT_POINTS_AT: (f64, f64) = (40.0, 803.0);
 /// table; private job hud_hardcore2, hc0-hc11, the same in every mode].
 pub const HARDCORE_MODE_AT: (f64, f64) = (190.0, 803.0);
 
+/// Whether [`write`] places this child of `HUDMainMenu`, at every UI scale.
+pub fn places(name: &str) -> bool {
+    PLACED.iter().any(|n| n.eq_ignore_ascii_case(name))
+}
+
+const PLACED: [&str; 22] = [
+    "HitPoints",
+    "ActionPoints",
+    "HardcoreMode",
+    "SneakMeter",
+    "ReticleCenter",
+    "EnemyHealth",
+    "QuestReminder",
+    "Messages",
+    "Info",
+    "Hokeys",
+    "Region_Location",
+    "XPMeter",
+    "RadiationMeter",
+    "BreathMeter",
+    "Explosive_positioning_rect",
+    "crippled_limb_indicator",
+    "DDTIcon",
+    "DDTIconEnemy",
+    "DDTIconEnemyAP",
+    "AmmoTypeLabel",
+    "CNDArrows",
+    "Subtitles",
+];
+
 /// Called after menu lifetime sync, before scripts [design: ui-tile-tree.md §4.1].
 pub fn write(ui: &mut Ui, shown: Shown, texts: &Texts) {
     let Some(root) = ui.find_tile("HUDMainMenu") else { return };
