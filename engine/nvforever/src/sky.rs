@@ -1240,6 +1240,10 @@ pub struct SkyState {
     days_at_step: Option<f32>,
     /// Gating globals' values as the simulation has them (`--play`).
     live_globals: HashMap<u32, f32>,
+    /// A whole game hour has gone by under this sky. Before that a weather whose global the
+    /// scripts close goes at once: a mod closes those that do not belong here on the first
+    /// frames in a cell, and the weather it takes away was never meant to be seen [design].
+    settled: bool,
     /// A loaded game's weather: kept, without a roll, by the first list it is eligible in.
     resume: Option<u32>,
     /// A lightning flash's light now (linear RGB, added to the ambient light and the
@@ -1520,6 +1524,7 @@ impl SkyState {
             hour_index: None,
             days_at_step: None,
             live_globals: HashMap::new(),
+            settled: false,
             resume: start.map(|_| wid),
             flash: [0.0; 3],
             script_wind: None,
@@ -1594,6 +1599,7 @@ impl SkyState {
         self.region_cell = from.region_cell;
         self.source = from.source.and_then(|i| self.regions.iter().position(|r| r.region.form_id == from.regions[i].region.form_id));
         self.placed = from.placed;
+        self.settled = from.settled;
         if self.region_cell.is_some() {
             self.follow_climate(true);
         }
@@ -1712,11 +1718,28 @@ impl SkyState {
         ids
     }
 
-    /// A gating global's value as the simulation has it; a change looks at the lists again.
-    pub fn set_live_global(&mut self, id: u32, v: f32) {
-        if self.live_globals.insert(id, v) != Some(v) {
-            self.follow_climate(!self.clock_seen);
+    /// The gating globals' values as the simulation has them; a change looks at the lists
+    /// again, once for all of them (a mod's script changes many in one go).
+    pub fn set_live_globals(&mut self, values: impl IntoIterator<Item = (u32, f32)>) {
+        let mut changed = false;
+        for (id, v) in values {
+            changed |= self.live_globals.insert(id, v) != Some(v);
         }
+        if changed {
+            let closed = !Self::drawable(&self.eligible_now(), self.pick);
+            self.follow_climate(!self.clock_seen || (closed && !self.settled));
+        }
+    }
+
+    /// [`Self::set_live_globals`] for one of them.
+    pub fn set_live_global(&mut self, id: u32, v: f32) {
+        self.set_live_globals([(id, v)]);
+    }
+
+    /// Whether a roll among the entries `el` could give weather `id`: it is among them, with
+    /// a chance, or none of them has one ([`roll`]).
+    fn drawable(el: &[WeatherChoice], id: u32) -> bool {
+        el.iter().any(|w| w.weather == id && (w.chance > 0 || el.iter().all(|w| w.chance <= 0)))
     }
 
     /// The list followed now: the region's or the climate's, and its name.
@@ -1778,8 +1801,18 @@ impl SkyState {
                 why = None;
                 info!("weather: {} kept from the saved game ({})", self.name_of(p), self.list().1);
             }
+            // The same list with other globals open: the weather that is on stays while a roll
+            // could still give it. A mod can list every region's weathers in one climate and
+            // open those of the worldspace the player comes into (Desert Natural Weathers); it
+            // asks for a new weather itself when the one that is on is closed [observed: that
+            // plugin's script source; hypothesis: the original rolls nothing for the rest].
+            if why.is_some() && self.rolled_for.as_ref().is_some_and(|(s, _)| *s == src) && Self::drawable(&el, self.pick) {
+                self.rolled_for = Some(key.clone());
+                why = None;
+            }
         }
         let (source, idx) = self.hour_index_now();
+        self.settled |= self.hour_index.is_some_and(|(s, p)| s == source && idx > p);
         if why.is_none() && self.climate.volatility > 0 {
             if let Some((_, prev)) = self.hour_index.filter(|&(s, p)| s == source && idx > p) {
                 for _ in prev..idx.min(prev + 24) {
@@ -5261,6 +5294,7 @@ mod tests {
             hour_index: None,
             days_at_step: None,
             live_globals: HashMap::new(),
+            settled: false,
             resume: Some(SAVED),
             flash: [0.0; 3],
             script_wind: None,
@@ -5277,6 +5311,58 @@ mod tests {
         sky.follow_game_clock(12.0 + 1.0 / 60.0, 25.375);
         assert_eq!(sky.days_passed, 25.0);
         sky.rolls
+    }
+
+    /// A climate that lists every region's weathers behind a global each, as Desert Natural
+    /// Weathers' does, and the sky a save left on one that does not belong here (5).
+    fn mixed_climate_sky() -> SkyState {
+        let mut sky = super::session_lighting_tests::sky();
+        sky.climate = Climate { volatility: 255, ..Default::default() };
+        sky.choices = (1..=5)
+            .map(|id| Choice {
+                weather: Weather { form_id: id, edid: Some(format!("W{id}")), ..Default::default() },
+                chance: 50,
+                global: Some(Gate { id: 100 + id, edid: None, stored: Some(1.0) }),
+            })
+            .collect();
+        (sky.pick, sky.resume) = (5, Some(5));
+        sky.weather = sky.weather_by_id(5).unwrap();
+        sky.place(Some(None), false);
+        assert_eq!((sky.pick, sky.rolls), (5, 0), "the saved weather, until the scripts have run");
+        sky.follow_game_clock(12.0, 0.5);
+        sky
+    }
+
+    fn close(sky: &mut SkyState, weathers: &[u32]) {
+        sky.set_live_globals(weathers.iter().map(|w| (100 + w, 0.0)));
+    }
+
+    #[test]
+    fn a_weather_the_scripts_close_is_not_shown_or_rolled() {
+        let mut sky = mixed_climate_sky();
+        close(&mut sky, &[3, 4, 5]);
+        assert!([1, 2].contains(&sky.weather.form_id), "still on weather {}", sky.weather.form_id);
+        assert_eq!(sky.rolls, 1, "one roll for one look at the globals");
+        assert!(sky.prev.is_none() && sky.fade == 1.0, "a loaded save's wrong weather goes at once");
+        for k in 0..200 {
+            let clock = 12.5 + k as f32;
+            sky.follow_game_clock(clock % 24.0, clock / 24.0);
+            assert!([1, 2].contains(&sky.pick), "rolled {} at hour {k}", sky.pick);
+        }
+        assert!(sky.rolls > 100, "the volatility goes on rolling: {}", sky.rolls);
+    }
+
+    #[test]
+    fn a_weather_the_scripts_leave_open_stays() {
+        let mut sky = mixed_climate_sky();
+        close(&mut sky, &[1, 2, 3]);
+        assert_eq!((sky.weather.form_id, sky.rolls), (5, 0));
+        // Later on, one that is closed fades out.
+        sky.climate.volatility = 0;
+        sky.follow_game_clock(13.5, 0.5625);
+        close(&mut sky, &[5]);
+        assert_eq!((sky.weather.form_id, sky.prev.as_ref().map(|w| w.form_id)), (4, Some(5)));
+        assert!(sky.fade < 1.0);
     }
 
     #[test]
@@ -5347,6 +5433,7 @@ mod tests {
             hour_index: None,
             days_at_step: None,
             live_globals: HashMap::new(),
+            settled: false,
             resume: Some(HELD),
             flash: [0.0; 3],
             script_wind: None,

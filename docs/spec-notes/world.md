@@ -660,6 +660,15 @@ byte, not needed yet) and 8 WATR records whose DATA holds an older 186-byte layo
     0 the Mojave's weather never changes by itself, as the unmodded game's is known not
     to]. The roll's random numbers come from a splitmix64 stream seeded by
     `--weather-seed` (a fixed default, so every run rolls alike) and kept in saves.
+  - Eligible entries that change by their globals alone roll nothing while the weather
+    that is on is still one a roll could give; when it is not, a new one is rolled, at once
+    in the first game hour of a loaded game and with the usual fade after it [observed: the
+    script of a player's Desert Natural Weathers 7.9.2 (`AADNClimate`), which lists every
+    region's 50 weathers behind a global each, closes them all and opens those of the
+    worldspace on the first cell entered after a load, then calls RefreshCurrentClimate
+    only when the current weather's global is 0, so it counts on a weather left open to
+    stay; hypothesis: the original's sky does nothing of its own on such a change].
+    `sky.rs::set_live_globals` takes all the globals of a frame in one look.
   - The change fades over the incoming weather's transition (0.01 + 0.24 × Trans Delta ÷
     255 game hours; "Weather transitions and glare" below) while the game clock runs, and
     is at once at the start, on a worldspace change and without a clock.
