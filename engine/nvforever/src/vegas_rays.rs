@@ -45,6 +45,9 @@ const POSED: u64 = 12;
 const NONE: u32 = 0xffff;
 /// How far the eye goes before the things within reach are chosen anew.
 const STEP: f32 = 128.0;
+/// The frames a thing not there yet is asked for in every one of; after them it is every so many
+/// frames.
+const WAITS: u32 = 30;
 /// Triangles whose structures are built in one frame at the most (`BuildTrianglesPerFrame` for
 /// fewer), and pictures copied.
 const MOST_BUILT: u32 = 2_000_000;
@@ -124,6 +127,17 @@ struct Look {
     rough: f32,
     metal: f32,
     land: Option<Land>,
+}
+
+impl Look {
+    /// Whether this differs from `old` in its colour, its glow, its roughness and its metal alone,
+    /// so that the same structure, pictures and triangles stand for it ([`ThingData::numbers`]).
+    fn numbers_alone(&self, old: &Look) -> bool {
+        let lit = |l: &Look| l.glow.max_element() > 0.0;
+        self.colour.w == old.colour.w
+            && lit(self) == lit(old)
+            && Look { colour: old.colour, glow: old.glow, rough: old.rough, metal: old.metal, ..self.clone() } == *old
+    }
 }
 
 /// The land's layers over its base picture, how far one picture of them reaches, and whether the
@@ -314,9 +328,11 @@ struct Drawings {
     looks: HashMap<UntypedAssetId, Option<Look>>,
     /// The settings the looks were made with.
     made_with: [bool; 2],
-    /// Something came, went or changed what it is; the ones that only moved.
+    /// Something came, went or changed what it is; the ones that only moved; the looks that
+    /// changed in their numbers alone ([`Look::numbers_alone`]).
     changed: bool,
     moved: Vec<Entity>,
+    relit: HashSet<UntypedAssetId>,
 }
 
 /// The lights and the way things are seen this frame, for the shaders: vegas_rays.wesl `Rays`.
@@ -540,6 +556,7 @@ fn take(
 ) {
     let d = &mut *drawings;
     d.moved.clear();
+    d.relit.clear();
     let gone: Vec<Entity> = gone.read().chain(fell.read()).collect();
     let Some(frame) = frame.as_deref() else {
         if d.on {
@@ -608,8 +625,15 @@ fn gather<M: Drawn>(
         if let Some(known) = d.looks.get(id) {
             let now = materials.get(id.typed::<M>()).and_then(Drawn::look);
             if now != *known {
+                // (A lit window's colour goes on through the evening: what the scene is told of it
+                // is changed where it stands.)
+                match (&now, known) {
+                    (Some(now), Some(old)) if now.numbers_alone(old) => {
+                        d.relit.insert(*id);
+                    }
+                    _ => d.changed = true,
+                }
                 d.looks.insert(*id, now);
-                d.changed = true;
             }
         }
     }
@@ -794,7 +818,7 @@ impl Shelf {
 }
 
 /// vegas_rays.wesl `Thing`.
-#[derive(Clone, Copy, Default, ShaderType)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, ShaderType)]
 struct ThingData {
     first: u32,
     /// 1 cut out, 2 land, 4 lit by nothing, 8 a lamp's model, 16 its glow has its colour,
@@ -810,6 +834,14 @@ struct ThingData {
     shine: u32,
     /// Two of the land's layers to a number; w how far one picture reaches.
     land: UVec4,
+}
+
+impl ThingData {
+    /// What of a look is numbers alone ([`Look::numbers_alone`]).
+    fn numbers(&mut self, look: &Look) {
+        let unit = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
+        (self.colour, self.glow, self.shine) = (look.colour, look.glow.extend(0.0), unit(look.rough) | unit(look.metal) << 8);
+    }
 }
 
 /// The numbers of a mesh's feeding (vegas_rays_feed.wgsl `Feed`).
@@ -928,8 +960,11 @@ pub(crate) struct Scene {
     feeds: DynamicUniformBuffer<Feed>,
     work: Work,
     now: u32,
-    /// Things left for a later frame, or pictures not loaded yet.
+    /// Things left for a later frame, or pictures not loaded yet; whether some were made ready
+    /// when they were last chosen; and for how many frames it has waited.
     waiting: bool,
+    busy: bool,
+    waited: u32,
     group: Option<BindGroup>,
     said: u32,
 }
@@ -1047,6 +1082,8 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, info: Res<RenderAdapt
         work: default(),
         now: 0,
         waiting: false,
+        busy: false,
+        waited: 0,
         group: None,
         said: 0,
     });
@@ -1155,8 +1192,12 @@ fn prepare(
     }
     let eye = lamps.eye;
     let other_maps = maps.begin(&device, &queue, &cache);
-    let choose = d.changed || s.waiting || other_maps || s.chosen.is_none_or(|c| c.distance_squared(eye) > STEP * STEP);
+    // (What is not there for long, such as a mesh that never comes, is asked for now and then.)
+    s.waited = if s.waiting && !d.changed { s.waited.saturating_add(1) } else { 0 };
+    let waiting = s.waiting && (s.busy || s.waited <= WAITS || s.waited.is_multiple_of(WAITS));
+    let choose = d.changed || waiting || other_maps || s.chosen.is_none_or(|c| c.distance_squared(eye) > STEP * STEP);
     let limits = device.limits();
+    let mut relit = false;
     if choose {
         choose_things(s, d, &mut maps, eye, now, &device, &limits, &meshes, &allocator);
     } else {
@@ -1173,6 +1214,7 @@ fn prepare(
             }
         }
         s.work.places = moved;
+        relit = relight(s, d);
     }
     pose_people(s, d, now, &device, &queue, &meshes, &allocator);
     // The pictures that are loaded and not drawn yet.
@@ -1234,7 +1276,7 @@ fn prepare(
     }
     s.frame.set(frame);
     s.frame.write_buffer(&device, &queue);
-    if choose {
+    if choose || relit {
         s.things.write_buffer(&device, &queue);
     }
     feed_shapes(s, &pipelines, &cache, &device, &queue);
@@ -1259,6 +1301,24 @@ fn prepare(
     })();
 }
 
+/// The looks that changed in their numbers alone, told to the things that have them: whether any
+/// stands in the scene.
+fn relight(s: &mut Scene, d: &Drawings) -> bool {
+    if d.relit.is_empty() {
+        return false;
+    }
+    let things = d.things.values().filter(|t| d.relit.contains(&t.look)).filter_map(|t| Some((t.slot?, t.look)));
+    let people = d.people.iter().filter(|p| d.relit.contains(&p.1.look)).filter_map(|(e, p)| Some((s.bodies.get(e)?.slot, p.look)));
+    let told = s.things.get_mut();
+    let mut any = false;
+    for (slot, look) in things.chain(people) {
+        let (Some(Some(look)), Some(thing)) = (d.looks.get(&look), told.get_mut(slot as usize)) else { continue };
+        thing.numbers(look);
+        any = true;
+    }
+    any
+}
+
 /// What a ray's end on a thing is told: its look, its pictures given their layers.
 fn what_is(pictures: &mut Shelf, cuts: &mut Shelf, look: &Look, first: u32, cut: bool, lamp: bool, now: u32) -> ThingData {
     let m = look.uv.matrix2;
@@ -1270,20 +1330,19 @@ fn what_is(pictures: &mut Shelf, cuts: &mut Shelf, look: &Look, first: u32, cut:
         }
         land = UVec4::new(layers[0] | layers[1] << 16, layers[2] | layers[3] << 16, layers[4] | layers[5] << 16, l.repeat.to_bits());
     }
-    let unit = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
-    ThingData {
+    let mut thing = ThingData {
         first,
         flags: u32::from(cut) | u32::from(look.land.is_some()) << 1 | u32::from(look.unlit) << 2 | u32::from(lamp) << 3 | u32::from(look.tints) << 4 | u32::from(look.leaf) << 5,
         picture: pictures.want(look.picture, now),
         cut_picture: if cut { cuts.want(look.picture, now) } else { NONE },
-        colour: look.colour,
-        glow: look.glow.extend(0.0),
         uv: Vec4::new(m.x_axis.x, m.x_axis.y, m.y_axis.x, m.y_axis.y),
         shift: look.uv.translation,
         glow_picture: if look.glow.max_element() > 0.0 && P::RayGlows.on() { pictures.want(look.glow_picture, now) } else { NONE },
-        shine: unit(look.rough) | unit(look.metal) << 8,
         land,
-    }
+        ..default()
+    };
+    thing.numbers(look);
+    thing
 }
 
 /// Sees to it that the scene has the mesh `id`, cut out or solid: whether it can be stood in it
@@ -1518,6 +1577,7 @@ fn choose_things(s: &mut Scene, d: &mut Drawings, maps: &mut Maps, eye: Vec3, no
     }
     *s.things.get_mut() = data;
     s.work.places = true;
+    s.busy = built > 0 || !s.work.builds.is_empty();
     // Meshes long out of it go, once the last build that had them is done.
     let old: Vec<AssetId<Mesh>> = s.shapes.iter().filter(|(_, k)| now.wrapping_sub(k.used) > 600).map(|(id, _)| *id).collect();
     for id in old {
@@ -1865,6 +1925,35 @@ mod tests {
         assert_eq!(r.take(25), 0);
         r.give(30, 30);
         assert_eq!((r.free.clone(), r.end), (vec![], 25), "the end moves back over what is free");
+    }
+
+    /// A window that lights up at dusk changes what the things are told of it and nothing else.
+    #[test]
+    fn a_look_that_changed_in_its_numbers_is_told_where_it_stands() {
+        let look = |glow: f32, w: f32| Look {
+            colour: Vec4::new(0.5, 0.5, 0.5, w),
+            picture: None,
+            glow: Vec3::splat(glow),
+            glow_picture: None,
+            uv: Affine2::IDENTITY,
+            unlit: false,
+            tints: true,
+            decal: false,
+            leaf: false,
+            rough: 0.5,
+            metal: 0.0,
+            land: None,
+        };
+        assert!(look(0.4, 0.0).numbers_alone(&look(0.2, 0.0)));
+        assert!(!look(0.4, 0.0).numbers_alone(&look(0.0, 0.0)), "its glow's picture is asked for");
+        assert!(!look(0.2, 0.5).numbers_alone(&look(0.2, 0.0)), "it is cut out now");
+        assert!(!Look { decal: true, ..look(0.4, 0.0) }.numbers_alone(&look(0.4, 0.0)));
+        // Told in place, it is what it would be told anew.
+        let (mut pictures, mut cuts) = (Shelf::new(16, TextureFormat::Rgba8UnormSrgb, 4), Shelf::new(16, TextureFormat::R8Unorm, 4));
+        let mut told = what_is(&mut pictures, &mut cuts, &look(0.2, 0.0), 7, false, false, 1);
+        let anew = Look { rough: 0.9, metal: 1.0, colour: Vec4::new(0.1, 0.2, 0.3, 0.0), ..look(0.4, 0.0) };
+        told.numbers(&anew);
+        assert_eq!(told, what_is(&mut pictures, &mut cuts, &anew, 7, false, false, 2));
     }
 
     #[test]
