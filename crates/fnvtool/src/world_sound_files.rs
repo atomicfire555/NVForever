@@ -128,7 +128,10 @@ pub fn survey(w: &WorldArgs, only_flags: Option<&str>, only_width: Option<&str>)
                 }
                 for s in &subs {
                     let mut named = Vec::new();
-                    let mut note = |v: u32| named.push(v);
+                    let mut note = |v: u32| {
+                        named.push(v);
+                        v
+                    };
                     decode_sub(&sig, s, &mut DecodeCtx { schema: &schema, on_formid: Some(&mut note) });
                     for g in named.into_iter().filter_map(|v| global(&lo, pi, v)).filter(|g| sounds.contains_key(&FormId(*g))) {
                         let field = format!("{} {}", String::from_utf8_lossy(&sig), String::from_utf8_lossy(&s.sig));
