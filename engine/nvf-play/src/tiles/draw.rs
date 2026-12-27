@@ -1170,7 +1170,10 @@ fn piece_from_item(ui: &Ui, item: &layout::DrawItem, whole: bool, strip: bool, r
     }
     let tile = ui.tile(item.tile);
     let look = match &item.kind {
-        // `<rect>` is an invisible layout/grouping container even when it carries
+        // A menu drawn whole keeps the box: NVForever's own menus fill rects of their files
+        // (the dialogue menu's chosen row) [design].
+        Kind::Rect if whole && ["red", "green", "blue"].iter().any(|n| tile.get(n).is_some()) && !super::hud_mods::of_hud_mod(ui, item.tile) => Look::Box,
+        // In mods' tiles a `<rect>` is an invisible layout/grouping container even when it carries
         // `<red>`/`<green>`/`<blue>` traits for children to copy
         // [observed: FalloutNV.exe 1.4.0.525, 2026-12-08, tools/capture/hotrect_fill_probe.py,
         // menu-xml.md §3.1.1: `P6791_RectCtrl: non_black=0/4294 magenta=0/4294`].
@@ -3475,6 +3478,10 @@ mod tests {
         // A parent `<rect>`'s `alpha` is not passed to its children in `HUDMainMenu`
         // (menu-xml.md §3.1.1), so `Words` keeps its own full alpha while `Bg` uses 128/255.
         assert_eq!(drawn[2].colour, [0.0, 0.0, 0.0, 1.0]);
+        // Nor is `Mod` a box with the whole HUD drawn from its file.
+        let mod_tile = ui.find_tile("HUDMainMenu/Piece/Mod").unwrap();
+        let (all, _) = pieces(&ui, menu, &plain, Select::Whole { kept: &[], strip: None }, false);
+        assert!(all.iter().all(|p| p.tile != mod_tile));
         // The HUD hidden hides them; a zero alpha on `Bg` hides only `Bg`'s own box, while
         // `visible = 0` on `Mod` hides the whole subtree.
         let hidden = ui.find_tile("HUDMainMenu").unwrap();
@@ -3535,8 +3542,8 @@ mod tests {
         assert!(ui.inject_text(
             &src,
             "HUDMainMenu",
-            r#"<rect name="Clip"><width>40</width><height>40</height><clips>&true;</clips><red>1</red>
-                <image name="Front"><filename>a.dds</filename><depth>5</depth><width>80</width><height>80</height></image>
+            r#"<rect name="Clip"><width>40</width><height>40</height><clipwindow>&true;</clipwindow><_NVFClipWindowByClips>1</_NVFClipWindowByClips><red>1</red>
+                <image name="Front"><filename>a.dds</filename><clips>&true;</clips><depth>5</depth><width>80</width><height>80</height></image>
                 <image name="Back"><filename>b.dds</filename><depth>-5</depth></image></rect>
               <text name="Zero"><string>x</string><font>0</font><wrapwidth>0</wrapwidth></text>"#
         ));

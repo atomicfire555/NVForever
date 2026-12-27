@@ -436,6 +436,11 @@ docs/handoff/ui-tile-tree-tasks.md]: `x` `y` `width` `height` `depth` `alpha` `v
   node's box. As with list rows (pipboy.md, "List-row `<clips>`"), NVForever marks the
   lines `OUTSIDE_CLIP`, so the map's window above the node cuts them and the node does
   not [design]. Whether `clips` crops children anywhere in the original is still open.
+  In a mod's HUD tiles it crops nothing by itself: only a `clipwindow` above cuts, and only
+  what has `clips`, as observed below [hypothesis for a tile with no `clipwindow` above it:
+  Just Loot Menu's list (`menus\prefabs\JLM\JLM.xml`, as MUX Menu Redesign ships it) has
+  `clips` 1 on its box, with its title above the box, its key hints below it and its rows'
+  equipped marks left of the rows, all of which the crop hid].
 - [observed] True `clipwindow` crops a tile's descendants to its rectangle in the
   drawing: the tutorial menu's scrolled text stops part way through a line at the column's
   top and bottom edges (private capture hud_tutorial_more, 1280 x 720, shots
@@ -539,7 +544,8 @@ NVForever's own HUD, from the layout of §3.1.1. What it takes the traits to mea
 - [observed: `tools/capture/hotrect_fill_probe.py`, §3.1.1: `P6791_RectCtrl:
   non_black=0/4294 magenta=0/4294`] A `rect` never draws a filled box even when it sets
   `red`, `green` or `blue` itself (those traits are only inherited by children); it only
-  places its children. Leaf non-target `hotrect` tiles with explicit alpha and colour
+  places its children. Read so for mods' tiles; a menu NVForever draws whole keeps the
+  filled box, which its dialogue menu uses for the chosen row [design]. Leaf non-target `hotrect` tiles with explicit alpha and colour
   draw filled boxes (§3.1.1). `nif`, `radial` and `window` tiles, and empty pictures and
   strings, draw nothing in v1 (the whole HUD's drawing draws `nif` tiles, §3.1.3).
 - [design] An `image` is its `filename` stretched over its box: the piece of

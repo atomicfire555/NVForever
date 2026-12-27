@@ -446,7 +446,12 @@ fn children_context(tile: &Tile, is_rect: bool, mut context: Context, above: Con
     }
     // `clips`, or a `clipwindow` its menu turned on: the same rule as under the pointer.
     let clip_window_on = tile.get("clipwindow").is_some_and(Value::truthy) && tile.get(fnv_ui::input::CLIP_WINDOW_ON).is_some_and(Value::truthy);
-    let clips_self = if by_locus && above.window.is_some() { clip_window_on } else { fnv_ui::input::clips_children(tile) };
+    // In a mod's HUD tiles `clips` cuts nothing by itself: it says the tile is cut by the
+    // `clipwindow` above it [observed: menu-xml.md §3.1.1; hypothesis for a tile with no
+    // window above it: a quick-loot list has `clips` on its box, its title over the box and
+    // its keys under it, which the crop hid].
+    let overlay = matches!(context.locus, Locus::ExplicitFalse);
+    let clips_self = if overlay || (by_locus && above.window.is_some()) { clip_window_on } else { fnv_ui::input::clips_children(tile) };
     if clips_self {
         context.clip = Some(context.clip.map_or(context.rect, |clip| clip.intersect(context.rect)));
     }
@@ -834,6 +839,26 @@ mod tests {
         assert_eq!(layout(&ui, items[1].tile, &unmeasured, false), items[1..2]);
     }
 
+    /// A list in the shape of a quick-loot mod's, in our own words: a box with `clips`, a
+    /// title over it, keys under it and a row with `clips` whose mark stands left of it.
+    #[test]
+    fn a_hud_overlays_clips_cuts_nothing_without_a_window() {
+        let (ui, root) = tree(
+            r#"<menu name="HUDMainMenu"><rect name="List"><x>100</x><y>100</y><width>80</width><height>60</height><clips>&true;</clips>
+            <image name="Title"><y>-30</y><width>50</width><height>20</height></image>
+            <image name="Keys"><y>68</y><width>50</width><height>20</height></image>
+            <rect name="Row"><width>80</width><height>20</height><clips>&true;</clips><image name="Mark"><x>-21</x><width>20</width><height>20</height></image></rect>
+        </rect></menu>"#,
+        );
+        let clip = |items: &[DrawItem], name: &str| items.iter().find(|i| ui.tile(i.tile).name == name).unwrap().clip;
+        let hud = layout_hud_overlay(&ui, root, &unmeasured, false);
+        for name in ["Title", "Keys", "Mark"] {
+            assert_eq!(clip(&hud, name), None, "{name}");
+        }
+        // The other menus' trees keep the crop.
+        assert!(clip(&layout(&ui, root, &unmeasured, false), "Title").is_some());
+    }
+
     #[test]
     fn a_marked_tile_takes_no_alpha_from_above() {
         let xml = r#"<menu name="M"><image name="B"><alpha>51</alpha><width>9</width><height>9</height>
@@ -1112,7 +1137,7 @@ mod tests {
     }
 
     #[test]
-    fn additive_and_hud_overlay_layouts_leave_unmarked_clipwindow_and_clips_unchanged() {
+    fn an_unmarked_clipwindow_is_no_window_outside_the_full_locus() {
         let (ui, root) = tree(
             r#"<menu name="M">
               <hotrect name="ScrollWindow">
@@ -1131,11 +1156,12 @@ mod tests {
         let measure = |_: f64, s: &str, _: Option<f64>| (s.len() as f64 * 10.0, 20.0);
         let self_row_clip = Some(Rect { left: 20.0, top: 20.0, width: 0.0, height: 36.0 });
 
-        for items in [layout(&ui, root, &measure, true), layout_hud_overlay(&ui, root, &measure, false)] {
+        // A HUD overlay's `clips` cuts nothing by itself (menu-xml.md §3.1.1).
+        for (items, row) in [(layout(&ui, root, &measure, true), self_row_clip), (layout_hud_overlay(&ui, root, &measure, false), None)] {
             let at = |name: &str| items.iter().find(|i| ui.tile(i.tile).name == name).unwrap();
             // Unmarked `<clipwindow> 1` does NOT activate `context.window` outside `Locus::Full`,
-            // so `<clips> 1` keeps self-clipping its children and DirectClips gets no ancestor window clip.
-            assert_eq!(at("RowTitle").clip, self_row_clip);
+            // so DirectClips gets no ancestor window clip.
+            assert_eq!(at("RowTitle").clip, row);
             assert_eq!(at("DirectClips").clip, None);
         }
     }
