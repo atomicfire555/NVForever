@@ -536,10 +536,12 @@ NVForever's own HUD, from the layout of §3.1.1. What it takes the traits to mea
   comparison over the test install (2026-10-29, overlays [observed]): vanilla 0 tiles,
   Clean Vanilla Hud's loose HUD 0, Vanilla UI Plus 5, its `VUI+` outline tiles in the
   prompt box.
-- [design] A `rect` draws a filled box only when it sets `red`, `green` or `blue`
-  itself; otherwise it only places its children. `nif`, `radial` and `window` tiles,
-  and empty pictures and strings, draw nothing in v1 (the whole HUD's drawing draws
-  `nif` tiles, §3.1.3).
+- [observed: `tools/capture/hotrect_fill_probe.py`, §3.1.1: `P6791_RectCtrl:
+  non_black=0/4294 magenta=0/4294`] A `rect` never draws a filled box even when it sets
+  `red`, `green` or `blue` itself (those traits are only inherited by children); it only
+  places its children. Leaf non-target `hotrect` tiles with explicit alpha and colour
+  draw filled boxes (§3.1.1). `nif`, `radial` and `window` tiles, and empty pictures and
+  strings, draw nothing in v1 (the whole HUD's drawing draws `nif` tiles, §3.1.3).
 - [design] An `image` is its `filename` stretched over its box: the piece of
   `interfaceshared.tai` of that file name when the atlas has it, else the file under
   `textures\` (`interface::Pictures`). Another `.tai` named by `texatlas`, and `zoom`,

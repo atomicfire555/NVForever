@@ -1165,8 +1165,11 @@ fn piece_from_item(ui: &Ui, item: &layout::DrawItem, whole: bool, strip: bool, r
     }
     let tile = ui.tile(item.tile);
     let look = match &item.kind {
-        Kind::Rect if ["red", "green", "blue"].iter().any(|n| tile.get(n).is_some()) => Look::Box,
-        // A hotrect a model marked (`layout::HOTRECT_FILL`): its box filled.
+        // `<rect>` is an invisible layout/grouping container even when it carries
+        // `<red>`/`<green>`/`<blue>` traits for children to copy
+        // [observed: FalloutNV.exe 1.4.0.525, 2026-12-08, tools/capture/hotrect_fill_probe.py,
+        // menu-xml.md §3.1.1: `P6791_RectCtrl: non_black=0/4294 magenta=0/4294`].
+        // A hotrect a model marked (`layout::HOTRECT_FILL`) or a leaf explicit-fill hotrect: its box filled.
         Kind::Hotrect => Look::Box,
         Kind::Image(image) if !image.filename.trim().is_empty() => {
             let fit = match () {
@@ -3442,6 +3445,7 @@ mod tests {
             &src,
             "HUDMainMenu/Piece",
             r#"<rect name="Mod"><x>5</x><y>6</y><width>50</width><height>20</height><red>0</red><green>128</green><blue>255</blue><alpha>128</alpha>
+                <hotrect name="Bg"><width>50</width><height>20</height><red>0</red><green>128</green><blue>255</blue><alpha>128</alpha></hotrect>
                 <image name="Pic"><filename>solid.dds</filename><width>8</width><height>8</height></image>
                 <text name="Words"><string>abc</string><justify>&right;</justify><brightness>0</brightness></text>
                 <rect name="Empty"/><nif name="Model"/></rect>"#
@@ -3450,7 +3454,9 @@ mod tests {
         let (drawn, roots) = pieces(&ui, menu, &plain, Select::Mods { vanilla: None, by_locus: false }, false);
         assert_eq!(roots, 1);
         let names: Vec<_> = drawn.iter().map(|p| ui.tile(p.tile).name.as_str()).collect();
-        assert_eq!(names, ["Mod", "Pic", "Words"]);
+        // `<rect name="Mod">` never paints a box even with RGB/alpha (hotrect_fill_probe.py);
+        // only its leaf `<hotrect name="Bg">`, `<image>`, and `<text>` draw.
+        assert_eq!(names, ["Bg", "Pic", "Words"]);
         assert_eq!(drawn[0].look, Look::Box);
         assert_eq!(drawn[0].rect, TileRect { left: 105.0, top: 56.0, width: 50.0, height: 20.0 });
         // Its own colour, not the piece's system colour; alpha 128 of 255.
@@ -3462,15 +3468,15 @@ mod tests {
         assert_eq!(drawn[2].look, Look::Text { string: "abc".into(), font: 1, wrap: None, alignment: Alignment::Right, scale: 1.0, fallback_halo: false });
         assert_eq!(drawn[2].rect, TileRect { left: 75.0, top: 56.0, width: 30.0, height: 20.0 });
         // A parent `<rect>`'s `alpha` is not passed to its children in `HUDMainMenu`
-        // (menu-xml.md §3.1.1), so `Words` keeps its own full alpha while `Mod` uses 128/255.
+        // (menu-xml.md §3.1.1), so `Words` keeps its own full alpha while `Bg` uses 128/255.
         assert_eq!(drawn[2].colour, [0.0, 0.0, 0.0, 1.0]);
-        // The HUD hidden hides them; a zero alpha on `Mod` hides only `Mod`'s own box, while
+        // The HUD hidden hides them; a zero alpha on `Bg` hides only `Bg`'s own box, while
         // `visible = 0` on `Mod` hides the whole subtree.
         let hidden = ui.find_tile("HUDMainMenu").unwrap();
         ui.set_trait(hidden, "visible", Value::Num(0.0));
         assert_eq!(pieces(&ui, menu, &plain, Select::Mods { vanilla: None, by_locus: false }, false).1, 0);
         ui.set_trait(hidden, "visible", Value::Num(1.0));
-        ui.set_float("HUDMainMenu/Piece/Mod/alpha", 0.0);
+        ui.set_float("HUDMainMenu/Piece/Mod/Bg/alpha", 0.0);
         let (after_alpha0, _) = pieces(&ui, menu, &plain, Select::Mods { vanilla: None, by_locus: false }, false);
         let after_names: Vec<_> = after_alpha0.iter().map(|p| ui.tile(p.tile).name.as_str()).collect();
         assert_eq!(after_names, ["Pic", "Words"]);
@@ -3533,10 +3539,10 @@ mod tests {
         let (drawn, roots) = pieces(&ui, menu, &plain, Select::Mods { vanilla: None, by_locus: false }, false);
         assert_eq!(roots, 2);
         let names: Vec<_> = drawn.iter().map(|p| ui.tile(p.tile).name.as_str()).collect();
-        assert_eq!(names, ["Back", "Clip", "Zero", "Front"]);
-        assert_eq!(drawn[3].clip, Some(TileRect { left: 0.0, top: 0.0, width: 40.0, height: 40.0 }));
+        assert_eq!(names, ["Back", "Zero", "Front"]);
+        assert_eq!(drawn[2].clip, Some(TileRect { left: 0.0, top: 0.0, width: 40.0, height: 40.0 }));
         assert_eq!(drawn[1].clip, None);
-        assert_eq!(drawn[2].look, Look::Text { string: "x".into(), font: 1, wrap: None, alignment: Alignment::Left, scale: 1.0, fallback_halo: false });
+        assert_eq!(drawn[1].look, Look::Text { string: "x".into(), font: 1, wrap: None, alignment: Alignment::Left, scale: 1.0, fallback_halo: false });
     }
 
     #[test]
@@ -3580,7 +3586,7 @@ mod tests {
 
     #[test]
     fn a_loose_hud_draws_nothing_of_its_file_without_the_archived_names() {
-        let src = MemSource::default().with_loose("hud.xml", r#"<menu name="HUDMainMenu"><rect name="New"><red>9</red><width>4</width><height>4</height></rect></menu>"#);
+        let src = MemSource::default().with_loose("hud.xml", r#"<menu name="HUDMainMenu"><hotrect name="New"><red>9</red><alpha>255</alpha><width>4</width><height>4</height></hotrect></menu>"#);
         let mut ui = Ui::new();
         let menu = ui.load_menu(&src, "hud.xml").unwrap();
         ui.update();
@@ -3598,8 +3604,8 @@ mod tests {
     fn a_loose_hud_over_an_archived_one_draws_its_own_tiles() {
         let src = MemSource::default().with_loose_over(
             "menus/main/hud_main_menu.xml",
-            r#"<menu name="HUDMainMenu"><rect name="Old"><red>9</red><width>4</width><height>4</height></rect><rect name="New"><red>9</red><width>4</width><height>4</height></rect></menu>"#,
-            r#"<menu name="HUDMainMenu"><rect name="Old"/></menu>"#,
+            r#"<menu name="HUDMainMenu"><hotrect name="Old"><red>9</red><alpha>255</alpha><width>4</width><height>4</height></hotrect><hotrect name="New"><red>9</red><alpha>255</alpha><width>4</width><height>4</height></hotrect></menu>"#,
+            r#"<menu name="HUDMainMenu"><hotrect name="Old"/></menu>"#,
         );
         let mut ui = Ui::new();
         let menu = ui.load_menu(&src, "menus/main/hud_main_menu.xml").unwrap();
@@ -3779,7 +3785,7 @@ mod tests {
         let (plain_strip, _) = pieces(&ui, menu, &plain, Select::Whole { kept: &kept, strip: None }, false);
         assert_eq!(plain_strip[0].look, Look::Picture { name: "Interface\\HUD\\strip.dds".into(), source: Source::Index("Interface\\InterfaceShared.tai".into()), fit: Fit::Zoom(100.0) });
         // A mod's tile under a kept piece still draws, and counts as a mod root.
-        assert!(ui.inject_text(&src, "HUDMainMenu/Info", r#"<rect name="Outline"><red>1</red><width>4</width><height>4</height></rect>"#));
+        assert!(ui.inject_text(&src, "HUDMainMenu/Info", r#"<hotrect name="Outline"><red>1</red><alpha>255</alpha><width>4</width><height>4</height></hotrect>"#));
         ui.update();
         let (drawn, roots) = whole(&ui);
         assert_eq!(roots, 1);
@@ -4099,7 +4105,7 @@ mod tests {
             r#"<menu name="R"><rect name="Clip"><width>50</width><height>50</height><clips>&true;</clips>
               <image name="Arrow"><filename>arrow.dds</filename><x>10</x><y>10</y><width>20</width><height>30</height><zoom>-1</zoom>
                 <rotateangle>3.141592653589793</rotateangle><rotateaxisx>10</rotateaxisx><rotateaxisy>15</rotateaxisy></image>
-              <rect name="Bar"><width>40</width><height>4</height><red>255</red><rotateangle>0.5</rotateangle></rect>
+              <hotrect name="Bar"><width>40</width><height>4</height><red>255</red><alpha>255</alpha><rotateangle>0.5</rotateangle></hotrect>
               <text name="Word"><string>N</string><rotateangle>1</rotateangle></text>
               <image name="Still"><filename>still.dds</filename><width>8</width><height>8</height></image></rect></menu>"#,
         );
@@ -4146,7 +4152,7 @@ mod tests {
       <text name="Bright"><string>A</string><red>200</red><green>100</green><blue>50</blue></text>
       <text name="Dimmed"><string>B</string><red>200</red><green>100</green><blue>50</blue><brightness>128</brightness><y>30</y></text>
       <image name="Line"><filename>solid.dds</filename><width>100</width><height>2</height><red>200</red><green>100</green><blue>50</blue><brightness>200</brightness><y>60</y></image>
-      <rect name="Fill"><width>50</width><height>20</height><red>200</red><green>100</green><blue>50</blue><alpha>32</alpha><y>90</y></rect>
+      <hotrect name="Fill"><width>50</width><height>20</height><red>200</red><green>100</green><blue>50</blue><alpha>32</alpha><y>90</y></hotrect>
       <image name="MapMarker"><filename>icon.dds</filename><width>20</width><height>20</height><red>200</red><green>100</green><blue>50</blue><y>120</y></image>
       <text name="Other"><string>C</string><red>10</red><green>20</green><blue>30</blue><y>150</y></text>
     </rect></menu>"#;
