@@ -54,7 +54,7 @@ import bevy_pbr::{
 import bevy_render::globals::Globals;
 @if(NVF_VEGAS_FRAME) import nvf_assets::vegas_values as vv;
 @if(NVF_VEGAS_FRAME) import nvf_assets::vegas_wind::vegas_field;
-@if(NVF_VEGAS_FRAME && !PREPASS_PIPELINE) import bevy_pbr::render::pbr_functions::nvf_lamp_share;
+@if(NVF_VEGAS_FRAME && !PREPASS_PIPELINE) import bevy_pbr::render::pbr_functions::{nvf_lamp_share, nvf_round_share};
 @if(NVF_VEGAS_FRAME && !PREPASS_PIPELINE) import nvf_assets::vegas_marks::vegas_leaf_glow;
 // The instanced entry has its own vertex input (`GrassVertex`): Bevy's `Vertex` declares a
 // position at location 0, which its bucket meshes do not have.
@@ -418,7 +418,10 @@ fn vertex(vertex: GrassVertex) -> VertexOutput {
     let color = model.c.rgb * plant.a.w;
     let world_from_local = mesh_functions::get_world_from_local(vertex.instance_index);
     let foot = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(at, 1.0)).xyz;
-    return grass_vertex(vertex.instance_index, position, normal, model.b.xy, uv_b, color, foot);
+    var out = grass_vertex(vertex.instance_index, position, normal, model.b.xy, uv_b, color, foot);
+    // (The normal's length carries the plant's shade to the fragment stage.)
+    @if(NVF_VEGAS_FRAME && !PREPASS_PIPELINE && VERTEX_NORMALS) out.world_normal *= max(plant.a.w, 0.05);
+    return out;
 }
 
 // The highlight of the sun or the moon on a tuft (`[Shaders.Grass.NormalMaps]`; GRASS23x000TMS.pso):
@@ -450,6 +453,14 @@ fn fragment(
 ) -> FragmentOutput {
     @if(!PREPASS_PIPELINE && VISIBILITY_RANGE_DITHER) visibility_range_dither(in.position, in.visibility_range_dither);
     var pbr_input = pbr_input_from_standard_material(in, is_front);
+    // The game's grass has its vertex colour, dark at the roots, on the sun's light alone: the light all round and
+    // the lamps' take only the plant's own shade (GRASS23x000TMS.pso). And the image space dims the sun on it.
+    @if(NVF_VEGAS_FRAME && !PREPASS_PIPELINE) let dimmer = globals.vegas.air.y;
+    @if(NVF_VEGAS_FRAME && !PREPASS_PIPELINE && GRASS_INSTANCED && VERTEX_COLORS) {
+        let burnt = mix(1.0, CHARRED, saturate(burn_at(in.world_position.xyz) * 2.0));
+        nvf_round_share = vec3(burnt * saturate(length(in.world_normal))) / max(in.color.rgb * dimmer, vec3(0.02));
+    }
+    @if(NVF_VEGAS_FRAME && !PREPASS_PIPELINE) pbr_input.world_normal = normalize(pbr_input.world_normal);
     let cutoff = max(pbr_input.material.alpha_cutoff, 0.01);
     let alpha = pbr_input.material.base_color.a;
     @if(!PREPASS_PIPELINE && GRASS_COVERAGE) let coverage = saturate(alpha / cutoff);
@@ -464,7 +475,7 @@ fn fragment(
     }
     pbr_input.material.base_color.a = 1.0;
     @if(!PREPASS_PIPELINE && NVF_VEGAS_FRAME) let shine = globals.vegas.values[vv::GRASS_LIGHT / 4u][vv::GRASS_LIGHT % 4u] * mix(1.0, globals.vegas.values[vv::GRASS_NIGHT / 4u][vv::GRASS_NIGHT % 4u], globals.vegas.snow.y);
-    @if(!PREPASS_PIPELINE && NVF_VEGAS_FRAME) pbr_input.material.base_color = vec4(pbr_input.material.base_color.rgb * shine, 1.0);
+    @if(!PREPASS_PIPELINE && NVF_VEGAS_FRAME) pbr_input.material.base_color = vec4(pbr_input.material.base_color.rgb * (shine * dimmer), 1.0);
     // `[Shaders.Grass.NormalMaps]`: the tuft's bumps, where its texture has a normal map, and the
     // sun's highlight.
     @if(!PREPASS_PIPELINE && NVF_VEGAS_FRAME) var shiny_by = 1.0;
@@ -472,17 +483,19 @@ fn fragment(
         var shiny = 1.0;
         if menu(vv::GRASS_BUMPS_ON) > 0.5 && grass.shape.z > 0.5 {
             let bump = textureSample(grass_bumps, grass_bumps_sampler, in.uv);
-            shiny = bump.a;
-            // Its directions from how the picture lies on the screen (no tangents on grass).
-            let px = dpdx(in.world_position.xyz);
-            let py = dpdy(in.world_position.xyz);
+            // Its directions from how the picture lies on the screen (no tangents on grass), round the ground's normal.
             let ux = dpdx(in.uv);
             let uy = dpdy(in.uv);
-            let turn = select(-1.0, 1.0, ux.x * uy.y - uy.x * ux.y >= 0.0);
-            let t = (px * uy.y - py * ux.y) * turn;
-            let b = (py * ux.x - px * uy.x) * turn;
-            let n = (bump.xyz * 2.0 - 1.0) * vec3(vec2(menu(vv::GRASS_BUMPS)), 1.0);
-            pbr_input.N = normalize(pbr_input.N * max(n.z, 0.15) + t / max(length(t), 1.0e-9) * n.x - b / max(length(b), 1.0e-9) * n.y);
+            let across = cross(dpdy(in.world_position.xyz), pbr_input.N);
+            let along = cross(pbr_input.N, dpdx(in.world_position.xyz));
+            let t = across * ux.x + along * uy.x;
+            let b = across * ux.y + along * uy.y;
+            // Near by only, as the highlight: every tuft farther off is lit by the ground's normal.
+            if distance(in.world_position.xyz, view.world_position.xyz) < SHINE_REACH {
+                shiny = bump.a;
+                let n = (bump.xyz * 2.0 - 1.0) * menu(vv::GRASS_BUMPS);
+                pbr_input.N = normalize(pbr_input.N + (t * n.x + b * n.y) / sqrt(max(max(dot(t, t), dot(b, b)), 1.0e-18)));
+            }
         }
         // The sun's highlight is `tuft_shine`'s alone; nothing else shines on grass there.
         shiny_by = shiny;
@@ -574,7 +587,7 @@ fn fragment(
     @if(!PREPASS_PIPELINE && NVF_VEGAS_FRAME) lit += vegas_leaf_glow(in.world_position, pbr_input.N, pbr_input.V, pbr_input.material.base_color.rgb, in.position.xy);
     @if(!PREPASS_PIPELINE && NVF_VEGAS_FRAME) {
         // The game's grass has its vertex colour on the sun's light alone, so on this too.
-        var by_blade = vec3(shine * shiny_by);
+        var by_blade = vec3(shine * shiny_by * dimmer);
         @if(VERTEX_COLORS) by_blade *= in.color.rgb;
         lit += tuft_shine(in.world_position, pbr_input.N, pbr_input.V, in.position.xy) * by_blade;
     }

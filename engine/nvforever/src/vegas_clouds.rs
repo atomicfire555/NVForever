@@ -1,7 +1,7 @@
 //! Vegas Shaders' volumetric clouds (UNOFFICIAL port; vegas_clouds.wesl, docs/design/vegas-
 //! shaders.md) in place of the engine's own clouds, with their switch in the Vegas Shaders menu
 //! alone: a layer of cloud marched into a small picture that is kept from frame to frame, laid
-//! on the sky by a sphere round the eye ([`CloudShow`]), and a picture from above of the shade it
+//! on the sky by its dome drawn in a little ([`CloudShow`]), and a picture from above of the shade it
 //! throws, which vegas_light.rs lays on the ground. How much of the sky they fill follows the
 //! weather's class (pleasant, cloudy, rainy, snow), eased as the weather turns; the wind carries
 //! them, by the game's clock too when you wait or sleep. The engine's flat layers, volumetric
@@ -126,8 +126,15 @@ impl Material for CloudShow {
     }
 }
 
+/// What the clouds are shown on, and the sky dome it was made from.
 #[derive(Component)]
-struct CloudSphere;
+struct CloudSphere(AssetId<Mesh>);
+
+/// Where they are shown: the sky's own dome drawn in ([`crate::sky::CLOUD_INSET`]), whatever its form. The game's
+/// is half as high as it is wide: a round sphere stood out through its top, and there were no clouds overhead.
+fn shown_at(dome: &Transform, eye: Vec3) -> Transform {
+    Transform { translation: eye, rotation: dome.rotation, scale: dome.scale * crate::sky::CLOUD_INSET }
+}
 
 /// How many pixels a side the shade they throw has.
 fn shade_side() -> u32 {
@@ -282,7 +289,7 @@ fn follow(
     curve: (Option<Res<crate::tone_presets::TonePresets>>, Option<Res<nvf_play::creator::CreatorMenu>>),
     suns: Query<&GlobalTransform, (With<crate::sky::Sun>, With<DirectionalLight>)>,
     mut cams: Query<(Entity, &GlobalTransform, &Projection, &Camera, Option<&mut VegasClouds>), With<FlyCam>>,
-    spheres: Query<(Entity, &MeshMaterial3d<CloudShow>, &Transform), With<CloudSphere>>,
+    (spheres, dome): (Query<(Entity, &MeshMaterial3d<CloudShow>, &Transform, &CloudSphere)>, Query<(&Mesh3d, &Transform), (With<crate::sky::SkyDome>, Without<CloudSphere>)>),
     made: Option<Res<VegasCloudPictures>>,
     (mut images, mut meshes, mut materials): (ResMut<Assets<Image>>, ResMut<Assets<Mesh>>, ResMut<Assets<CloudShow>>),
     data: Option<Res<GameData>>,
@@ -385,12 +392,19 @@ fn follow(
         }
     }
 
-    // The sphere they are shown on goes with the eye.
+    // The dome they are shown on goes with the eye.
     let in_studio = curve.1.as_deref().is_some_and(nvf_play::creator::CreatorMenu::in_studio);
     let curve = if nvf_assets::authored::physical_pbr() { -1.0 } else { crate::lights::active_tone_curve(curve.0.as_deref(), in_studio).code() };
     let show = Show { sun: light.extend(curve), look: Vec4::new(P::CloudBright.v(), 0.0, 0.0, 0.0), right: gt.right().extend(1.0 / ((p.fov * 0.5).tan() * p.aspect_ratio).max(1e-4)), up: gt.up().extend(1.0 / (p.fov * 0.5).tan().max(1e-4)), back: gt.back().extend(P::CloudMirror.v()) };
-    let at = Transform::from_translation(gt.translation()).with_scale(Vec3::splat(crate::sky::DOME_RADIUS * crate::sky::CLOUD_INSET));
-    if let Some((sphere, material, place)) = spheres.iter().next() {
+    let Some((dome, dome_at)) = dome.iter().next() else { return };
+    let at = shown_at(dome_at, gt.translation());
+    // Another worldspace may have another dome.
+    for (e, .., of) in &spheres {
+        if of.0 != dome.id() {
+            commands.entity(e).despawn();
+        }
+    }
+    if let Some((sphere, material, place, _)) = spheres.iter().find(|s| s.3.0 == dome.id()) {
         if *place != at {
             commands.entity(sphere).insert(at);
         }
@@ -404,11 +418,12 @@ fn follow(
         }
         return;
     }
+    let Some(mesh) = meshes.get(&dome.0).and_then(crate::volumetric_clouds::proxy_mesh) else { return };
     info!("Vegas Shaders' clouds: a {}x{} picture, {:.0}% of the sky", size.x, size.y, look.x * 100.0);
     commands.spawn((
         Name::new("Vegas Shaders' clouds"),
-        CloudSphere,
-        Mesh3d(meshes.add(Sphere::new(1.0).mesh().uv(48, 24))),
+        CloudSphere(dome.id()),
+        Mesh3d(meshes.add(mesh)),
         MeshMaterial3d(materials.add(CloudShow { clouds: made.kept.clone(), show })),
         at,
         NoFrustumCulling,

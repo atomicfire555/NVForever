@@ -2526,17 +2526,27 @@ impl SkyState {
     /// (`fnv_world::imagespace::sun_scale`; world.md §6). 1 without an image space. Kept
     /// when the grade is switched off: it is light, not a colour grade.
     pub fn sun_scale(&self) -> f32 {
-        let Some(base) = self.image_space else { return 1.0 };
+        let Some(dimmer) = self.dimmer(fnv_world::imagespace::HDR_SUNLIGHT_DIMMER) else { return 1.0 };
+        // Vegas Shaders decodes the light with its dimmer, as New Vegas hands it to the surfaces.
+        if crate::vegas_level::on() && self.interior.is_none() {
+            return crate::vegas_level::decoded(dimmer);
+        }
+        fnv_world::imagespace::sun_scale(dimmer, &self.climate, self.hour)
+    }
+
+    /// One of the image space's dimmers (`HDR_*_DIMMER`) with the weather's adapters, at this hour
+    /// and across a weather fade; `None` without an image space.
+    pub fn dimmer(&self, which: usize) -> Option<f32> {
+        let base = self.image_space?;
         let at = |w: &Weather| {
             let adapters = self.adapters_for(w.form_id);
-            cinematic_at(&base, &adapters, &self.climate, self.hour).hdr.v[fnv_world::imagespace::HDR_SUNLIGHT_DIMMER]
+            cinematic_at(&base, &adapters, &self.climate, self.hour).hdr.v[which]
         };
         let cur = at(&self.weather);
-        let dimmer = match &self.look.prev {
+        Some(match &self.look.prev {
             Some(p) => at(p) + (cur - at(p)) * self.look.fade,
             None => cur,
-        };
-        fnv_world::imagespace::sun_scale(dimmer, &self.climate, self.hour)
+        })
     }
 
     /// Fog near, far and strength (0..1) as drawn: [`Self::fog_by`] across the drawn fade
@@ -3491,6 +3501,29 @@ fn fallback_dome() -> SkyShape {
     SkyShape { texture: None, alpha_texture: false, positions: pos, colors, uv: vec![[0.0; 2]; n], indices }
 }
 
+/// A dome of the form `atmosphere.nif` has ([`SKY_INNER`]: 500 units about, only 250 high) and as coarse, in 32
+/// sides: a round and fine one hides what an effect does to the dome's faces when it takes them for a surface.
+#[cfg(test)]
+fn flat_dome() -> SkyShape {
+    let rings = [-12.0f32, -5.0, 0.0, 6.0, 12.0, 20.0, 30.0, 42.0, 55.0, 72.0, 90.0];
+    let (mut positions, mut colors, mut indices) = (Vec::new(), Vec::new(), Vec::new());
+    for (r, up) in rings.iter().enumerate() {
+        let up = up.to_radians();
+        for i in 0..33u32 {
+            let way = i as f32 * std::f32::consts::TAU / 32.0;
+            positions.push([500.0 * up.cos() * way.cos(), 500.0 * up.cos() * way.sin(), 250.0 * up.sin()]);
+            let t = up.sin().max(0.0).sqrt();
+            colors.push(if up >= 0.0 { [0.0, 1.0 - t, t, 1.0] } else { [(-up.sin() * 5.0).min(1.0), 1.0 - (-up.sin() * 5.0).min(1.0), 0.0, 1.0] });
+            if r > 0 && i > 0 {
+                let (here, below) = (r as u32 * 33 + i, (r as u32 - 1) * 33 + i);
+                indices.extend([below - 1, here - 1, below, below, here - 1, here]);
+            }
+        }
+    }
+    let n = positions.len();
+    SkyShape { texture: None, alpha_texture: false, positions, colors, uv: vec![[0.0; 2]; n], indices }
+}
+
 /// Transform of a sky mesh around the camera: game space to Bevy, scaled to the dome.
 fn sky_transform(at: Vec3) -> Transform {
     Transform { translation: at, rotation: game_to_bevy().rotation, scale: Vec3::splat(DOME_RADIUS / NIF_SKY_RADIUS) }
@@ -3530,7 +3563,7 @@ pub(crate) fn setup_plain_dome(mut commands: Commands, mut meshes: ResMut<Assets
     let mut m = moon_material();
     m.extension.smooth_sun = smooth.clone();
     commands.spawn((MoonDisc { phases: vec![Some(round); MOON_PHASES.len()], shown: None }, Mesh3d(meshes.add(Mesh::from(Rectangle::new(MOON_SIZE, MOON_SIZE)))), MeshMaterial3d(materials.add(m)), Transform::from_scale(Vec3::ZERO), NotShadowCaster, NotShadowReceiver));
-    let shape = fallback_dome();
+    let shape = flat_dome();
     let weights = shape.colors.clone();
     let mut m = sky_material(StandardMaterial::default(), 2.0);
     (m.extension.sun_texture, m.extension.glare_texture, m.extension.smooth_sun) = (Some(none.clone()), Some(none), smooth);
@@ -4782,6 +4815,8 @@ pub fn update_sky(
             .as_deref()
             .and_then(|o| o.directional_intensity)
             .unwrap_or(1.0);
+        // (Vegas Shaders decodes the light with its dimmers.)
+        let sun_mod = if crate::vegas_level::on() && sky.interior.is_none() { crate::vegas_level::decoded(sun_mod) } else { sun_mod };
         let base_full = PI * unit * sky.sun_scale() * sun_mod * dir_mult;
         let full = if preset_light.sun == 1.0 { base_full } else { base_full * preset_light.sun };
         aim_sun(&mut light, &mut t, light_dir, to_bevy.rotation * axis, full, moon_mult);

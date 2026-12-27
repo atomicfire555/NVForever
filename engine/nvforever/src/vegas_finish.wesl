@@ -1,11 +1,12 @@
 // Vegas Shaders' camera and film effects over the finished picture (UNOFFICIAL port;
-// vegas_finish.rs, docs/design/vegas-shaders.md), one entry `finish` for four passes: AIR, the
-// near fog (VolumetricFog.glsl ApplyNearFog) and what of the sky casts god rays; SUN, the rays
-// (GodRays.fx.hlsl) and the sun's glare (SunGlare.fx.hlsl); LENS, depth of field, sharpening,
-// water on the lens and low health (DepthOfField, Sharpening, WaterLens, LowHF.fx.hlsl); GRADE,
-// Coloring, Cinema and ImageAdjust.fx.hlsl. `val` gives the menu's values (nvf_assets
-// vegas_values.rs). The picture is linear light, already tone mapped; AIR hands SUN its mask in
-// the picture's alpha.
+// vegas_finish.rs, docs/design/vegas-shaders.md), one entry `finish` for its passes: AIR, the
+// near fog (VolumetricFog.glsl ApplyNearFog) and what of the sky casts god rays; RAYS, those
+// drawn out from the sun by three passes, each finer than the one before it (GodRays.fx.hlsl);
+// SUN, the rays laid over the picture and the sun's glare (SunGlare.fx.hlsl); LENS, depth of
+// field, sharpening, water on the lens and low health (DepthOfField, Sharpening, WaterLens,
+// LowHF.fx.hlsl); GRADE, Coloring, Cinema and ImageAdjust.fx.hlsl. `val` gives the menu's values
+// (nvf_assets vegas_values.rs). The picture is linear light, already tone mapped; AIR hands RAYS
+// and SUN its mask in the picture's alpha.
 
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 import bevy_render::globals::Globals;
@@ -81,9 +82,15 @@ fn luma(c: vec3<f32>) -> f32 {
     return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
+// From here on out it is the sky: its dome is a mesh with a depth of its own (sky.rs `SKY_DEPTH_FROM`).
+@if(AIR || MASK || LENS || GRADE) const SKY_FROM: f32 = 157500.0;
+
+// The depth at a place of the picture; 0 for the sky.
 @if(AIR || MASK || LENS || GRADE) fn depth_at(uv: vec2<f32>) -> f32 {
     let size = vec2<f32>(textureDimensions(depth));
-    return unsqueeze(textureLoad(depth, vec2<i32>(clamp(uv * size, vec2(0.0), size - 1.0)), 0));
+    let d = unsqueeze(textureLoad(depth, vec2<i32>(clamp(uv * size, vec2(0.0), size - 1.0)), 0));
+    let away = f.proj.z * length(vec3((uv * 2.0 - 1.0) / f.proj.xy, 1.0));
+    return select(d, 0.0, away >= SKY_FROM * d);
 }
 
 // The way a place of the picture looks, not of unit length: one unit deep.
@@ -316,6 +323,41 @@ fn finish(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     return vec4(light, select(1.0, mask, f.rays.w > 0.0 || f.glare.w > 0.0));
 }
 
+@if(SUN) @group(1) @binding(0) var drawn_rays: texture_2d<f32>;
+
+// The sun's rays drawn out of the mask (GodRays.fx.hlsl `GRBlur`): ten steps toward the sun, over one more than those on
+// this side of it and in the picture.
+@if(RAYS) @fragment
+fn finish(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
+    let sun = f.sun.xyz;
+    let front = -dot(sun, f.back.xyz);
+    if front <= 0.05 {
+        return vec4(0.0);
+    }
+    let sun_uv = vec2(0.5, 0.5) + vec2(0.5, -0.5) * vec2(dot(sun, f.right.xyz) * f.proj.x, dot(sun, f.up.xyz) * f.proj.y) / front;
+    let shape = vec2(f.proj.y / f.proj.x, 1.0);
+    let to_sun = (sun_uv - in.uv) * shape;
+    let reach = length(to_sun);
+    let way = to_sun / max(reach, 1.0e-6) / shape;
+    var step_len = 0.001;
+    @if(FROM_MASK) { step_len = 0.1; }
+    @if(FINER) { step_len = 0.01; }
+    step_len *= val(vv::RAYS_LONG);
+    var sum = 0.0;
+    var count = 1.0;
+    for (var i = 0; i < 10; i += 1) {
+        let along = step_len * f32(i);
+        let at = in.uv + way * along;
+        if along <= reach && all(at > vec2(0.0)) && all(at < vec2(1.0)) {
+            let c = textureSampleLevel(picture, picture_sampler, at, 0.0);
+            @if(FROM_MASK) { sum += c.a; }
+            @if(!FROM_MASK) { sum += c.r; }
+            count += 1.0;
+        }
+    }
+    return vec4(sum / count, 0.0, 0.0, 1.0);
+}
+
 @if(SUN) @fragment
 fn finish(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let scene = textureLoad(picture, vec2<i32>(in.position.xy), 0);
@@ -337,26 +379,8 @@ fn finish(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     @if(!EARLY) let one = 1.0;
     @if(EARLY) let one = f.near.w;
     if f.rays.w > 0.0 {
-        let to_sun = (sun_uv - uv) * vec2(aspect, 1.0);
-        let reach = length(to_sun);
-        let way = to_sun / max(reach, 1.0e-6) / vec2(aspect, 1.0);
-        let step_len = 0.0225 * max(val(vv::RAYS_LONG), 0.01);
-        let jitter = fract(52.9829189 * fract(dot(in.position.xy, vec2(0.06711056, 0.00583715))));
-        // The march ends at the sun or at the picture's edge.
-        let safe = select(way, vec2(1.0e-6), abs(way) < vec2(1.0e-6));
-        let edge = (select(vec2(0.0), vec2(1.0), safe > vec2(0.0)) - uv) / safe;
-        let steps = clamp(min(reach, min(edge.x, edge.y)) / step_len - jitter, 0.0, 40.0);
-        let stride = way * step_len;
-        var sum = 0.0;
-        for (var i = 0; i < 40; i += 1) {
-            if f32(i) > steps {
-                break;
-            }
-            sum += textureSampleLevel(picture, picture_sampler, uv + stride * (jitter + f32(i)), 0.0).a;
-        }
-        let count = min(floor(steps) + 1.0, 40.0) + 1.0;
         let toward = pow(max(dot(sun, normalize(view_ray(uv))), 0.0) * 0.5 + 0.5, 2.5);
-        let rays = f.rays.rgb * (sum / count * toward * f.rays.w * ease);
+        let rays = f.rays.rgb * (textureSampleLevel(drawn_rays, picture_sampler, uv, 0.0).r * toward * f.rays.w * ease);
         hdr += rays * 5.0 * hdr + rays * (0.2 * one);
     }
     if f.glare.w > 0.0 {

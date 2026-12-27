@@ -319,6 +319,10 @@ pub(crate) fn follow(
     st.storm = if outdoors { st.storm + (to - st.storm).clamp(-fade, fade) } else { 0.0 };
     if let Some(f) = frame.as_deref_mut() {
         f.air.x = st.storm;
+        // The sun on grass, as the image space has it (a plain number there, not a stored colour).
+        let grass = if outdoors && crate::vegas_level::on() { sky.dimmer(fnv_world::imagespace::HDR_GRASS_DIMMER) } else { None };
+        f.air.y = grass.unwrap_or(1.0).clamp(0.0, 8.0);
+        f.air.z = crate::vegas_level::undimmed(&sky, false);
     }
     let snow = if outdoors && graphics.vegas_snow { forced(P::SnowForce, share(&sky, |w| w.classification & SNOW != 0)) } else { 0.0 };
     let rain = frame.as_deref().map_or(0.0, |f| f.wet.z);

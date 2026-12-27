@@ -473,7 +473,7 @@ fn follow(
         if !indoors {
             if let Some((at, sun)) = suns.iter().next() {
                 let c = sun.color.to_linear();
-                let light = Vec3::new(c.red, c.green, c.blue) * sun.illuminance * bevy::camera::Exposure::default().exposure() / PI;
+                let light = Vec3::new(c.red, c.green, c.blue) * sun.illuminance * bevy::camera::Exposure::default().exposure() / PI * crate::vegas_level::undimmed(sky, true);
                 now.sun = Vec3::from(at.back()).extend(f32::from(light.max_element() > 0.0));
                 now.sun_light = light.extend(0.0);
             }

@@ -92,7 +92,9 @@ pub struct VegasFrame {
     /// x: how deep snow lies on open ground, 0 to 1; y: how much of a night it is; z: 1 indoors;
     /// w: 1 while the menu changes how materials look (terrain_pbr.wesl `vegas_tuned`).
     pub snow: Vec4,
-    /// x: how hard a sandstorm blows, 0 to 1.
+    /// x: how hard a sandstorm blows, 0 to 1; y: what the sun on grass is times (the image space's
+    /// Grass Dimmer); z: what the sun on things is times for the effects that take the weather's own
+    /// sunlight.
     pub air: Vec4,
     /// What the port's other effects need by the frame (nvforever vegas_*.rs say which).
     pub more: [Vec4; 4],
@@ -113,7 +115,7 @@ pub struct VegasFrame {
 
 impl Default for VegasFrame {
     fn default() -> Self {
-        Self { bend: Vec4::ZERO, bend_before: Vec4::ZERO, wet: Vec4::ZERO, snow: Vec4::ZERO, air: Vec4::ZERO, more: [Vec4::ZERO; 4], cover_at: Vec4::ZERO, cover: [UVec4::ZERO; RAIN_COVER_WORDS], values: [Vec4::ZERO; VEGAS_FOURS], marks: [Vec4::ZERO; VEGAS_MARKS], ink: [UVec4::ZERO; VEGAS_INK] }
+        Self { bend: Vec4::ZERO, bend_before: Vec4::ZERO, wet: Vec4::ZERO, snow: Vec4::ZERO, air: Vec4::new(0.0, 1.0, 1.0, 0.0), more: [Vec4::ZERO; 4], cover_at: Vec4::ZERO, cover: [UVec4::ZERO; RAIN_COVER_WORDS], values: [Vec4::ZERO; VEGAS_FOURS], marks: [Vec4::ZERO; VEGAS_MARKS], ink: [UVec4::ZERO; VEGAS_INK] }
     }
 }
 

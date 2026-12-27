@@ -502,6 +502,9 @@ fn apply_pbr_lighting(
 
 // How much of the lamps' light a surface takes, set before the call (grass).
 @if(NVF_VEGAS_FRAME) var<private> nvf_lamp_share: f32 = 1.0;
+// What the light all round and the lamps' are times on a surface, set before the call: the game's grass has its
+// vertex colour on the sun's light alone (grass).
+@if(NVF_VEGAS_FRAME) var<private> nvf_round_share: vec3<f32> = vec3(1.0);
 
 // NVForever, Vegas Shaders' menu (`ShadowsInteriors.Forward` Strength): how dark lamps' shadows are.
 @if(NVF_VEGAS_FRAME) fn nvf_vegas_shade(shadow: f32) -> f32 {
@@ -1140,7 +1143,7 @@ fn nvf_apply_pbr_lighting(
     }
 
     // Vegas Shaders' `[Shaders.Grass.Lights]` (nvforever grass.wesl): the lamps' share.
-    @if(NVF_VEGAS_FRAME) direct_light = nvf_before_lamps + (direct_light - nvf_before_lamps) * nvf_lamp_share;
+    @if(NVF_VEGAS_FRAME) direct_light = nvf_before_lamps + (direct_light - nvf_before_lamps) * (nvf_lamp_share * nvf_round_share);
 
     // NVForever sun visibility: what the debug view shows (nvforever sun_visibility.rs).
     @if(NVF_SUN_VISIBILITY)
@@ -1796,6 +1799,8 @@ fn nvf_apply_pbr_lighting(
             indirect_light = indirect_light * nvf_w.x + nvf_rtgi_physical(diffuse_color * nvf_ambient_lin * nvf_w.x / max(view_bindings::view.exposure, 1e-6), diffuse_color * (diffuse_occlusion * nvf_w.x), vec3(1.0), view_bindings::view.exposure, in.world_position.xyz, in.N, in.V);
         }
     }
+
+    @if(NVF_VEGAS_FRAME) indirect_light *= nvf_round_share;
 
     // Total light
     output_color = vec4<f32>(

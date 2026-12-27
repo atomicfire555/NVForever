@@ -183,7 +183,9 @@ size on screen, and wind that rolls over the field in gusts (section 21, Wind).
 A tuft is lit by the ground's normal, as there. Physical lighting's own canopy (rounded normals, light
 through the blades and round their edges) and the engine's general reflection rest meanwhile (`canopy` in
 `grass.rs`): against a low sun they made whole fields white. The sun's highlight is Vegas Shaders' own,
-within 250 units (`tuft_shine`).
+within 250 units (`tuft_shine`), and so are its normal maps. A tuft's vertex colour, dark at the roots, is on the
+sun's light alone (`nvf_round_share`), its own shade is a plain share of all light, and the image space's Grass
+Dimmer is on the sun.
 
 **Blades** (`vegas_blades.rs`, the page 3D Grass, off to start with): the near grass as thousands of
 blades instead of pictures on cards. Vegas Shaders draws them with a compute shader of its own; here
@@ -289,8 +291,9 @@ Physical lighting already colours the sun by the air it shines through, dims it 
 draws the sky, the twilight and the glow round the moon. Those stay as they are. Added:
 
 - **The path**: a circle that rises due east, stands 45 degrees over the south at midday and sets
-  due west. It crosses the horizon when the game's own sun does, where Vegas Shaders takes the
-  middle of sunrise and sunset: the dawn and dusk here are timed by that. The moon is opposite, as
+  due west, from the middle of sunrise to the middle of sunset, as there. The dawn and dusk here are
+  timed by the game's own sun, which is up from sunrise's begin to sunset's end: so below a sine of
+  0.08, where Vegas Shaders holds its light, the sun creeps up and down instead. The moon is opposite, as
   before. What people can see in the dark goes by the game's own path (`real_sun_dir_game`).
 - **The balance** (`SkyState::light_balance`, in `physical_ibl::preset_scale`): the sky's light at
   0.6 under a clear midday sun and 0.75 under a full moon, less by cloud and rain.
@@ -427,7 +430,7 @@ colours every frame rather than leaning on NVForever's own strengths. Vegas Shad
 
 | Light | In Vegas Shaders | Here |
 |---|---|---|
-| Sun and moon | decode(sunlight x PhysicalSun or PhysicalMoon) x decode(LightingScale) | `vegas_sun::sunlight`, through `SkyState::physical_sun_color`, so clouds, water and fog have it too |
+| Sun and moon | decode(sunlight x PhysicalSun or PhysicalMoon x the image space's Sunlight Dimmer) x decode(LightingScale) | `vegas_sun::sunlight`, through `SkyState::physical_sun_color`, so clouds, water and fog have it too |
 | All round | decode(ambient x balance) x decode(AmbientScale), the same from every side | `Shade` in place of the sky cube's diffuse part (`physical_ibl.rs`) |
 | Sky | the weather's sky with the menu's colours over its cosine x decode(SkylightingScale); none from below, none indoors | the same |
 | Lamps | decode(colour) x decode(LightingScale) | Physical lighting's 1.10, turned by `unit` |
@@ -440,6 +443,16 @@ what makes a low sun blaze (`vegas_screen.rs` `screen_pass::<true>`, then `vegas
 `finish_pass::<true>`). While NVForever tone maps they come after it, held down. Storms, smoke and motes
 always come after and take the curve themselves (`exposed`). The landscape's scales are what they are against the objects' (`land`).
 Clouds do not darken the sky's light, as there. NVForever's eye adaptation rests.
+
+The Sunlight Dimmer (`SkyState::sun_scale`) is 1.21 on a clear day in the base game and about 3 under
+some weather mods, which is what makes lit ground nearly white there. It is on surfaces alone: the effects,
+the sheen and the rays' mirrors take the weather's own sunlight (`undimmed`), as `TESR_SunColor` is.
+Checked against a log of Vegas Shaders 1.1.8 in the game (`the_sun_is_as_in_a_log_of_new_vegas`).
+
+The sky's dome is a mesh with a depth, 175,000 units off overhead and 350,000 at the horizon. What Vegas
+Shaders does where there is no depth has to be done from `SKY_DEPTH_FROM` on out here (`SKY_FROM` in the
+shaders): until 2026-12-26 the clouds shaded the dome's own faces, and the god rays found no open sky.
+The clouds are shown on the dome's own shape a quarter smaller, for a round one stuck out through its top.
 
 Until 2026-12-25 the port's Exposure was a factor on NVForever's own brightness, about half of this.
 A `VegasShaders.toml` saved by such a build has its Exposure put back once.

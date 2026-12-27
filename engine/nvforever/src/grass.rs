@@ -1390,9 +1390,11 @@ fn srgb_to_linear(c: f32) -> f32 {
 
 /// The brightness factor of a plant's shade. The factor is a display-space one
 /// [hypothesis, as for the trees' dimming, tree.rs]; vertex colours multiply in linear
-/// space, where the same darkening is the factor to the power 2.2.
+/// space, where the same darkening is the factor to the power 2.2. Vegas Shaders' grass has it as a
+/// plain share of the light (GRASS23x000.vso, "linear lighting").
 fn shade_colour(shade: f32) -> f32 {
-    shade.clamp(0.0, 1.0).powf(2.2)
+    let plain = nvf_assets::vegas_materials::enabled() && nvf_assets::authored::physical_pbr();
+    shade.clamp(0.0, 1.0).powf(if plain { 1.0 } else { 2.2 })
 }
 
 /// One mesh holding a copy of `shape` for every plant (cell space), and its bounds.
@@ -1680,9 +1682,19 @@ pub(crate) fn plant_a_field(app: &mut App, height: impl Fn(f32, f32) -> f32) {
         .collect();
     let (mesh, ..) = merged_mesh(&shape, &plants.iter().collect::<Vec<_>>(), false);
     let mesh = app.world_mut().resource_mut::<Assets<Mesh>>().add(mesh);
-    let params = GrassParams { motion: Vec4::new(1.0, 7000.0, 1000.0, shape.max_height), light: Vec4::ONE, shape: Vec4::new(foot_radius, 12.0, 0.0, 0.0), ..default() };
+    let mut params = GrassParams { motion: Vec4::new(1.0, 7000.0, 1000.0, shape.max_height), light: Vec4::ONE, shape: Vec4::new(foot_radius, 12.0, 0.0, 0.0), ..default() };
     let burn = app.world().resource::<GrassBurn>().0.clone();
-    let material = app.world_mut().resource_mut::<Assets<GrassMaterial>>().add(GrassMaterial { base: grass_base(Some(image), None), extension: GrassSway { params, burn, bumps: None } });
+    // (`VEGAS_GRASS_BUMPS`: blades that are round.)
+    let bumps = std::env::var_os("VEGAS_GRASS_BUMPS").map(|_| {
+        params.shape.z = 1.0;
+        let round = (0..128 * 128).flat_map(|i: u32| {
+            let across = ((i % 128) as f32 * 0.8).sin();
+            [(127.5 + 110.0 * across) as u8, 127, (127.5 + 127.5 * (1.0 - 0.75 * across * across).sqrt()) as u8, 200]
+        });
+        let image = Image::new(Extent3d { width: 128, height: 128, depth_or_array_layers: 1 }, TextureDimension::D2, round.collect(), TextureFormat::Rgba8Unorm, RenderAssetUsages::RENDER_WORLD);
+        app.world_mut().resource_mut::<Assets<Image>>().add(image)
+    });
+    let material = app.world_mut().resource_mut::<Assets<GrassMaterial>>().add(GrassMaterial { base: grass_base(Some(image), None), extension: GrassSway { params, burn, bumps } });
     app.world_mut().spawn((Mesh3d(mesh), MeshMaterial3d(material), Transform::from_rotation(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2)), bevy::camera::visibility::NoFrustumCulling));
 }
 

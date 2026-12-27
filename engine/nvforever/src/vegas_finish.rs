@@ -2,8 +2,9 @@
 //! vegas_finish.wesl, docs/design/vegas-shaders.md): the near fog, god rays, the sun's glare,
 //! depth of field, sharpening, water on the lens, low health, Coloring, Cinema and ImageAdjust.
 //! Each has its switch in the Vegas Shaders menu alone (vegas_menu.rs), all off to start with.
-//! Up to four full-screen passes between the engine's own grade and vegas_look.rs's camera
-//! looks; a pass with nothing on does not run, and with none on the camera carries nothing.
+//! Up to four full-screen passes, and three at half size that draw the rays out, between the engine's own
+//! grade and vegas_look.rs's camera looks; a pass with nothing on does not run, and with none on the camera
+//! carries nothing.
 use crate::fly::FlyCam;
 use crate::sky::SkyState;
 use bevy::core_pipeline::prepass::ViewPrepassTextures;
@@ -17,23 +18,27 @@ use bevy::render::render_resource::binding_types::{sampler, texture_2d, texture_
 use bevy::render::render_resource::{
     AddressMode, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, CachedRenderPipelineId, ColorTargetState, ColorWrites, FilterMode,
     FragmentState, Operations, PipelineCache, RenderPassColorAttachment, RenderPassDescriptor, RenderPipelineDescriptor, Sampler, SamplerBindingType,
-    SamplerDescriptor, ShaderStages, ShaderType, TextureFormat, TextureSampleType,
+    Extent3d, SamplerDescriptor, ShaderStages, ShaderType, TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType, TextureUsages, TextureView,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
 use bevy::render::view::ViewTarget;
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::render::render_asset::RenderAssets;
-use bevy::render::texture::GpuImage;
+use bevy::render::texture::{GpuImage, TextureCache};
 use fnv_world::sky::{day_factor, ColorType};
 use bevy::render::globals::VegasFrame;
 use nvf_assets::vegas_values::P;
 
 /// The passes in their order, by the shader's names.
-const PASSES: [&[&str]; 6] = [&["AIR"], &["SUN"], &["LENS"], &["GRADE"], &["MASK"], &["SUN", "EARLY"]];
+const PASSES: [&[&str]; 9] = [&["AIR"], &["SUN"], &["LENS"], &["GRADE"], &["MASK"], &["SUN", "EARLY"], &["RAYS", "FROM_MASK"], &["RAYS", "FINER"], &["RAYS"]];
 
 /// The passes that come before Vegas Shaders' curve while the port draws it: the sun's rays and glare are light that its
 /// exposure, bloom and curve then take, which is what makes a low sun blaze.
 const EARLY: usize = 4;
+/// The sun's rays, drawn out of the mask in three goes of ten steps each, a tenth as long as the go before (GodRays.fx.hlsl
+/// Blur1 to Blur3): a thousand steps, at half the picture's size, before the pass that lays them on it.
+const RAYS: usize = 6;
+const RAY: TextureFormat = TextureFormat::R16Float;
 /// How long water runs off the lens (seconds).
 const DRIPS: f32 = 1.5;
 
@@ -87,6 +92,7 @@ impl VegasFinish {
             1 => self.sunny() && self.hour.z <= 0.0,
             4 => (self.sunny() || self.fog.w > 0.0001) && self.hour.z > 0.0,
             5 => self.sunny() && self.hour.z > 0.0,
+            6.. => self.rays.w > 0.0,
             2 => self.lens.x > 0.0 || self.hurt.xyz().max_element() > 0.0 || P::SharpOn.on() || self.focus_far.w > 0.0 || self.blood.x > 0.0 || self.near.x > 0.0,
             _ => P::FilmOn.on() || P::ToneOn.on() || P::AdjustOn.on() || P::DitherOn.on() || P::LutOn.on() || P::SteadyOn.on(),
         }
@@ -316,15 +322,19 @@ pub(crate) struct FinishPipelines {
     base: RenderPipelineDescriptor,
     /// The colour tables, for GRADE.
     tables: BindGroupLayoutDescriptor,
-    ids: HashMap<(TextureFormat, bool), [CachedRenderPipelineId; 6]>,
+    /// The drawn-out rays, for SUN.
+    rays: BindGroupLayoutDescriptor,
+    ids: HashMap<(TextureFormat, bool), [CachedRenderPipelineId; 9]>,
 }
 
 #[derive(Component)]
 pub(crate) struct FinishView {
-    pipelines: [CachedRenderPipelineId; 6],
+    pipelines: [CachedRenderPipelineId; 9],
+    /// The rays' two pictures.
+    rays: [TextureView; 2],
     multi: bool,
     format: TextureFormat,
-    draws: [bool; 6],
+    draws: [bool; 9],
 }
 
 fn init_pipelines(mut commands: Commands, device: Res<RenderDevice>, assets: Res<AssetServer>, fullscreen: Res<FullscreenShader>) {
@@ -369,10 +379,11 @@ fn init_pipelines(mut commands: Commands, device: Res<RenderDevice>, assets: Res
         "vegas_finish_tables_layout",
         &BindGroupLayoutEntries::sequential(ShaderStages::FRAGMENT, (table(), table())),
     );
-    commands.insert_resource(FinishPipelines { layouts, sampler, base, tables, ids: HashMap::default() });
+    let rays = BindGroupLayoutDescriptor::new("vegas_finish_rays_layout", &BindGroupLayoutEntries::single(ShaderStages::FRAGMENT, texture_2d(TextureSampleType::Float { filterable: true })));
+    commands.insert_resource(FinishPipelines { layouts, sampler, base, tables, rays, ids: HashMap::default() });
 }
 
-fn prepare(mut commands: Commands, cache: Res<PipelineCache>, mut pipelines: ResMut<FinishPipelines>, views: Query<(Entity, &ViewTarget, &Msaa, &VegasFinish)>, stale: Query<Entity, (With<FinishView>, Without<VegasFinish>)>) {
+fn prepare(mut commands: Commands, cache: Res<PipelineCache>, mut pipelines: ResMut<FinishPipelines>, (mut kept, device): (ResMut<TextureCache>, Res<RenderDevice>), views: Query<(Entity, &ViewTarget, &Msaa, &VegasFinish)>, stale: Query<Entity, (With<FinishView>, Without<VegasFinish>)>) {
     for e in &stale {
         commands.entity(e).remove::<FinishView>();
     }
@@ -387,8 +398,11 @@ fn prepare(mut commands: Commands, cache: Res<PipelineCache>, mut pipelines: Res
                     if pass.contains(&"GRADE") {
                         d.layout.push(pipelines.tables.clone());
                     }
+                    if pass.contains(&"SUN") {
+                        d.layout.push(pipelines.rays.clone());
+                    }
                     if let Some(f) = d.fragment.as_mut() {
-                        f.targets = vec![Some(ColorTargetState { format, blend: None, write_mask: ColorWrites::ALL })];
+                        f.targets = vec![Some(ColorTargetState { format: if pass.contains(&"RAYS") { RAY } else { format }, blend: None, write_mask: ColorWrites::ALL })];
                         f.shader_defs.extend(pass.iter().map(|p| (*p).into()));
                         if multi {
                             f.shader_defs.push("MULTISAMPLED".into());
@@ -400,7 +414,15 @@ fn prepare(mut commands: Commands, cache: Res<PipelineCache>, mut pipelines: Res
                 ids
             }
         };
-        commands.entity(entity).insert(FinishView { pipelines: ids, multi, format, draws: [0, 1, 2, 3, 4, 5].map(|i| finish.draws(i)) });
+        let draws = std::array::from_fn(|i| finish.draws(i));
+        // (One pixel while there are none: the pass that lays them on needs a picture all the same.)
+        let whole = target.main_texture().size();
+        let half = if draws[RAYS] { Extent3d { width: (whole.width / 2).max(1), height: (whole.height / 2).max(1), depth_or_array_layers: 1 } } else { default() };
+        let rays = [0, 1].map(|_| {
+            let usage = TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING;
+            kept.get(&device, TextureDescriptor { label: Some("vegas_finish_rays"), size: half, mip_level_count: 1, sample_count: 1, dimension: TextureDimension::D2, format: RAY, usage, view_formats: &[] }).default_view
+        });
+        commands.entity(entity).insert(FinishView { pipelines: ids, rays, multi, format, draws });
     }
 }
 
@@ -424,7 +446,7 @@ pub(crate) fn finish_pass<const BEFORE: bool>(
     let ready = fv.pipelines.map(|id| cache.get_render_pipeline(id));
     // The mask of the first is in the picture's alpha until the second takes it out: both or none.
     let first = if BEFORE { EARLY } else { 0 };
-    let sun = ready[first].is_some() && ready[first + 1].is_some();
+    let sun = ready[first].is_some() && ready[first + 1..=first + 1].iter().chain(&ready[RAYS..]).all(Option::is_some);
     let layout = cache.get_bind_group_layout(&pipelines.layouts[fv.multi as usize]);
     // Indoors one table, outdoors the night's and the day's.
     let luts = luts.and_then(|l| {
@@ -432,7 +454,8 @@ pub(crate) fn finish_pass<const BEFORE: bool>(
         if finish.hour.y > 0.5 { Some((room?, room?)) } else { Some((night?, day?)) }
     });
     let tables = luts.map(|(a, b)| device.create_bind_group("vegas_finish_tables_bind_group", &cache.get_bind_group_layout(&pipelines.tables), &BindGroupEntries::sequential((&a.texture_view, &b.texture_view))));
-    for (i, pipeline) in ready.into_iter().enumerate() {
+    let ray_layout = cache.get_bind_group_layout(&pipelines.rays);
+    for (i, pipeline) in ready.into_iter().enumerate().take(RAYS) {
         if (i >= EARLY) != BEFORE {
             continue;
         }
@@ -440,6 +463,26 @@ pub(crate) fn finish_pass<const BEFORE: bool>(
         if i == 3 && tables.is_none() {
             continue;
         }
+        // The rays first, from the mask that the pass before left in the picture's alpha.
+        let on_rays = (i == first + 1).then(|| {
+            for (k, ray) in ready[RAYS..].iter().enumerate().filter(|_| fv.draws[RAYS]) {
+                let Some(ray) = ray else { continue };
+                let from = if k == 0 { target.main_texture_view() } else { &fv.rays[(k + 1) % 2] };
+                let group = device.create_bind_group("vegas_finish_rays_bind_group", &layout, &BindGroupEntries::sequential((from, &pipelines.sampler, binding.clone(), depth, globals.clone())));
+                let mut pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
+                    label: Some("vegas_finish_rays"),
+                    color_attachments: &[Some(RenderPassColorAttachment { view: &fv.rays[k % 2], depth_slice: None, resolve_target: None, ops: Operations::default() })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                pass.set_pipeline(ray);
+                pass.set_bind_group(0, &group, &[index.index()]);
+                pass.draw(0..3, 0..1);
+            }
+            device.create_bind_group("vegas_finish_drawn_rays_bind_group", &ray_layout, &BindGroupEntries::single(&fv.rays[0]))
+        });
         let post = target.post_process_write();
         let (source, to) = (post.source, post.destination);
         let bind_group = device.create_bind_group("vegas_finish_bind_group", &layout, &BindGroupEntries::sequential((source, &pipelines.sampler, binding.clone(), depth, globals.clone())));
@@ -455,6 +498,9 @@ pub(crate) fn finish_pass<const BEFORE: bool>(
         pass.set_bind_group(0, &bind_group, &[index.index()]);
         if let Some(tables) = tables.as_ref().filter(|_| i == 3) {
             pass.set_bind_group(1, tables, &[]);
+        }
+        if let Some(rays) = &on_rays {
+            pass.set_bind_group(1, rays, &[]);
         }
         pass.draw(0..3, 0..1);
     }
@@ -492,11 +538,20 @@ mod tests {
 
     #[test]
     fn nothing_is_on_to_start_with() {
-        assert!(!wanted() && (0..6).all(|i| !VegasFinish::default().draws(i)));
+        assert!(!wanted() && (0..9).all(|i| !VegasFinish::default().draws(i)));
         assert_eq!(low_health(0.1, 1.0), Vec4::ZERO, "its switch is off");
         assert!(VegasFinish { rays: Vec4::W, ..default() }.draws(0), "the rays need the first pass's mask");
         let early = VegasFinish { rays: Vec4::W, hour: Vec4::Z, ..default() };
         assert_eq!([0, 1, 4, 5].map(|i| early.draws(i)), [false, false, true, true], "before Vegas Shaders' curve");
+    }
+
+    /// The sky's dome has a depth of its own: what these effects take for the sky has to start where it does.
+    #[test]
+    fn the_shaders_know_where_the_sky_starts() {
+        for (name, text) in [("vegas_finish", include_str!("vegas_finish.wesl")), ("vegas_light", include_str!("vegas_light.wesl"))] {
+            let from = text.split("const SKY_FROM: f32 = ").nth(1).and_then(|t| t.split(';').next()).and_then(|t| t.parse::<f32>().ok());
+            assert_eq!(from, Some(crate::sky::SKY_DEPTH_FROM), "{name}");
+        }
     }
 
     #[test]

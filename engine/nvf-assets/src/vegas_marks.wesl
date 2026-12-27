@@ -771,7 +771,7 @@ fn vegas_sheen(at: vec4<f32>, n: vec3<f32>, v: vec3<f32>, pixel: vec2<f32>) -> v
                 let view_z = dot(vec4(view.view_from_world[0].z, view.view_from_world[1].z, view.view_from_world[2].z, view.view_from_world[3].z), at);
                 seen = fetch_directional_shadow(0u, at, n, view_z, pixel);
             }
-            out = lights.directional_lights[0].color.rgb * (view.exposure * a2 / (3.14159265 * d * d) * vis * fresnel * cos_l * seen * vegas_val(vv::SHEEN_SUN));
+            out = lights.directional_lights[0].color.rgb * (view.exposure * a2 / (3.14159265 * d * d) * vis * fresnel * cos_l * seen * vegas_val(vv::SHEEN_SUN) * globals.vegas.air.z);
         }
     }
     // The sky by the split sum (Karis' fit).

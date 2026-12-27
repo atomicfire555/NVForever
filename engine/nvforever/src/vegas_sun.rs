@@ -11,15 +11,43 @@ use nvf_assets::vegas_values::P;
 const LUMA: Vec3 = Vec3::new(0.2126, 0.7152, 0.0722);
 
 /// Unit vector towards the sun in game space: a circle that rises due east, stands `P::SunNoon` degrees over
-/// the south at midday and sets due west. It crosses the horizon when the game's own sun does
-/// (sunrise's begin, sunset's end), where Vegas Shaders takes the middle of each: NVForever's dawn
-/// and dusk are timed by that.
+/// the south at midday and sets due west, from the middle of sunrise to the middle of sunset
+/// (ShaderManager.cpp `computePhysicalSunDir`). NVForever's dawn and dusk are timed by the game's own
+/// sun, which crosses the horizon at sunrise's begin and sunset's end: so below [`LOW`], where Vegas
+/// Shaders holds its light, the sun creeps up from there, and down to there, instead.
 pub fn direction(c: &Climate, hour: f32) -> [f32; 3] {
-    let [east, _, height] = sun_direction(c, hour, 0.0);
     let (up, south) = P::SunNoon.v().to_radians().sin_cos();
+    let [mut east, _, mut height] = sun_direction(c, hour, 0.0);
+    if let Some(turned) = by_day(c, hour, (LOW / up).clamp(0.0, 0.5).asin()) {
+        (height, east) = turned.sin_cos();
+    }
     let (sin, cos) = P::SunTurn.v().to_radians().sin_cos();
     let north = -height * south;
     [east * cos + north * sin, north * cos - east * sin, height * up]
+}
+
+/// How high over the horizon (a sine) the light of the sun is at least by day.
+const LOW: f32 = 0.08;
+
+/// How far round its circle the sun is by day (0 rising, PI setting); under `low` it goes by the
+/// game's own hours. `None` at night, or where the hours are none to go by.
+fn by_day(c: &Climate, hour: f32, low: f32) -> Option<f32> {
+    use std::f32::consts::PI;
+    let (rise, set) = (c.sunrise.0, c.sunset.1);
+    let (from, to) = ((rise + c.sunrise.1) * 0.5, (c.sunset.0 + set) * 0.5);
+    let hour = hour.rem_euclid(24.0);
+    if !(from >= rise && to <= set && to - from > 1.0) || hour < rise || hour > set {
+        return None;
+    }
+    let creep = low / PI * (to - from);
+    let (up, down) = (from + creep, to - creep);
+    Some(if hour < up {
+        low * (hour - rise) / (up - rise)
+    } else if hour > down {
+        PI - low * (set - hour) / (set - down)
+    } else {
+        PI * (hour - from) / (to - from)
+    })
 }
 
 /// Whether the sun goes that way: with the row `on` and its arc (`PhysicalSunArc`), or always
@@ -225,7 +253,8 @@ pub fn follow(graphics: Res<crate::graphics::Graphics>, settings: Option<Res<cra
 }
 
 /// A clear day in the Mojave for the tests here and vegas_gpu_tests.rs: its climate's hours and
-/// moon, and stand-ins for its colours.
+/// moon. Its sunlight and its sky overhead by day are the game's own (docs/spec-notes/world.md), the sky lower down
+/// is the Capital Wasteland's clear weather's, and the rest stands in.
 #[cfg(test)]
 pub(crate) fn clear_mojave(hour: f32, days: f32) -> SkyState {
     let mut sky = crate::sky::authored_session_sky();
@@ -234,13 +263,13 @@ pub(crate) fn clear_mojave(hour: f32, days: f32) -> SkyState {
     let mut colors = vec![vec![[0u8; 3]; 6]; fnv_world::sky::COLOR_TYPES];
     // Sunrise, day, sunset, night, high noon, midnight.
     for (ty, at) in [
-        (ColorType::SkyUpper, [[60, 70, 140], [70, 110, 190], [60, 70, 140], [8, 12, 28], [70, 110, 190], [8, 12, 28]]),
-        (ColorType::SkyLower, [[150, 120, 120], [130, 160, 200], [160, 110, 90], [12, 16, 32], [130, 160, 200], [12, 16, 32]]),
-        (ColorType::Horizon, [[200, 150, 110], [180, 190, 200], [210, 130, 80], [16, 20, 36], [180, 190, 200], [16, 20, 36]]),
+        (ColorType::SkyUpper, [[60, 70, 140], [50, 71, 135], [60, 70, 140], [8, 12, 28], [72, 91, 159], [8, 12, 28]]),
+        (ColorType::SkyLower, [[150, 120, 120], [123, 156, 242], [160, 110, 90], [12, 16, 32], [123, 156, 242], [12, 16, 32]]),
+        (ColorType::Horizon, [[200, 150, 110], [162, 194, 204], [210, 130, 80], [16, 20, 36], [162, 194, 204], [16, 20, 36]]),
         (ColorType::Ambient, [[80, 80, 100], [100, 105, 115], [80, 75, 90], [30, 36, 56], [100, 105, 115], [30, 36, 56]]),
-        (ColorType::Sunlight, [[255, 200, 150], [255, 240, 220], [255, 190, 130], [60, 70, 110], [255, 240, 220], [50, 60, 100]]),
+        (ColorType::Sunlight, [[255, 157, 111], [255, 227, 170], [255, 173, 83], [60, 70, 110], [255, 227, 170], [50, 60, 100]]),
         (ColorType::Stars, [[255, 255, 255]; 6]),
-        (ColorType::Sun, [[255, 200, 150], [255, 240, 220], [255, 190, 130], [60, 70, 110], [255, 240, 220], [50, 60, 100]]),
+        (ColorType::Sun, [[255, 200, 150], [255, 196, 136], [255, 190, 130], [60, 70, 110], [255, 196, 136], [50, 60, 100]]),
     ] {
         // (`VEGAS_NIGHT`: the night's colours of the sky and the light all round times that, for a darker weather.)
         let night = std::env::var("VEGAS_NIGHT").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(1.0);
@@ -248,6 +277,16 @@ pub(crate) fn clear_mojave(hour: f32, days: f32) -> SkyState {
         if !matches!(ty, ColorType::Sunlight | ColorType::Sun) {
             [3, 5].iter().for_each(|i| colors[ty as usize][*i] = at[*i].map(|v: u8| (f32::from(v) * night) as u8));
         }
+    }
+    // (`VEGAS_DIMMER`: a weather mod's clear day, its sunlight pale and that many times as strong, as in the log in the tests
+    // below.)
+    if let Some(dimmer) = std::env::var("VEGAS_DIMMER").ok().and_then(|v| v.parse::<f32>().ok()) {
+        colors[ColorType::Sunlight as usize][1] = [255, 248, 238];
+        colors[ColorType::SkyUpper as usize][1] = [62, 138, 214];
+        let mut space = fnv_world::imagespace::Cinematic::default();
+        space.hdr.v[fnv_world::imagespace::HDR_SUNLIGHT_DIMMER] = dimmer;
+        space.hdr.v[fnv_world::imagespace::HDR_GRASS_DIMMER] = 1.0;
+        sky.image_space = Some(space);
     }
     sky.weather = Weather { classification: 1, fog: [5_000.0, 120_000.0, 5_000.0, 120_000.0, 1.0, 1.0], colors, ..Default::default() };
     sky
@@ -271,6 +310,40 @@ mod tests {
         assert!(dusk.x / dusk.z > noon.x / noon.z, "{dusk}");
         let (full, new) = (at(0.5, 0.0, true), at(0.5, 12.0, true));
         assert!(full.dot(LUMA) > 0.05 && new.dot(LUMA) < 0.01, "{full} {new}");
+    }
+
+    /// The sun on things in New Vegas itself, from a player's log of Vegas Shaders 1.1.8 (`DeferredSun: sun colour
+    /// from the light`, `sun step`) one clear morning at Goodsprings: how high it stood, and its colour. Its strength is the
+    /// weather's own dimmer's, 3 at eight and less toward noon, so that only has to fall slowly here.
+    #[test]
+    fn the_sun_is_as_in_a_log_of_new_vegas() {
+        for (hour, height) in [(7.85, 0.156), (8.38, 0.250), (9.13, 0.374), (10.83, 0.596), (17.21, 0.320)] {
+            let y = direction(&sky(hour).climate, hour)[2];
+            assert!((y - height).abs() < 0.003, "{hour}: {y} against {height}");
+        }
+        let mut before = 3.1;
+        for (hour, theirs) in [(8.0, [4.709, 3.714, 2.777]), (8.31, [4.712, 3.981, 3.186]), (9.25, [4.497, 4.050, 3.491]), (10.83, [4.102, 3.824, 3.450])] {
+            let mut sky = sky(hour);
+            sky.weather.colors[ColorType::Sunlight as usize] = vec![[255, 248, 238]; 6];
+            let (ours, theirs) = (sunlight(&sky).powf(1.0 / 2.2), Vec3::from_array(theirs));
+            let dimmer = theirs / ours;
+            assert!((dimmer / dimmer.x - 1.0).abs().max_element() < 0.04, "{hour}: {ours} against {theirs}");
+            assert!(dimmer.x > 2.5 && dimmer.x < before + 0.03, "{hour}: {dimmer}");
+            before = dimmer.x;
+        }
+    }
+
+    /// By the hour the sun only climbs and only sinks, and is over the horizon from sunrise's begin to sunset's end.
+    #[test]
+    fn the_sun_has_no_jumps() {
+        let c = sky(12.0).climate;
+        let at = |i: i32| Vec3::from_array(direction(&c, i as f32 * 0.05));
+        for i in 0..480 {
+            let (now, next) = (at(i), at(i + 1));
+            assert!(now.distance(next) < 0.03, "{i}: {now} {next}");
+            assert!((now.length() - 1.0).abs() < 1.0e-3);
+            assert_eq!(now.z > 0.0, i > 120 && i < 400, "{i}: {now}");
+        }
     }
 
     fn sky(hour: f32) -> SkyState {

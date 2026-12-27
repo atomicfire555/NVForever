@@ -2,8 +2,9 @@
 //! and ISHDRBLENDINSHADERCIN.pso; docs/design/vegas-shaders.md §19), while its tone mapping draws,
 //! under Physical lighting.
 //!
-//! Vegas Shaders lights with the weather's own colours: a surface gets `decoded(sunlight) x
-//! decoded(LightingScale)` of the sun, `decoded(ambient x balance) x decoded(AmbientScale)` from
+//! Vegas Shaders lights with the weather's own colours: a surface gets `decoded(sunlight x the image
+//! space's Sunlight Dimmer) x decoded(LightingScale)` of the sun (the dimmer: `SkyState::sun_scale`;
+//! DeferredSun.h `GameSunColor`), `decoded(ambient x balance) x decoded(AmbientScale)` from
 //! every side, and the sky's light over that; the picture is then multiplied by Exposure.
 //! NVForever's Physical lighting has strengths of its own. So that a scene ends as bright as in New
 //! Vegas with the same settings, while [`on`]:
@@ -92,6 +93,16 @@ pub fn before_curve(sky: &SkyState, c: Vec3) -> Vec3 {
     c * (-(1.0 - y.min(0.98)).ln() / (y * e) * ours(sky))
 }
 
+/// The light of the sun on things times this is the weather's own sunlight (`TESR_SunColor`), which Vegas Shaders'
+/// effects take: without the image space's dimmer, and with `LightingScale` or without.
+pub fn undimmed(sky: &SkyState, scaled: bool) -> f32 {
+    if !on() || sky.interior.is_some() {
+        return 1.0;
+    }
+    let scale = if scaled { 1.0 } else { decoded(P::LightScale.at(hour(sky).0, false)) };
+    1.0 / (sky.sun_scale() * scale).max(1.0e-3)
+}
+
 /// The landscape's own light and ambient light against the objects'.
 pub fn land(night: f32, indoors: bool) -> [f32; 2] {
     let of = |land: P, all: P| decoded(land.at(night, indoors)) / decoded(all.at(night, indoors)).max(1.0e-3);
@@ -137,7 +148,7 @@ impl Shade {
         let mut shade = Shade { flat: Vec3::from_array(sky.color(ColorType::Ambient)) * flat, open: Some(open), shown: crate::vegas_sky::look(sky), ground: Vec3::ZERO };
         let sun_up = sky.sun_dir().y >= 0.0;
         // Half of the ground in the sun: what stands on it throws shadows.
-        let sun = Vec3::from_array(sky.physical_sun_color()) * (crate::sky::physical_directional_gain(false, sun_up) * SUN_SHARE * 0.5 * sky.sun_dir().y.abs());
+        let sun = Vec3::from_array(sky.physical_sun_color()) * (sky.sun_scale() * crate::sky::physical_directional_gain(false, sun_up) * SUN_SHARE * 0.5 * sky.sun_dir().y.abs());
         shade.ground = (shade.flat + open.0.lit(Vec3::new(0.7, 0.714, 0.0), open.1, open.2) + sun) * crate::atmo_luts::MOJAVE_GROUND_ALBEDO;
         Some(shade)
     }

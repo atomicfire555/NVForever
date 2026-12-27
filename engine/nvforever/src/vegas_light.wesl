@@ -107,12 +107,18 @@ fn val(i: u32) -> f32 {
     return globals.vegas.values[i / 4u][i % 4u];
 }
 
+// From here on out it is the sky: its dome is a mesh with a depth of its own (sky.rs `SKY_DEPTH_FROM`).
+const SKY_FROM: f32 = 157500.0;
+
 // How far before the eye a pixel lies; the held gun and arms, whose depth is squeezed, and the
 // sky count as far.
 fn depth_of(px: vec2<i32>) -> f32 {
     let size = vec2<i32>(textureDimensions(depth));
-    let d = textureLoad(depth, clamp(px, vec2(0), size - 1), 0);
-    return select(l.proj.z / max(d, 1.0e-9), FAR, d <= 0.0 || d > 1.0 - FIRST_PERSON_DEPTH_SHARE);
+    let at = clamp(px, vec2(0), size - 1);
+    let d = textureLoad(depth, at, 0);
+    let z = l.proj.z / max(d, 1.0e-9);
+    let ndc = (vec2<f32>(at) + 0.5) / vec2<f32>(size) * 2.0 - 1.0;
+    return select(z, FAR, z * length(vec3(ndc / l.proj.xy, 1.0)) >= SKY_FROM || d > 1.0 - FIRST_PERSON_DEPTH_SHARE);
 }
 
 fn place(uv: vec2<f32>, z: f32) -> vec3<f32> {
