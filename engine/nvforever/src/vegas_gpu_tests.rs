@@ -126,18 +126,20 @@ fn yard(mut sky: crate::sky::SkyState, on: &[&str], hdr: bool, msaa: Msaa, indoo
     app
 }
 
-/// With `VEGAS_LIVE` the shaders here are the source's as it is now, not as it was built in.
+/// With `VEGAS_LIVE` the shaders are those of the source in that folder (or, for `1`, of the source here) as they are
+/// now, not as they were built in: one build then draws a picture with an older source's too.
 fn live(app: &App) {
-    if std::env::var_os("VEGAS_LIVE").is_none() {
-        return;
-    }
-    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let Some(from) = std::env::var_os("VEGAS_LIVE") else { return };
+    let here = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let engine = if from == "1" { here.to_owned() } else { std::path::Path::new(&from).join("engine") };
     let (inside, server) = (app.world().resource::<bevy::asset::io::embedded::EmbeddedAssetRegistry>(), app.world().resource::<AssetServer>());
-    for file in std::fs::read_dir(&folder).unwrap().flatten() {
-        let name = file.file_name().into_string().unwrap();
-        if name.starts_with("vegas_") && (name.ends_with(".wesl") || name.ends_with(".wgsl")) {
-            inside.insert_asset(file.path(), &std::path::Path::new("nvforever").join(&name), std::fs::read(file.path()).unwrap());
-            server.reload(format!("embedded://nvforever/{name}"));
+    for (folder, crate_name) in [("nvforever/src", "nvforever"), ("nvf-assets/src", "nvf_assets"), ("vendor/bevy_pbr/src/render", "bevy_pbr/render")] {
+        for file in std::fs::read_dir(engine.join(folder)).unwrap().flatten() {
+            let name = file.file_name().into_string().unwrap();
+            if name.ends_with(".wesl") || name.ends_with(".wgsl") {
+                inside.insert_asset(file.path(), &std::path::Path::new(crate_name).join(&name), std::fs::read(file.path()).unwrap());
+                server.reload(format!("embedded://{crate_name}/{name}"));
+            }
         }
     }
 }
@@ -1054,6 +1056,63 @@ fn hills(at: Vec2) -> f32 {
     (0..5).map(|i| bumps(at * 2.0f32.powi(i) + i as f32 * 17.3) * 0.5f32.powi(i + 1)).sum()
 }
 
+/// Whether [`valley`] has the wide view of the player's picture of 2026-12-27 as well: bare trees near by, a ridge in
+/// the middle distance and mountains 220,000 units off, where the distant land of the game still is (1; 2 without trees).
+static WIDE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// A bare tree about 300 units high: a trunk, and thin twigs lying every way in three clouds of them.
+fn bare_tree() -> Mesh {
+    let of = |i: u32, k: f32| bumps(Vec2::new(i as f32 * 5.31 + k, k * 7.7) + 0.5);
+    let mut tree = Mesh::from(Cuboid::new(16.0, 190.0, 16.0)).translated_by(Vec3::Y * 95.0);
+    for i in 0..900 {
+        let cloud = [Vec3::new(-70.0, 190.0, 10.0), Vec3::new(60.0, 230.0, -20.0), Vec3::new(5.0, 290.0, 5.0)][i as usize % 3];
+        let at = cloud + (Vec3::new(of(i, 1.0), of(i, 2.0), of(i, 3.0)) * 2.0 - 1.0) * Vec3::new(80.0, 34.0, 80.0);
+        let turn = Quat::from_euler(EulerRot::YXZ, of(i, 4.0) * 6.3, of(i, 5.0) * 1.4 - 0.7, of(i, 6.0) * 6.3);
+        tree.merge(&Mesh::from(Cuboid::new(34.0, 2.2, 2.2)).transformed_by(Transform::from_translation(at).with_rotation(turn))).unwrap();
+    }
+    tree
+}
+
+/// A yucca about 130 units high: stiff flat leaves round the top of its trunk, the dead ones hanging down below. Their
+/// normals look up and out of the plant, but every other leaf shows its back there, as the game's own do. The dead ones
+/// are on the near side (+Z) alone, so that only the crown shades them.
+fn yucca() -> Mesh {
+    let of = |i: i32, k: f32| bumps(Vec2::new(i as f32 * 5.31 + k, k * 7.7) + 0.5);
+    let mut plant = Mesh::from(Cuboid::new(9.0, 80.0, 9.0)).translated_by(Vec3::Y * 40.0);
+    for i in 0..90i32 {
+        let mut leaf = Mesh::from(Plane3d::new(Vec3::Y, Vec2::new(2.2, 24.0))).translated_by(Vec3::Z * 27.0);
+        if i % 2 == 1 {
+            leaf.invert_winding().unwrap();
+        }
+        let turn = if i < 40 {
+            Quat::from_euler(EulerRot::YXZ, of(i, 7.0) * 25.0, of(i, 8.0) - 1.0, 0.0)
+        } else {
+            Quat::from_euler(EulerRot::YXZ, (i - 65) as f32 * 0.045, 0.85 + 0.4 * of(i, 8.0), 0.0)
+        };
+        plant.merge(&leaf.transformed_by(Transform::from_xyz(0.0, 78.0, 0.0).with_rotation(turn))).unwrap();
+    }
+    plant
+}
+
+/// Hills in a ring round the eye, `from` to `to` units off and at most `high`.
+fn far_hills(from: f32, to: f32, high: f32) -> Mesh {
+    const ROUND: usize = 720;
+    const DEEP: usize = 40;
+    let at = |i: usize| {
+        let (way, out) = ((i % ROUND) as f32 / (ROUND - 1) as f32 * std::f32::consts::TAU, (i / ROUND) as f32 / (DEEP - 1) as f32);
+        let r = from + (to - from) * out;
+        let flat = Vec2::new(way.sin(), -way.cos()) * r;
+        Vec3::new(flat.x, hills(flat / (0.16 * from) + 40.0) * (out * std::f32::consts::PI).sin() * high - 900.0, flat.y)
+    };
+    let mut ring = Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, default());
+    ring.insert_attribute(Mesh::ATTRIBUTE_POSITION, (0..ROUND * DEEP).map(at).collect::<Vec<_>>());
+    ring.insert_attribute(Mesh::ATTRIBUTE_UV_0, (0..ROUND * DEEP).map(|i| Vec2::new(at(i).x, at(i).z) / 9000.0).collect::<Vec<_>>());
+    let quads = (0..(ROUND - 1) * (DEEP - 1)).map(|q| (q / (ROUND - 1) * ROUND + q % (ROUND - 1)) as u32);
+    ring.insert_indices(bevy::mesh::Indices::U32(quads.flat_map(|a| [a, a + 1, a + ROUND as u32, a + 1, a + ROUND as u32 + 1, a + ROUND as u32]).collect()));
+    ring.compute_smooth_normals();
+    ring
+}
+
 /// A valley of sand and rocks seen from a ledge, a crag at the right with its shadow, posts and grass near by:
 /// what the player's two pictures of the real game show, as far as it can be had without the game's files.
 /// `heading`: degrees from north toward east, as the compass has it.
@@ -1125,11 +1184,30 @@ fn valley(name: &str, on: &[&str], hour: f32, days: f32, heading: f32, pitch: f3
     };
     let mut material = |base: StandardMaterial| app.world_mut().resource_mut::<Assets<NifMaterial>>().add(NifMaterial { base, ..default() });
     let ground = material(StandardMaterial { base_color_texture: Some(sand.clone()), perceptual_roughness: 0.95, reflectance: 0.2, ..default() });
+    let (wide, wooded) = match WIDE.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => (false, false),
+        n => (true, n == 1),
+    };
+    let wide = wide.then(|| {
+        // As the game's own are drawn: by the class of their texture, with the highlight that their shape asks for.
+        let mut classed = |path: &str, highlight: bool, base: StandardMaterial| {
+            let vegas_rule = nvf_assets::vegas_materials::rule_for_tests(path, highlight);
+            assert!(vegas_rule > 0.0);
+            app.world_mut().resource_mut::<Assets<NifMaterial>>().add(NifMaterial { base, extension: nvf_assets::nif_material::NifSurface { vegas_rule, ..default() } })
+        };
+        let bark = classed("textures\\landscape\\trees\\bark.dds", true, StandardMaterial { base_color: Color::srgb(0.52, 0.45, 0.37), perceptual_roughness: 0.64, double_sided: true, cull_mode: None, ..default() });
+        let rocks = classed("textures\\landscape\\rocks\\rock.dds", true, StandardMaterial { base_color_texture: Some(sand.clone()), perceptual_roughness: 0.64, ..default() });
+        let far = classed("textures\\landscape\\rocks\\rock.dds", false, StandardMaterial { base_color_texture: Some(sand.clone()), perceptual_roughness: 0.95, ..default() });
+        let mut meshes = app.world_mut().resource_mut::<Assets<Mesh>>();
+        ((meshes.add(bare_tree()), meshes.add(yucca())), meshes.add(far_hills(45_000.0, 90_000.0, 9_000.0)), meshes.add(far_hills(200_000.0, 270_000.0, 52_000.0)), bark, rocks, far)
+    });
+    let mut material = |base: StandardMaterial| app.world_mut().resource_mut::<Assets<NifMaterial>>().add(NifMaterial { base, ..default() });
     let wood = material(StandardMaterial { base_color: Color::srgb(0.36, 0.27, 0.2), perceptual_roughness: 0.9, reflectance: 0.2, ..default() });
     let world = app.world_mut();
     world.spawn((Mesh3d(land), MeshMaterial3d(ground.clone())));
+    let stony = wide.as_ref().map_or_else(|| ground.clone(), |w| w.4.clone());
     let mut stone = |x: f32, z: f32, size: Vec3, turn: f32| {
-        world.spawn((Mesh3d(rock.clone()), MeshMaterial3d(ground.clone()), Transform::from_xyz(x, ground_at(x, z) + size.y * 0.25, z).with_scale(size).with_rotation(Quat::from_rotation_y(turn))));
+        world.spawn((Mesh3d(rock.clone()), MeshMaterial3d(stony.clone()), Transform::from_xyz(x, ground_at(x, z) + size.y * 0.25, z).with_scale(size).with_rotation(Quat::from_rotation_y(turn))));
     };
     // The crag before the sun, then the valley's own.
     stone(1500.0, -780.0, Vec3::new(620.0, 1050.0, 520.0), 0.4);
@@ -1142,9 +1220,26 @@ fn valley(name: &str, on: &[&str], hour: f32, days: f32, heading: f32, pitch: f3
     for (x, z) in [(60.0, -420.0), (150.0, -400.0), (30.0, -900.0), (110.0, -890.0)] {
         world.spawn((Mesh3d(post.clone()), MeshMaterial3d(wood.clone()), Transform::from_xyz(x, ground_at(x, z) + 60.0, z).with_scale(Vec3::new(9.0, 190.0, 9.0))));
     }
+    if let Some(((tree, yucca), ridge, mountains, bark, _, far)) = &wide {
+        for i in (0..26).filter(|_| wooded) {
+            let of = |k: f32| bumps(Vec2::new(i as f32 * 2.9 + k, k * 3.3) + 0.5);
+            let (way, off) = (i as f32 / 26.0 * std::f32::consts::TAU, 500.0 + 1700.0 * of(1.0));
+            let (x, z) = (off * way.sin(), -off * way.cos());
+            world.spawn((Mesh3d(tree.clone()), MeshMaterial3d(bark.clone()), Transform::from_xyz(x, ground_at(x, z), z).with_rotation(Quat::from_rotation_y(of(2.0) * 6.0)).with_scale(Vec3::splat(0.7 + 0.6 * of(3.0)))));
+        }
+        // (These near the eye, before the sun of the morning.)
+        for (what, way, off, down) in [(tree, 100f32, 560.0, 260.0), (yucca, 128.0, 260.0, 110.0), (yucca, 112.0, 330.0, 105.0)].into_iter().filter(|_| wooded) {
+            let way = way.to_radians();
+            world.spawn((Mesh3d(what.clone()), MeshMaterial3d(bark.clone()), Transform::from_xyz(off * way.sin(), ground_at(0.0, 0.0) + 700.0 - down, -off * way.cos()).with_rotation(Quat::from_rotation_y(-way))));
+        }
+        for hills in [ridge, mountains] {
+            world.spawn((Mesh3d(hills.clone()), MeshMaterial3d(far.clone()), bevy::light::NotShadowCaster));
+        }
+    }
     world.spawn((
         crate::sky::Sun,
-        DirectionalLight { shadow_maps_enabled: true, ..default() },
+        // (With the game's own bias, by which a leaf's far side takes the light that falls on its near one.)
+        DirectionalLight { shadow_maps_enabled: true, shadow_depth_bias: if wide.is_some() { crate::sky::SUN_DEPTH_BIAS } else { DirectionalLight::DEFAULT_SHADOW_DEPTH_BIAS }, ..default() },
         Transform::default(),
         bevy::light::CascadeShadowConfigBuilder { maximum_distance: 14_000.0, first_cascade_far_bound: 900.0, ..default() }.build(),
     ));
@@ -1153,8 +1248,8 @@ fn valley(name: &str, on: &[&str], hour: f32, days: f32, heading: f32, pitch: f3
             Camera3d::default(),
             Hdr,
             RenderTarget::Image(target.clone().into()),
-            Projection::Perspective(PerspectiveProjection { fov: 50f32.to_radians(), near: 5.0, far: 200_000.0, ..default() }),
-            Transform::from_xyz(0.0, ground_at(0.0, 0.0) + 125.0, 0.0).with_rotation(Quat::from_euler(EulerRot::YXZ, -heading.to_radians(), pitch.to_radians(), 0.0)),
+            Projection::Perspective(PerspectiveProjection { fov: 50f32.to_radians(), near: 5.0, far: 400_000.0, ..default() }),
+            Transform::from_xyz(0.0, ground_at(0.0, 0.0) + if wide.is_some() { 700.0 } else { 125.0 }, 0.0).with_rotation(Quat::from_euler(EulerRot::YXZ, -heading.to_radians(), pitch.to_radians(), 0.0)),
             FlyCam { yaw: -heading.to_radians(), pitch: pitch.to_radians(), speed: 0.0 },
             Msaa::Off,
             crate::sky::initial_fog(),
@@ -1258,6 +1353,7 @@ fn vegas_gpu_try() {
     nvf_assets::authored::set_physical_pbr(true);
     let _ = nvf_assets::vegas_materials::set_enabled(true, None);
     let mut settings = crate::vegas_settings::VegasSettings::default();
+    WIDE.store(std::env::var_os("VEGAS_WIDE").is_some() as u8, std::sync::atomic::Ordering::Relaxed);
     for one in std::env::var("VEGAS_TRY").unwrap_or_default().split(';').filter(|t| !t.trim().is_empty()) {
         crate::vegas_first::set_values(&mut settings, None).unwrap();
         let mut words = one.split_whitespace();
@@ -1271,6 +1367,7 @@ fn vegas_gpu_try() {
         let data = valley(&format!("try-{name}"), &ROWS, at[0], at[1], at[2], at[3], true);
         eprintln!("{name}: sky {:.2?}, land {:.2?}", tone_of(&data, 0.1..0.6, 0.05..0.3), tone_of(&data, 0.1..0.6, 0.65..0.9));
     }
+    WIDE.store(0, std::sync::atomic::Ordering::Relaxed);
     ALL.iter().copied().for_each(back);
 }
 
@@ -1345,4 +1442,78 @@ fn vegas_gpu_grass_keeps_the_weathers_own_sunlight() {
     crate::grass::MERGED_FIELD.store(false, Relaxed);
     all.into_iter().for_each(back);
     assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+/// Bare trees and yuccas before a morning sun, in a weather that has it three times as strong on things, are dark with
+/// bright edges, not white all over. The backs of leaves had their normals turned to the sun behind the plant, where
+/// the game lights them as they were made; and by the engine's own sum everything rough blazed at a low angle, where
+/// Vegas Shaders lets it shine no more than its smoothness leaves over (nif_material.wesl, pbr_lighting.wesl
+/// `nvf_vegas_shine`; the player's pictures of 2026-12-27).
+#[test]
+#[ignore = "needs a Vulkan device"]
+fn vegas_gpu_bare_trees_are_not_white_against_the_sun() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let _alone = alone();
+    nvf_assets::authored::set_physical_pbr(true);
+    let _ = nvf_assets::vegas_materials::set_enabled(true, None);
+    let all: Vec<_> = nvf_assets::vegas_values::ALL.to_vec();
+    all.iter().copied().for_each(back);
+    for p in [nvf_assets::vegas_values::P::MapOn, nvf_assets::vegas_values::P::SkyOn] {
+        p.set(0, 1.0);
+    }
+    crate::vegas_sun::DIMMER.store(3f32.to_bits(), Relaxed);
+    let drawn = |name: &str, wide: u8| {
+        WIDE.store(wide, Relaxed);
+        valley(name, &["vegas-sun"], 9.27, 0.0, 118.0, -6.0, false)
+    };
+    let (bare, wooded) = (drawn("trees-none", 2), drawn("trees-against-the-sun", 1));
+    WIDE.store(0, Relaxed);
+    crate::vegas_sun::DIMMER.store(0, Relaxed);
+    all.into_iter().for_each(back);
+    let light = |p: &[u8]| (p[0] as f32 * 0.2126 + p[1] as f32 * 0.7152 + p[2] as f32 * 0.0722) / 255.0;
+    let of = |x: std::ops::Range<usize>, y: std::ops::Range<usize>| -> Vec<f32> {
+        let at = y.flat_map(|y| x.clone().map(move |x| (y * 960 + x) * 4));
+        at.map(|i| (&bare[i..i + 4], &wooded[i..i + 4])).filter(|(a, b)| (0..3).any(|k| a[k].abs_diff(b[k]) > 12)).map(|(_, b)| light(b)).collect()
+    };
+    let lit = |v: &[f32]| v.iter().filter(|l| **l > 0.5).count() as f32 / v.len() as f32;
+    // The nearest yucca's dead leaves below its crown, which hang on the side away from the sun, and the bare twigs.
+    let (hanging, twigs) = (of(500..660, 300..395), of(190..420, 120..330));
+    eprintln!("lit: {:.3} of {} pixels of hanging leaves, {:.3} of {} of twigs", lit(&hanging), hanging.len(), lit(&twigs), twigs.len());
+    assert!(hanging.len() > 1500 && twigs.len() > 6000, "no trees were drawn");
+    assert!(lit(&hanging) < 0.1 && lit(&twigs) < 0.1);
+}
+
+/// What stands farther off is paler in the fog, toward the sun too, up to the farthest mountains: those were taken for
+/// the sky and had none, while the land before them was washed out (the player's picture of 2026-12-27).
+#[test]
+#[ignore = "needs a Vulkan device"]
+fn vegas_gpu_far_mountains_stand_in_the_fog() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let _alone = alone();
+    nvf_assets::authored::set_physical_pbr(true);
+    let _ = nvf_assets::vegas_materials::set_enabled(true, None);
+    let all: Vec<_> = nvf_assets::vegas_values::ALL.to_vec();
+    all.iter().copied().for_each(back);
+    for p in [nvf_assets::vegas_values::P::MapOn, nvf_assets::vegas_values::P::SkyOn] {
+        p.set(0, 1.0);
+    }
+    WIDE.store(2, Relaxed);
+    crate::vegas_sun::DIMMER.store(2.4f32.to_bits(), Relaxed);
+    let clear = valley("far-clear", &["vegas-sun"], 8.3, 0.0, 105.0, -9.0, false);
+    let foggy = valley("far-in-the-fog", &["vegas-sun", "vegas-fog"], 8.3, 0.0, 105.0, -9.0, false);
+    WIDE.store(0, Relaxed);
+    crate::vegas_sun::DIMMER.store(0, Relaxed);
+    all.into_iter().for_each(back);
+    // A bit of the mountains and of the ridge before them, both in their own shade, under the sun.
+    let at = |data: &[u8], x: std::ops::Range<usize>, y: std::ops::Range<usize>| {
+        let n = (x.len() * y.len()) as f32;
+        y.flat_map(|y| x.clone().map(move |x| (y * 960 + x) * 4)).map(|i| Vec3::new(data[i] as f32, data[i + 1] as f32, data[i + 2] as f32) / 255.0).sum::<Vec3>() / n
+    };
+    let light = |c: Vec3| c.dot(Vec3::new(0.2126, 0.7152, 0.0722));
+    let (mountain, ridge) = ((190..230, 100..115), (150..230, 170..190));
+    let [m0, m1] = [&clear, &foggy].map(|d| at(d, mountain.0.clone(), mountain.1.clone()));
+    let [r0, r1] = [&clear, &foggy].map(|d| at(d, ridge.0.clone(), ridge.1.clone()));
+    eprintln!("the mountains {m0:.3} and in the fog {m1:.3}; the ridge {r0:.3} and {r1:.3}");
+    assert!(light(m1) > light(m0) + 0.05, "no fog on the mountains");
+    assert!(light(m1) > light(r1), "the ridge is paler than the mountains behind it");
 }

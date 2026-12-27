@@ -1804,7 +1804,7 @@ UNOFFICIAL port; this list is written by a script from Vegas Shaders 1.1.8's own
 | UnlitShadowSkip | true | Of the old engine |
 | LampReachSkip | true | Of the old engine |
 | DxvkLampBranches | true | Does nothing in Vegas Shaders 1.1.8 either |
-| SmithCorrelated | 0 | NVForever's own does it: Physical lighting reckons it so already |
+| SmithCorrelated | 0 | NVForever's own does it: the port's light is always reckoned without it, as this has it |
 | PbrV2 | true | NVForever's own does it: Physical lighting reckons it so already |
 | SmithCorrelatedTest | 1.0 | Does nothing in Vegas Shaders 1.1.8 either |
 | MarkShadersFrom | 0 | A test or a log |

@@ -167,6 +167,18 @@ struct Hour {
     eye: f32,
     /// How many lamps the haze has.
     lamps: usize,
+    /// How far off the game's picture ends ([`picture_end`]).
+    end: f32,
+    /// The weather's sun glare ([`crate::sky::SkyState::sun_glare`]).
+    glare: f32,
+}
+
+/// How far off New Vegas' picture ends, by which Vegas Shaders measures its fog (`TESR_CameraData.y`): its far plane
+/// outdoors [observed: the logs of Vegas Shaders 1.1.8 in the player's game, "farZ 353840"], and in a room whose fog
+/// has a clip distance that, which the camera here has too (`far`).
+fn picture_end(far: f32, outdoors: bool) -> f32 {
+    const FAR: f32 = 353_840.0;
+    if outdoors { FAR } else { far.clamp(1.0, FAR) }
 }
 
 /// The fog's values as vegas_screen.wesl `fog` takes them (VolumetricFog.cpp `UpdateConstants`).
@@ -177,7 +189,7 @@ fn air(h: &Hour) -> ([Vec4; AIR], Vec4) {
     };
     let mix = |a: f32, b: f32, t: f32| a + (b - a) * t;
     let pick = |out: P, room: P| if h.outdoors { out.v() } else { room.v() };
-    let end = crate::sky::SKY_DEPTH_FROM;
+    let end = h.end;
     let night = if h.outdoors { 1.0 - h.day } else { 0.0 };
     let by_night = |scale: P| 1.0 + (scale.v() - 1.0) * night;
     let (near, far, power) = h.weather.unwrap_or((end, end, 1.0));
@@ -208,6 +220,13 @@ fn air(h: &Hour) -> ([Vec4; AIR], Vec4) {
     let glows = pick(P::FogGlows, P::FogRoomGlows) * by_night(P::FogNightGlows);
     let tint = Vec3::ONE.lerp(Vec3::new(P::FogNightRed.v(), P::FogNightGreen.v(), P::FogNightBlue.v()), night);
     let amount = pick(P::FogAmount, P::FogRoom) * by_night(P::FogNightAmount);
+    // The glow round the sun: by the weather's own glare, about a fifth in New Vegas, and today's fog has a quarter of
+    // that under clouds and in rain.
+    let glow = if kind > 2.5 {
+        h.glare * P::FogOldSun.v()
+    } else {
+        h.glare * P::LightScale.at(night, !h.outdoors) * if kind > 1.5 { 1.0 } else { P::FogSun.v() * mix(1.0, 0.25, h.overcast) * P::MapSky.at(night, false) }
+    };
     // How much of the sky it goes over: all of it under an overcast that is let, else what is dark of it.
     let covers = mix(h.overcast, 1.0, night * f32::from(P::FogNightSky.on()));
     let gather = mix(8.0, 1.0, P::FogGather.v());
@@ -253,7 +272,7 @@ fn air(h: &Hour) -> ([Vec4; AIR], Vec4) {
         away.extend(P::FogTint.v() * away_day),
         Vec4::new(share(P::FogTintAt, P::FogTintFrom.v().min(0.999)), share(P::FogFarAt, (-4.0 * P::FogFar.v().clamp(1.0e-8, 1.0)).exp()), if h.outdoors { P::FogFarBlend.v() } else { 0.0 }, P::FogFarHigh.v()),
         h.fog.extend(kind),
-        Vec4::new(0.0, 0.0, if kind > 2.5 { P::FogOldSun.v() } else { P::FogSun.v() }, f32::from(h.outdoors)),
+        Vec4::new(h.glare, 0.0, glow, f32::from(h.outdoors)),
         Vec4::new(if !h.outdoors && P::HazeOn.on() { P::HazeMuch.v() } else { 0.0 }, P::HazeCore.v(), P::HazeForward.v(), h.lamps as f32),
         old[0],
         old[1],
@@ -423,6 +442,8 @@ pub(crate) fn follow(
         seconds: time.elapsed_secs_wrapped(),
         eye: eye.y,
         lamps: if hazy { lit.min(P::HazeLamps.v() as usize) } else { 0 },
+        end: picture_end(p.far, outdoors),
+        glare: sky.sun_glare(),
     };
     let lit = if motes { lit } else { 0 };
     let (mut puffs, mut puff_look) = ([Vec4::ZERO; crate::vegas_smoke::MOST], [Vec4::ZERO; crate::vegas_smoke::MOST]);
@@ -439,7 +460,7 @@ pub(crate) fn follow(
     }
     *out = VegasScreen {
         amount: Vec4::new(st.storm, rain, snow, p.near),
-        proj: Vec4::new(py / p.aspect_ratio.max(1e-3), py, crate::sky::SKY_DEPTH_FROM, time.elapsed_secs_wrapped()),
+        proj: Vec4::new(py / p.aspect_ratio.max(1e-3), py, picture_end(p.far, outdoors), time.elapsed_secs_wrapped()),
         right: (rotation * Vec3::X).extend(eye.x),
         up: (rotation * Vec3::Y).extend(eye.y),
         back: (rotation * Vec3::Z).extend(eye.z),
@@ -691,7 +712,7 @@ mod tests {
     }
 
     fn at(clock: f32, day: f32, weather: Option<(f32, f32, f32)>) -> [Vec4; AIR] {
-        air(&Hour { outdoors: true, clock, day, weather, overcast: 0.0, fog: Vec3::splat(0.3), sky: Vec3::splat(0.5), moon: 0.0, seconds: 0.0, eye: 0.0, lamps: 0 }).0
+        air(&Hour { outdoors: true, clock, day, weather, overcast: 0.0, fog: Vec3::splat(0.3), sky: Vec3::splat(0.5), moon: 0.0, seconds: 0.0, eye: 0.0, lamps: 0, end: 353_840.0, glare: 0.0 }).0
     }
 
     #[test]
@@ -701,12 +722,25 @@ mod tests {
         assert!((at(6.5, 0.5, None)[0].y - 0.3).abs() < 1e-6);
         // A clear weather's fog begins far off, a thick one's near.
         let hazy = |far: f32| at(12.0, 1.0, Some((0.0, far, 1.0)))[0].y;
-        assert!((hazy(200_000.0) - 0.0625).abs() < 1e-2 && hazy(10_000.0) > 0.2, "{} {}", hazy(200_000.0), hazy(10_000.0));
+        assert!((hazy(200_000.0) - 0.129).abs() < 1e-2 && hazy(10_000.0) > 0.2, "{} {}", hazy(200_000.0), hazy(10_000.0));
         // The height curve over the Mojave, and the horizon softened from 3 percent of the way on.
         assert!((noon[2].y - 3.0e-6).abs() < 1e-9 && noon[2].z == -7000.0 && (noon[7].y - 0.0273).abs() < 1e-3);
         // Indoors its own.
-        let room = air(&Hour { outdoors: false, clock: 12.0, day: 1.0, weather: None, overcast: 0.0, fog: Vec3::ZERO, sky: Vec3::ONE, moon: 0.0, seconds: 0.0, eye: 0.0, lamps: 3 }).0;
+        let room = air(&Hour { outdoors: false, clock: 12.0, day: 1.0, weather: None, overcast: 0.0, fog: Vec3::ZERO, sky: Vec3::ONE, moon: 0.0, seconds: 0.0, eye: 0.0, lamps: 3, end: 353_840.0, glare: 0.0 }).0;
         assert!((room[0].x - 0.3).abs() < 1e-6 && room[7].z == 0.0 && room[10].x == 0.0 && (room[4].w - 0.25).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_glow_round_the_sun_is_by_the_weathers_glare() {
+        let hour = |glare: f32, overcast: f32| Hour { outdoors: true, clock: 9.0, day: 1.0, weather: None, overcast, fog: Vec3::splat(0.3), sky: Vec3::splat(0.5), moon: 0.0, seconds: 0.0, eye: 0.0, lamps: 0, end: 353_840.0, glare };
+        let glow = |glare: f32, overcast: f32| air(&hour(glare, overcast)).0[9].z;
+        let clear = glow(54.0 / 255.0, 0.0);
+        // About a fifth of the page's own strength in New Vegas' weathers, a quarter of that under clouds.
+        assert!(clear > 0.0 && clear < 0.5 * P::FogSun.v(), "{clear}");
+        assert!((glow(54.0 / 255.0, 1.0) / clear - 0.25).abs() < 1e-3 && (glow(108.0 / 255.0, 0.0) / clear - 2.0).abs() < 1e-3);
+        assert_eq!(glow(0.0, 0.0), 0.0);
+        // The fog is measured by the game's far plane outdoors, whatever the camera's is here.
+        assert_eq!((picture_end(400_000.0, true), picture_end(5000.0, false)), (353_840.0, 5000.0));
     }
 
     #[test]

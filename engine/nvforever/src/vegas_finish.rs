@@ -548,10 +548,22 @@ mod tests {
     /// The sky's dome has a depth of its own: what these effects take for the sky has to start where it does.
     #[test]
     fn the_shaders_know_where_the_sky_starts() {
-        for (name, text) in [("vegas_finish", include_str!("vegas_finish.wesl")), ("vegas_light", include_str!("vegas_light.wesl"))] {
-            let from = text.split("const SKY_FROM: f32 = ").nth(1).and_then(|t| t.split(';').next()).and_then(|t| t.parse::<f32>().ok());
-            assert_eq!(from, Some(crate::sky::SKY_DEPTH_FROM), "{name}");
+        let text = include_str!("../../nvf-assets/src/sky_from.wesl");
+        let from = text.split("const SKY_OVERHEAD: f32 = ").nth(1).and_then(|t| t.split(';').next()).and_then(|t| t.parse::<f32>().ok());
+        assert_eq!(from, Some(crate::sky::SKY_DEPTH_FROM));
+        for (name, text) in [("vegas_finish", include_str!("vegas_finish.wesl")), ("vegas_light", include_str!("vegas_light.wesl")), ("vegas_screen", include_str!("vegas_screen.wesl"))] {
+            assert!(text.contains("sky_from(") && !text.contains("157500"), "{name}");
         }
+        // Everything of a dome 350,000 units off at the horizon and 175,000 overhead is the sky, round (as the game's) or a
+        // cone; and mountains 260,000 units off at the horizon are not.
+        for i in 0..=90 {
+            let (up, level) = (i as f32).to_radians().sin_cos();
+            let round = 1.0 / ((level / 350_000.0).powi(2) + (up / 175_000.0).powi(2)).sqrt();
+            let cone = 1.0 / (level / 350_000.0 + up / 175_000.0);
+            let from = crate::sky::sky_from(up);
+            assert!(from <= round.min(cone) * 0.901 && from >= crate::sky::SKY_DEPTH_FROM * 0.89, "{i}: {from}, {round}, {cone}");
+        }
+        assert!(crate::sky::sky_from(0.05) > 260_000.0);
     }
 
     #[test]

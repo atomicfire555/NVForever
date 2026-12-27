@@ -1281,6 +1281,10 @@ fn lod_surface_needs_matte(mat: &NifMaterial, physical: bool) -> bool {
 /// Leaves display-value lighting untouched (`physical == false`) and respects
 /// specular-masked, metallic, or authored PBR materials.
 fn apply_lod_matte_surface(mat: &mut NifMaterial, physical: bool) {
+    // Vegas Shaders' light on them (nif_material.wesl), while the run draws it.
+    if physical && nvf_assets::vegas_materials::enabled() {
+        mat.extension.vegas_rule = nvf_assets::vegas_materials::far_rule();
+    }
     if lod_surface_needs_matte(mat, physical) {
         mat.base.perceptual_roughness = mat.base.perceptual_roughness.max(LOD_TERRAIN_ROUGHNESS);
         mat.base.reflectance = mat.base.reflectance.min(LOD_TERRAIN_REFLECTANCE);
@@ -1660,6 +1664,9 @@ fn poll_generated(lod: &mut LodState, models: &mut ModelCtx) {
         });
         // The mark is read under Physical lighting only (see `apply_lod_terrain_surface`).
         terrain_mat.extension.lod_terrain = nvf_assets::authored::physical_pbr();
+        if terrain_mat.extension.lod_terrain && nvf_assets::vegas_materials::enabled() {
+            terrain_mat.extension.vegas_rule = nvf_assets::vegas_materials::far_rule();
+        }
         let material = models.materials.add(terrain_mat);
         let hs: Vec<Option<&[f32]>> = baked.heights.iter().map(|h| h.as_deref()).collect();
         let full = lodgen::chunk_mesh(&hs, &[true; 16], gen.job.params.step).map(|m| models.meshes.add(m));

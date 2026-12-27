@@ -14,6 +14,7 @@
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 import bevy_render::globals::Globals;
 import nvf_assets::first_person_depth::FIRST_PERSON_DEPTH_SHARE;
+import nvf_assets::sky_from::sky_from;
 import nvf_assets::vegas_values as vv;
 @if(MIRROR && !KEEP && !BLUR) import nvf_assets::surface_buffer::{nvf_surface_decode_normal, nvf_surface_mark, nvf_surface_bounce, nvf_surface_weight, MARK_NONE, KIND_FOLIAGE, KIND_NONE};
 @if(MIRROR && !KEEP && !BLUR) import nvforever::vegas_grid::{Grid, along};
@@ -107,9 +108,6 @@ fn val(i: u32) -> f32 {
     return globals.vegas.values[i / 4u][i % 4u];
 }
 
-// From here on out it is the sky: its dome is a mesh with a depth of its own (sky.rs `SKY_DEPTH_FROM`).
-const SKY_FROM: f32 = 157500.0;
-
 // How far before the eye a pixel lies; the held gun and arms, whose depth is squeezed, and the
 // sky count as far.
 fn depth_of(px: vec2<i32>) -> f32 {
@@ -118,7 +116,10 @@ fn depth_of(px: vec2<i32>) -> f32 {
     let d = textureLoad(depth, at, 0);
     let z = l.proj.z / max(d, 1.0e-9);
     let ndc = (vec2<f32>(at) + 0.5) / vec2<f32>(size) * 2.0 - 1.0;
-    return select(z, FAR, z * length(vec3(ndc / l.proj.xy, 1.0)) >= SKY_FROM || d > 1.0 - FIRST_PERSON_DEPTH_SHARE);
+    let way = vec3(ndc.x / l.proj.x, -ndc.y / l.proj.y, -1.0);
+    let long = length(way);
+    let up = (l.right.y * way.x + l.up.y * way.y + l.back.y * way.z) / long;
+    return select(z, FAR, z * long >= sky_from(up) || d > 1.0 - FIRST_PERSON_DEPTH_SHARE);
 }
 
 fn place(uv: vec2<f32>, z: f32) -> vec3<f32> {

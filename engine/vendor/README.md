@@ -1052,7 +1052,9 @@ docs/design/graphics-enhanced.md §3.17 "Rewrite of 2026-11-24"):
     light), `nvf_sky_colour` (how colourful it is on the land), `nvf_round_level` (how clearly metal
     mirrors what is round it); a material sets the privates `nvf_sky_land` and `nvf_mirror_round`.
   - `src/render/pbr_lighting.wesl`: `nvf_coated` (crevices that take less of each light, and a lacquer
-    over metal; privates `nvf_crevice`, `nvf_lacquer`), `nvf_lamp_pool` (lamps bright near by that dim
+    over metal; privates `nvf_crevice`, `nvf_lacquer`), `nvf_vegas_shine` and `nvf_vegas_even` (Vegas
+    Shaders' own highlight and diffuse in place of Bevy's where a material sets the private
+    `nvf_vegas_sum`, 0 to start with), `nvf_lamp_pool` (lamps bright near by that dim
     to nothing at the edge of their reach; the flashlight's own form), `nvf_torch_wrap`.
   - `src/render/pbr_functions.wesl`: `nvf_vegas_shade` (how dark lamps' shadows are) and the private
     `nvf_lamp_share` (how much of the lamps' light grass takes).

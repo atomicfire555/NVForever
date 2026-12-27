@@ -498,9 +498,23 @@ pub fn land_rule(gloss: bool) -> f32 {
     pack(&land, if gloss { Mask::NormalAlpha } else { Mask::NoHighlight })
 }
 
+/// The packed class of the distant land and what stands on it: rough, never metal and without a highlight, as the game
+/// draws them.
+pub fn far_rule() -> f32 {
+    pack(&Class { name: "far".into(), metal: Metal::Off, strength: 0.0, rough: None, reflections: 1.0, replace: true }, Mask::NoHighlight)
+}
+
 /// The packed class of a shape drawn with `diffuse` (a NIF texture path).
 pub(crate) fn rule(diffuse: &str, sig: &Signals, mask: Mask) -> f32 {
     pack(table().resolve(diffuse, sig), mask)
+}
+
+/// The class of a plain shape drawn with `diffuse` whose shader flags ask for a highlight or not, no normal map, for
+/// a test of another crate that draws one.
+#[doc(hidden)]
+pub fn rule_for_tests(diffuse: &str, highlight: bool) -> f32 {
+    let signals = Signals { name: "", window: false, refraction: false, decal: false, env: None, specular: highlight, material: Some((10.0, 1.0)), emissive: false };
+    rule(diffuse, &signals, if highlight { Mask::Missing } else { Mask::NoHighlight })
 }
 
 /// The packed class after a swap of the diffuse for `texture` on a shape that had `old`. The

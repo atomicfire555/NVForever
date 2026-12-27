@@ -153,7 +153,7 @@ fn the_screen_passes_compile() {
         "struct FullscreenVertexOutput {\n    @builtin(position) position: vec4<f32>,\n    @location(0) uv: vec2<f32>,\n};\n".into(),
     );
     let shared = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../nvf-assets/src");
-    for file in ["vegas_values.wesl", "first_person_depth.wesl", "surface_buffer.wesl"] {
+    for file in ["vegas_values.wesl", "first_person_depth.wesl", "sky_from.wesl", "surface_buffer.wesl"] {
         compiler.register(&format!("nvf_assets/{file}"), std::fs::read_to_string(shared.join(file)).unwrap());
     }
     let ours = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../nvforever/src");

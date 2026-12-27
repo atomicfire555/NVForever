@@ -70,6 +70,7 @@ import bevy_pbr::{
 @if(NVF_VEGAS_FRAME && !SURFACE_BAKE) import nvf_assets::vegas_marks::{vegas_weathered, vegas_prints, vegas_bloodied, vegas_tracks, vegas_sheen};
 @if(NVF_VEGAS_FRAME && !SURFACE_BAKE) import nvf_assets::terrain_pbr::vegas_val as menu_val;
 @if(NVF_VEGAS_FRAME && !SURFACE_BAKE) import nvf_assets::vegas_values as vv;
+@if(NVF_VEGAS_FRAME && !SURFACE_BAKE) import bevy_pbr::render::pbr_lighting::nvf_vegas_sum;
 @if(SURFACE_BAKE) import nvforever::terrain_surface::surface_bake;
 @if(NVF_PHYSICAL_PBR && !SURFACE_BAKE) import nvf_assets::terrain_macro::terrain_macro_apply;
 @if(VISIBILITY_RANGE_DITHER) import bevy_pbr::render::pbr_functions::visibility_range_dither;
@@ -1320,6 +1321,10 @@ fn fragment(
             }
             pbr_input.material.perceptual_roughness = 1.0 - vegas_ground_gloss(in.instance_index, counts.y, vegas_w, min(counts.x, 6u), vegas_taps, vegas_fp);
             pbr_input.material.reflectance = vec3(0.5);
+            @if(NVF_VEGAS_FRAME) {
+                nvf_vegas_sum = 1.0;
+                pbr_input.specular_occlusion *= 1.0 - smoothstep(0.5, 0.8, pbr_input.material.perceptual_roughness);
+            }
         }
     }
     // [design] Surface bake of a folded base (terrain_surface.rs): its unlit colour.

@@ -419,6 +419,9 @@ fn specular(
     let NdotL = (*derived_input).NdotL;
     let NdotH = (*derived_input).NdotH;
     let LdotH = (*derived_input).LdotH;
+    @if(NVF_VEGAS_FRAME) if nvf_vegas_sum > 0.5 {
+        return nvf_vegas_shine(F0, sqrt(max(roughness, 0.0)), NdotV, NdotL, NdotH, LdotH) * specular_intensity;
+    }
 
     // Calculate distribution.
     let D = D_GGX(roughness, NdotH);
@@ -642,6 +645,34 @@ fn specular_fix_remap(a: f32) -> f32 {
 // A coat of lacquer over it.
 @if(NVF_VEGAS_FRAME) var<private> nvf_lacquer: f32 = 0.0;
 
+// How the light falls on it: 0 as everywhere else here, 1 by Vegas Shaders' own sum, 2 by that without
+// a highlight, as the game draws a shape whose flags ask for none. That sum (its PBR.hlsl `PBRSun` with
+// `PBR_ROUGH_F90`, `SmithCorrelated` off) differs at a low angle: a rough surface shines no more there
+// than a smooth one leaves over, and Karis' masking dims what is left. Without it everything rough was
+// up to twenty times too bright toward a low sun: bare trees and the ground were white.
+@if(NVF_VEGAS_FRAME) var<private> nvf_vegas_sum: f32 = 0.0;
+
+// The highlight of that sum.
+@if(NVF_VEGAS_FRAME) fn nvf_vegas_shine(F0: vec3<f32>, rough: f32, NdotV: f32, NdotL: f32, NdotH: f32, LdotH: f32) -> vec3<f32> {
+    if nvf_vegas_sum > 1.5 {
+        return vec3(0.0);
+    }
+    let k = (rough + 1.0) * (rough + 1.0) * 0.125;
+    let masked = 0.25 / ((NdotV * (1.0 - k) + k) * (NdotL * (1.0 - k) + k));
+    let f = F0 + (max(vec3(1.0 - rough), F0) - F0) * pow(1.0 - LdotH, 5.0);
+    let a2 = rough * rough * rough * rough;
+    let d = max((NdotH * a2 - NdotH) * NdotH + 1.0, 1.0e-5);
+    return f * (a2 / (d * d) * masked / PI);
+}
+
+// And its diffuse light: even all round, less what the highlight took.
+@if(NVF_VEGAS_FRAME) fn nvf_vegas_even(colour: vec3<f32>, F0: vec3<f32>, rough: f32, LdotH: f32) -> vec3<f32> {
+    if nvf_vegas_sum > 1.5 {
+        return colour / PI;
+    }
+    return colour * (vec3(1.0) - F0 - (max(vec3(1.0 - rough), F0) - F0) * pow(1.0 - LdotH, 5.0)) / PI;
+}
+
 @if(NVF_VEGAS_FRAME) fn nvf_coated(light: vec3<f32>, N: vec3<f32>, V: vec3<f32>, L: vec3<f32>) -> vec3<f32> {
     var out = light;
     if nvf_crevice.x < 1.0 {
@@ -827,6 +858,9 @@ fn point_light(
     var diffuse = vec3(0.0);
     if (enable_diffuse) {
         diffuse = diffuse_color * Fd_Burley(input, &derived_input);
+        @if(NVF_VEGAS_FRAME) if nvf_vegas_sum > 0.5 {
+            diffuse = nvf_vegas_even(diffuse_color, mix((*input).F0_dielectric, (*input).F0_metallic, (*input).metallic), (*input).layers[LAYER_BASE].perceptual_roughness, derived_input.LdotH);
+        }
     }
 
     // See https://google.github.io/filament/Filament.md.html#mjx-eqn-pointLightLuminanceEquation
@@ -940,6 +974,9 @@ fn directional_light(
     var diffuse = vec3(0.0);
     if (enable_diffuse) {
         diffuse = diffuse_color * Fd_Burley(input, &derived_input);
+        @if(NVF_VEGAS_FRAME) if nvf_vegas_sum > 0.5 {
+            diffuse = nvf_vegas_even(diffuse_color, mix((*input).F0_dielectric, (*input).F0_metallic, (*input).metallic), (*input).layers[LAYER_BASE].perceptual_roughness, derived_input.LdotH);
+        }
     }
 
 @if(STANDARD_MATERIAL_ANISOTROPY)

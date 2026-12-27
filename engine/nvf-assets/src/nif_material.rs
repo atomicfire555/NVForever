@@ -199,6 +199,8 @@ const NIF_SURFACE_BINDINGS_SHADER: Handle<Shader> = uuid_handle!("3c8e1f60-9a4d-
 const COVERAGE_SHADER: Handle<Shader> = uuid_handle!("5a1f8e3c-0d72-4b96-8c4e-e17a2b6d9f05");
 
 /// first_person_depth.wesl.
+/// sky_from.wesl.
+const SKY_FROM_SHADER: Handle<Shader> = uuid_handle!("3d0c6b1e-7f52-4a98-8c37-51e2b9d4f706");
 const FIRST_PERSON_DEPTH_SHADER: Handle<Shader> = uuid_handle!("9e4a7c12-58d3-4f6b-a0e1-2c7b5d8f3a64");
 /// tone_input.wesl: the tonemapper's input, shared with nvforever's sky and clouds.
 const TONE_INPUT_SHADER: Handle<Shader> = uuid_handle!("3c8f1e5a-7b2d-4a96-9e04-d61b8a2f5c37");
@@ -2020,6 +2022,7 @@ impl Plugin for NifMaterialPlugin {
         load_internal_asset!(app, NIF_PREPASS_SHADER, "nif_prepass.wesl", |s, _| Shader::from_wesl(s, "embedded://nvf_assets/nif_prepass.wesl"));
         load_internal_asset!(app, COVERAGE_SHADER, "coverage.wesl", |s, _| Shader::from_wesl(s, "embedded://nvf_assets/coverage.wesl"));
         load_internal_asset!(app, FIRST_PERSON_DEPTH_SHADER, "first_person_depth.wesl", |s, _| Shader::from_wesl(s, "embedded://nvf_assets/first_person_depth.wesl"));
+        load_internal_asset!(app, SKY_FROM_SHADER, "sky_from.wesl", |s, _| Shader::from_wesl(s, "embedded://nvf_assets/sky_from.wesl"));
         load_internal_asset!(app, TONE_INPUT_SHADER, "tone_input.wesl", |s, _| Shader::from_wesl(s, "embedded://nvf_assets/tone_input.wesl"));
         load_internal_asset!(app, SURFACE_BUFFER_SHADER, "surface_buffer.wesl", |s, _| Shader::from_wesl(s, "embedded://nvf_assets/surface_buffer.wesl"));
         // Landscape anti-tiling (terrain_sampling.rs), imported by nvforever's terrain.wesl

@@ -84,8 +84,10 @@ import bevy_pbr::{
 @if(NVF_VEGAS_FRAME && !PREPASS_PIPELINE) import nvf_assets::vegas_values as vv;
 @if(NVF_VEGAS_FRAME && !PREPASS_PIPELINE) import nvf_assets::terrain_pbr::vegas_pearl;
 @if(NVF_VEGAS_FRAME && !PREPASS_PIPELINE) import nvf_assets::vegas_marks::{vegas_sheen, vegas_tracks};
-@if(NVF_VEGAS_FRAME && !PREPASS_PIPELINE) import bevy_pbr::render::pbr_lighting::{nvf_crevice, nvf_lacquer};
+@if(NVF_VEGAS_FRAME && !PREPASS_PIPELINE) import bevy_pbr::render::pbr_lighting::{nvf_crevice, nvf_lacquer, nvf_vegas_sum};
 @if(NVF_VEGAS_FRAME && !PREPASS_PIPELINE) import bevy_pbr::light_probe::environment_map::nvf_mirror_round;
+@if(NVF_VEGAS_FRAME && !PREPASS_PIPELINE) import bevy_pbr::render::pbr_functions::winding_corrected_front_facing;
+@if(NVF_VEGAS_FRAME && !PREPASS_PIPELINE) import bevy_pbr::render::pbr_types::STANDARD_MATERIAL_FLAGS_DOUBLE_SIDED_BIT;
 @if(NVF_VEGAS_FRAME && VERTEX_UVS_A && !PREPASS_PIPELINE) import nvf_assets::terrain_pbr::{vegas_drops, vegas_drop_lens};
 @if(NVF_VEGAS_FAR_LAND && NVF_VEGAS_FRAME && VERTEX_UVS_A && !PREPASS_PIPELINE) import nvf_assets::terrain_pbr::vegas_far_land;
 @if(NVF_VEGAS_FRAME && !PREPASS_PIPELINE) import nvf_assets::vegas_marks::{vegas_weathered, vegas_prints, vegas_bloodied, vegas_hands, vegas_gear};
@@ -1391,6 +1393,13 @@ fn nif_fragment(
     @if(NVF_VEGAS_MATERIALS && NVF_PHYSICAL_PBR && !PREPASS_PIPELINE && !BLEND_MULTIPLY) if surface.emissive_rule.w < 0.5 && surface.terrain.y > 0.5 {
         let rule = u32(surface.terrain.y);
         var mask_source = rule & 3u;
+        // The game and Vegas Shaders light both faces by the normals as they were made, which on leaves and dead
+        // grass look out of the plant whichever face is seen. Turned round for the back, as Bevy has them, they
+        // looked through it to the sun: half the leaves on the shaded side were white.
+        @if(NVF_VEGAS_FRAME) if (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_DOUBLE_SIDED_BIT) != 0u && !winding_corrected_front_facing(pbr_input.flags, is_front) {
+            pbr_input.N = -pbr_input.N;
+            pbr_input.world_normal = -pbr_input.world_normal;
+        }
         // The menu's say over the classes and the maps (`PBR.MaterialRules`, `PBR.Rmaos`).
         @if(NVF_VEGAS_FRAME) if mask_source == 3u && vegas_val(vv::MAPS_ON) * vegas_val(vv::MAPS_LIVE) < 0.5 { mask_source = 0u; }
         @if(NVF_VEGAS_FRAME) let classes = vegas_val(vv::RULES_ON) > 0.5;
@@ -1503,6 +1512,16 @@ fn nif_fragment(
         pbr_input.material.perceptual_roughness = sqrt(saturate(r * r + min(0.045, 0.08 * n_var)));
         pbr_input.material.reflectance = vec3(sqrt(f0 / 0.16));
         pbr_input.material.metallic = metal;
+        @if(NVF_VEGAS_FRAME) {
+            // Its light by Vegas Shaders' own sum (pbr_lighting.wesl `nvf_vegas_shine`): without a highlight where the
+            // shape's flags ask for none, but on polished classes (Object.hlsl `ObjectRuleSpecBit`) and in the wet.
+            let polished = has_range && reflections >= 0.5 && rule_smooth <= 0.5;
+            nvf_vegas_sum = select(1.0, 2.0, mask_source == 2u && !polished && globals.vegas.wet.x + globals.vegas.wet.y <= 0.001);
+            // The sky is not mirrored in what is rough; there it lies only in what a `_rmaos` map says shines.
+            if mask_source != 3u {
+                pbr_input.specular_occlusion *= mix(select(1.0 - smoothstep(0.5, 0.8, r), 0.0, nvf_vegas_sum > 1.5), 1.0, metal);
+            }
+        }
         // A metal reflects its surroundings at 0.75 of the class's share; every other surface
         // keeps the engine's.
         pbr_input.specular_occlusion = pbr_input.specular_occlusion * mix(1.0, min(metal_look.z * reflections, 4.0), metal);

@@ -50,9 +50,21 @@ default. Needs Physical lighting; both are read at the start. For a test run:
 
 ### What it does
 
-NVForever's Physical lighting and Vegas Shaders' "PBR v2" use the same light maths (GGX with
-height-correlated Smith masking and an energy-keeping diffuse). What differs is how each reads the
-game's 2010 textures, which know nothing of metal or roughness. That reading is what is ported:
+NVForever's Physical lighting and Vegas Shaders' "PBR v2" both use GGX. They differ at a low angle: there
+Vegas Shaders lets a rough surface shine only as much as its smoothness leaves over (`PBR_ROUGH_F90`),
+masks the highlight as Karis has it (`SmithCorrelated` 0), spreads the rest evenly (Lambert), and gives a
+shape whose flags ask for no highlight none at all. `nvf_vegas_sum` in the vendored `pbr_lighting.wesl`
+does the same for what the port's materials reach, the landscape and the distant land and objects. Until
+2026-12-27 they kept the engine's own sum, up to twenty times brighter toward a low sun: trees and bare
+ground were white (`vegas_gpu_bare_trees_are_not_white_against_the_sun`). What is rough mirrors no sky
+either, there as here.
+
+Both sides of a two-sided shape are lit by its normals as they were made, as in the game and in Vegas Shaders;
+Bevy turns them round on the back. Leaves have normals that look out of the plant whichever side shows, so
+that turn had every other leaf on a plant's shaded side facing the sun behind it (`nif_material.wesl`).
+
+They also differ in how each reads the game's 2010 textures, which know nothing of metal or roughness.
+That reading is ported too:
 
 | Step | Vegas Shaders | Here |
 |---|---|---|
@@ -67,9 +79,9 @@ which only authored material sets used, and those keep it. With the row off the 
 shader def is absent and every pipeline is the one it was.
 
 It takes the place of Physical lighting's leather/cloth/metal classes and dry desert calibration
-on the shapes it reaches. It reaches opaque and cut-out objects, armour and weapons without a
-material pack's set. Skin, eyes, hair, blended glass, grass, trees, water and distant
-buildings keep the engine's look.
+on the shapes it reaches. It reaches opaque and cut-out objects (blended cut-outs too, as the cards of many
+trees are), armour and weapons without a material pack's set. Distant objects are one plain rough class
+without a highlight. Skin, eyes, hair, blended glass, grass, SpeedTree trees and water keep the engine's look.
 
 A `VegasShaders.materials.txt` in the NVForever home replaces the built-in table; unreadable lines
 are skipped and the first 12 errors are reported at startup. Unreadable or classless overrides fall back to the built-in table.
@@ -138,7 +150,7 @@ as there.
 
 NVForever already has its own parallax with self-shadows, height blending, anti-tiling, and large-scale
 variation, and those stay (wet ground: section 5). A normal map without an alpha counts as no highlight. The
-distant land keeps the engine's look but for that page. "Sky light by direction" (`nvf_sky_way`) turns
+distant land is plain and rough, without a highlight, but for that page. "Sky light by direction" (`nvf_sky_way`) turns
 the way a surface looks for the sky's light between straight up and its own way, the land with a value
 of its own.
 
@@ -264,7 +276,11 @@ default, and act at once.
     the sun, plus half of what the weather itself asks for. Worked out along each line of sight, not in a
   3D grid. The sun's light in it is cut by the sun's shadow maps ("Shadows in the fog"). A layer near
   the ground, haze round lamps, thicker fog in valleys and the two older formulas are on its page. On a
-  clear noon it shows only far away.
+  clear noon it shows only far away. How far is measured by the game's own far plane outdoors, 353,840
+  units (from a log of Vegas Shaders 1.1.8 in the game). The glow round the sun is by the weather's own Sun
+  Glare, about a fifth, and a quarter of that under clouds. Until 2026-12-27 it had neither, and the far
+  plane was the sky's depth, less than half as far: land toward the sun was washed out, and what stood
+  beyond that depth had no fog at all (`vegas_gpu_far_mountains_stand_in_the_fog`).
 - **Dust motes**: specks seen where a lamp's light falls, from the eight nearest lamps.
 - **Gun smoke** (`vegas_smoke.rs`): up to 32 puffs, a burst and a trail from the barrel per shot,
   lit by the sun, the room, its lamps and the flash. Beams, flames and energy weapons make none. The
@@ -456,8 +472,9 @@ Until 2026-12-27 grass had both, and was white wherever such a mod's sun fell on
 Checked against a log of Vegas Shaders 1.1.8 in the game (`the_sun_is_as_in_a_log_of_new_vegas`).
 
 The sky's dome is a mesh with a depth, 175,000 units off overhead and 350,000 at the horizon. What Vegas
-Shaders does where there is no depth has to be done from `SKY_DEPTH_FROM` on out here (`SKY_FROM` in the
-shaders): until 2026-12-26 the clouds shaded the dome's own faces, and the god rays found no open sky.
+Shaders does where there is no depth has to be done from the dome on out here (`sky_from.wesl`, nearly
+twice as far off at the horizon as overhead, for the farthest mountains stand between the two): until
+2026-12-26 the clouds shaded the dome's own faces, and the god rays found no open sky.
 The clouds are shown on the dome's own shape a quarter smaller, for a round one stuck out through its top.
 
 Until 2026-12-25 the port's Exposure was a factor on NVForever's own brightness, about half of this.

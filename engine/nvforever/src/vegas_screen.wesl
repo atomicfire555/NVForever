@@ -9,6 +9,7 @@
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 import bevy_render::globals::Globals;
 import nvf_assets::first_person_depth::unsqueeze;
+import nvf_assets::sky_from::sky_from;
 import nvf_assets::vegas_values as vv;
 
 @if(SUN_SHADOWS) import bevy_pbr::render::mesh_view_types::{Lights, DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT};
@@ -16,8 +17,8 @@ import nvf_assets::vegas_values as vv;
 struct Screen {
     // x: the storm, y: the rain, z: the snow, each 0..1; w: the near plane.
     amount: vec4<f32>,
-    // x, y: the projection's x and y scale; z: distance beyond which the depth is the sky
-    // dome's; w: seconds.
+    // x, y: the projection's x and y scale; z: how far off the game's picture ends, by which Vegas
+    // Shaders' fog measures; w: seconds.
     proj: vec4<f32>,
     // The view's right, up and back in the world; w: the eye.
     right: vec4<f32>,
@@ -318,7 +319,7 @@ fn fog(colour: vec3<f32>, eye: vec3<f32>, dir: vec3<f32>, far: f32, edge: bool, 
     }
     let classic = kind > 1.5;
     let end = s.proj.z;
-    let dome = far >= end;
+    let dome = far >= sky_from(dir.y);
     let outdoors = s.air[9].w > 0.5;
     let dist = min(far, end);
     let depth = dist / end;
@@ -361,7 +362,10 @@ fn fog(colour: vec3<f32>, eye: vec3<f32>, dir: vec3<f32>, far: f32, edge: bool, 
     // Toward a low sun it glows; rolled off where the picture is tone mapped already.
     let toward = dot(dir, s.sun.xyz) * 0.5 + 0.5;
     let low = 1.0 - saturate(s.sun.y);
-    var glow = s.fog_sun.rgb * s.sun.w * (pow(toward, s.air[5].z + 8.0 * depth) * low * low * 100.0 * s.air[9].z) * select(1.0, 0.0, dome && !classic);
+    // (By the weather's glare, and closer round the sun the farther off.)
+    let glare = s.air[9].x / (1.0 + 2.0 * density);
+    let gathers = mix(glare, max(2.0 * glare, 10.0), depth);
+    var glow = s.fog_sun.rgb * s.sun.w * (pow(toward, s.air[5].z + gathers) * low * low * 100.0 * s.air[9].z) * select(1.0, 0.0, dome && !classic);
     @if(SUN_SHADOWS) if outdoors && val(vv::FOG_SHADOW) > 0.0 && max(glow.r, max(glow.g, glow.b)) > 1.0e-4 {
         glow *= mix(1.0, sunlit(eye, dir, dist, pixel), val(vv::FOG_SHADOW));
     }
@@ -751,13 +755,14 @@ fn layers(eye: vec3<f32>, dir: vec3<f32>, far: f32, count: i32, step: f32, tall:
 }
 
 // Whether the sky shows right beside this bit of land.
-fn near_edge(px: vec2<i32>, ray_len: f32, far: f32) -> bool {
+fn near_edge(px: vec2<i32>, ray_len: f32, far: f32, up: f32) -> bool {
     var edge = false;
-    if s.air[5].w > 0.0 && far < s.proj.z {
+    let sky = sky_from(up);
+    if s.air[5].w > 0.0 && far < sky {
         let last = vec2<i32>(textureDimensions(depth)) - 1;
         for (var i = 0; i < 4; i += 1) {
             let beside = textureLoad(depth, clamp(px + vec2(select(-1, 1, (i & 1) != 0), select(-1, 1, i > 1)), vec2(0), last), 0);
-            edge = edge || s.amount.w * ray_len >= beside * s.proj.z;
+            edge = edge || s.amount.w * ray_len >= beside * sky;
         }
     }
     return edge;
@@ -782,7 +787,7 @@ fn vegas_screen(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     }
     let one = max(s.fog_sun.w, 1.0e-6);
     let eye = vec3(s.right.w, s.up.w, s.back.w);
-    return vec4(fog(src.rgb / one, eye, ray / ray_len, far, near_edge(px, ray_len, far), floor(in.position.xy)) * one, src.a);
+    return vec4(fog(src.rgb / one, eye, ray / ray_len, far, near_edge(px, ray_len, far, ray.y / ray_len), floor(in.position.xy)) * one, src.a);
 }
 
 @if(!EARLY) @fragment
@@ -830,7 +835,7 @@ fn vegas_screen(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         colour = flash_bounce(colour, eye + dir * far);
     }
     if s.fog.x > 0.0 && s.horizon.w <= 0.0 {
-        colour = fog(colour, eye, dir, far, near_edge(px, ray_len, far), floor(in.position.xy));
+        colour = fog(colour, eye, dir, far, near_edge(px, ray_len, far, dir.y), floor(in.position.xy));
     }
     if s.motes.x > 0.0 && (s.motes.z > 0.0 || val(vv::MOTES_SUN) * s.sun.w > 0.0) {
         colour += motes(dir, far);

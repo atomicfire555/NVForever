@@ -11,6 +11,7 @@
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 import bevy_render::globals::Globals;
 import nvf_assets::first_person_depth::unsqueeze;
+import nvf_assets::sky_from::sky_from;
 import nvf_assets::vegas_values as vv;
 
 struct Finish {
@@ -82,15 +83,14 @@ fn luma(c: vec3<f32>) -> f32 {
     return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
-// From here on out it is the sky: its dome is a mesh with a depth of its own (sky.rs `SKY_DEPTH_FROM`).
-@if(AIR || MASK || LENS || GRADE) const SKY_FROM: f32 = 157500.0;
-
 // The depth at a place of the picture; 0 for the sky.
 @if(AIR || MASK || LENS || GRADE) fn depth_at(uv: vec2<f32>) -> f32 {
     let size = vec2<f32>(textureDimensions(depth));
     let d = unsqueeze(textureLoad(depth, vec2<i32>(clamp(uv * size, vec2(0.0), size - 1.0)), 0));
-    let away = f.proj.z * length(vec3((uv * 2.0 - 1.0) / f.proj.xy, 1.0));
-    return select(d, 0.0, away >= SKY_FROM * d);
+    let way = vec3((uv.x * 2.0 - 1.0) / f.proj.x, (1.0 - uv.y * 2.0) / f.proj.y, -1.0);
+    let long = length(way);
+    let up = (f.right.y * way.x + f.up.y * way.y + f.back.y * way.z) / long;
+    return select(d, 0.0, f.proj.z * long >= sky_from(up) * d);
 }
 
 // The way a place of the picture looks, not of unit length: one unit deep.

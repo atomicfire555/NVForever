@@ -911,13 +911,18 @@ pub(crate) fn physical_unauthored_roughness(
 }
 
 /// A shape's packed Vegas Shaders class (`crate::vegas_materials`), 0 where the switch leaves the
-/// engine's own shading: skin, eyes, hair, unlit, refracting, blended and distant shapes.
+/// engine's own shading: skin, eyes, hair, unlit, refracting and blended shapes. Distant ones are plain and rough.
+/// A blended cut-out has its class too: many trees and shrubs are such cards (blended and alpha-tested, no reflection).
 /// `masked`: its normal map's alpha is a highlight mask ([`specular`]).
 fn vegas_rule(props: &Props, diffuse: Option<&str>, alpha_mode: AlphaMode, masked: bool) -> f32 {
     use crate::vegas_materials::{rule, Mask, Signals};
     let Some(diffuse) = diffuse.filter(|p| !p.is_empty()) else { return 0.0 };
-    if props.skin || props.eye || props.hair || props.unlit || props.refraction.is_some() || props.lod_building || !matches!(alpha_mode, AlphaMode::Opaque | AlphaMode::Mask(_)) {
+    let card = matches!(alpha_mode, AlphaMode::Blend) && props.env.is_none() && !props.decal && props.alpha.is_some_and(|(flags, _)| flags & 0x200 != 0);
+    if props.skin || props.eye || props.hair || props.unlit || props.refraction.is_some() || !(card || matches!(alpha_mode, AlphaMode::Opaque | AlphaMode::Mask(_))) {
         return 0.0;
+    }
+    if props.lod_building {
+        return crate::vegas_materials::far_rule();
     }
     let luma = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
     let signals = Signals {
@@ -2656,14 +2661,20 @@ mod tests {
         assert_eq!(vegas_rule(&p, gun, AlphaMode::Opaque, false) as u32 & 3, 1);
         assert_eq!(vegas_rule(&Props::default(), gun, AlphaMode::Opaque, true) as u32 & 3, 2);
         assert_eq!(vegas_rule(&p, gun, AlphaMode::Blend, true), 0.0);
+        // A blended cut-out, as the cards of many trees are, is of its class like any other; dirt drawn on a wall is not.
+        let card = Props { alpha: Some((0x12ED, 0)), ..p.clone() };
+        assert_eq!(vegas_rule(&card, gun, AlphaMode::Blend, true), lit);
+        assert_eq!(vegas_rule(&Props { decal: true, ..card.clone() }, gun, AlphaMode::Blend, true), 0.0);
+        assert_eq!(vegas_rule(&Props { alpha: Some((0x00ED, 0)), ..card }, gun, AlphaMode::Blend, true), 0.0);
         assert_eq!(vegas_rule(&p, None, AlphaMode::Opaque, true), 0.0);
         for excluded in [
             Props { hair: true, ..p.clone() }, Props { eye: true, ..p.clone() },
             Props { skin: true, ..p.clone() }, Props { unlit: true, ..p.clone() },
-            Props { lod_building: true, ..p },
         ] {
             assert_eq!(vegas_rule(&excluded, gun, AlphaMode::Opaque, true), 0.0);
         }
+        // What stands far off is plain, whatever its flags say.
+        assert_eq!(vegas_rule(&Props { lod_building: true, ..p }, gun, AlphaMode::Opaque, true), crate::vegas_materials::far_rule());
     }
 
     struct NoTextures;

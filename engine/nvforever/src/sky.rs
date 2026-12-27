@@ -75,6 +75,12 @@ const SKY_INNER: f32 = 0.5 * DOME_RADIUS;
 /// and in the depth prepass); nothing of the world is drawn this far (sun shafts,
 /// `shafts.rs`).
 pub const SKY_DEPTH_FROM: f32 = 0.9 * SKY_INNER;
+/// How far off the sky begins along a way that rises by `up` (sky_from.wesl, the same): the dome is twice as far off
+/// at the horizon as overhead, and some of the distant land stands beyond [`SKY_DEPTH_FROM`] there.
+#[cfg(test)]
+pub(crate) fn sky_from(up: f32) -> f32 {
+    2.0 * SKY_DEPTH_FROM / ((1.0 - up * up).max(0.0).sqrt() + 2.0 * up.abs())
+}
 /// Distance of the sun and moon discs and the sun's size [hypothesis: about 4 degrees
 /// across].
 pub(crate) const SUN_DISTANCE: f32 = 0.8 * SKY_INNER;
@@ -2964,6 +2970,14 @@ impl SkyState {
             }
         }
         col.to_array()
+    }
+
+    /// The weather's Sun Glare as a share of the most a record can hold (its byte over 255), eased between two
+    /// weathers: how strongly Vegas Shaders' fog glows round the sun (`TESR_FogData.z`).
+    pub(crate) fn sun_glare(&self) -> f32 {
+        let of = |w: &Weather| w.glare_scale() * 54.0 / 255.0;
+        let now = of(&self.weather);
+        self.look.prev.as_ref().map_or(now, |p| of(p) + (now - of(p)) * self.look.fade)
     }
 
     /// How daylight changes the sky's display colours now (see [`SkyLight`]).
