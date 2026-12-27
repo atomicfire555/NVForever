@@ -40,8 +40,11 @@
 //!   While the player is in a conversation no other line is drawn: the actors' lines to
 //!   each other stay in the log only [owner's playtest list 5, item 74:
 //!   Joe Cobb's line to Trudy over the player's conversation with her].
+//!   With the mod Floating Subtitles installed they are drawn over the speakers' heads
+//!   instead (`crate::floating_subtitles`).
 
 use crate::sim::RefNames as _;
+use crate::floating_subtitles::FloatLine;
 use crate::interface::{amber, bc_supported, plain_font, u, Face};
 use crate::message_menu::{MessagePanel, PanelView};
 use crate::script::{ScriptState, MENU_MESSAGE};
@@ -336,11 +339,18 @@ pub(crate) fn hud_subtitle_texts(hud: &ScriptHud, game: &fnv_game::Game<'_>, sim
     subtitles(hud, game, sim, player).on_screen
 }
 
+/// The lines drawn over their speakers' heads instead (`crate::floating_subtitles`), while
+/// that mod is installed.
+pub(crate) fn floating_lines(hud: &ScriptHud, game: &fnv_game::Game<'_>, sim: &SimState, player: Option<&crate::player::Player>) -> Vec<FloatLine> {
+    subtitles(hud, game, sim, player).floating
+}
+
 fn subtitles(hud: &ScriptHud, g: &fnv_game::Game<'_>, sim: &SimState, player: Option<&crate::player::Player>) -> Subtitles {
     let t0 = crate::hud_probe::start();
     crate::hud_probe::add(crate::hud_probe::K::SubCalls, 1);
     let mut subs = Vec::new();
     let mut on_screen = Vec::new();
+    let mut floating = Vec::new();
     // In a conversation with the player only the dialogue menu's own line is on screen.
     let talking = g.dialogue.is_some();
     let mut wheel = None;
@@ -398,15 +408,24 @@ fn subtitles(hud: &ScriptHud, g: &fnv_game::Game<'_>, sim: &SimState, player: Op
             // name the data or a script gives it, never its Editor ID: a nameless speaker
             // (TTW's `MQ05PipeSpeakerActivator`, a talking activator with no FULL, #9497)
             // is drawn without a name.
-            let named = if g.tweaks.subtitle_names { sim.ref_shown_name(Some(g), s.speaker.0) } else { None };
-            on_screen.push(match named {
+            let floats = crate::floating_subtitles::active();
+            let names = if floats { crate::floating_subtitles::names() } else { g.tweaks.subtitle_names };
+            let named = if names { sim.ref_shown_name(Some(g), s.speaker.0) } else { None };
+            let words = match named {
                 Some(name) => {
                     crate::hud_probe::add(crate::hud_probe::K::SubStrings, 1);
                     crate::hud_probe::add(crate::hud_probe::K::SubBytes, (name.len() + 2 + text.len()) as u64);
                     format!("{name}: {text}")
                 }
                 None => text,
-            });
+            };
+            if floats {
+                let place = s.place();
+                let here = player.is_none_or(|p| crate::voice::hearing(sim, p, place).is_some());
+                floating.push(FloatLine { speaker: s.speaker.0, place: place.0, text: words, centred: s.two_d || !here });
+            } else {
+                on_screen.push(words);
+            }
         }
     }
     // The response being said in the conversation with the player: drawn by the dialogue
@@ -422,7 +441,7 @@ fn subtitles(hud: &ScriptHud, g: &fnv_game::Game<'_>, sim: &SimState, player: Op
         crate::hud_probe::add(crate::hud_probe::K::SubBytes, (subs[before..].iter().map(String::len).sum::<usize>() + logged.len()) as u64);
     }
     crate::hud_probe::time(crate::hud_probe::K::SubNs, t0);
-    Subtitles { logged, on_screen, wheel }
+    Subtitles { logged, on_screen, floating, wheel }
 }
 
 /// The subtitles: all of them for the log ("Speaker: text"), those drawn here for the
@@ -431,6 +450,7 @@ fn subtitles(hud: &ScriptHud, g: &fnv_game::Game<'_>, sim: &SimState, player: Op
 struct Subtitles {
     logged: String,
     on_screen: Vec<String>,
+    floating: Vec<FloatLine>,
     wheel: Option<String>,
 }
 
@@ -606,7 +626,7 @@ mod tests {
     #[test]
     fn subtitle_log_reports_clearing_once_after_the_line() {
         let empty = Subtitles::default();
-        let speaking = Subtitles { logged: "Speaker: synthetic line".into(), on_screen: vec!["synthetic line".into()], wheel: None };
+        let speaking = Subtitles { logged: "Speaker: synthetic line".into(), on_screen: vec!["synthetic line".into()], ..Default::default() };
         assert_eq!(empty.log_change(&empty), None);
         assert_eq!(speaking.log_change(&empty).as_deref(), Some("subtitle: Speaker: synthetic line"));
         assert_eq!(speaking.log_change(&speaking), None);

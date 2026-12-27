@@ -8,10 +8,14 @@
 //!
 //! A player whose puppet has no head bone yet (not drawn, still loading) is left out: its
 //! tag stands over its feet as before (`world_marks::HEAD_HEIGHT`).
+//!
+//! And the heads of the actors saying a line, for the subtitles over them
+//! (`nvf_play::floating_subtitles`), only while those are on.
 
 use bevy::prelude::*;
 use nvf_play::coop_social::SocialMates;
 use nvf_play::emotes::MateHeads;
+use nvf_play::floating_subtitles::SpeakerHeads;
 use std::collections::HashMap;
 
 use crate::limbs::ActorRig;
@@ -20,7 +24,7 @@ pub struct MateHeadsPlugin;
 
 impl Plugin for MateHeadsPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, track);
+        app.add_systems(Update, (track, speakers));
         if std::env::var_os("NVF_PLAY_TEST_MARKS_LOG").is_some() {
             app.add_systems(Update, trace_bodies);
         }
@@ -74,6 +78,25 @@ fn track(mates: Option<Res<SocialMates>>, rigs: Query<&ActorRig>, globals: Query
         let g = nvf_play::space::to_game(crate::knockouts::bone(rig, &globals, "Bip01 Head")?);
         Some([g[0], g[1], g[2]])
     });
+    if heads.0 != want {
+        heads.0 = want;
+    }
+}
+
+/// The drawn heads of the actors saying a line now, for the subtitles over them.
+fn speakers(script: Option<Res<nvf_play::script::ScriptState>>, rigs: Query<&ActorRig>, globals: Query<&GlobalTransform>, heads: Option<ResMut<SpeakerHeads>>) {
+    let Some(mut heads) = heads else { return };
+    let speech = script.as_deref().and_then(|s| s.rt.as_ref()).filter(|_| nvf_play::floating_subtitles::active()).map(|rt| &rt.game.speech);
+    let want: HashMap<u32, [f32; 3]> = speech
+        .into_iter()
+        .flatten()
+        .filter_map(|s| {
+            let who = s.speaker.0;
+            let rig = rigs.iter().find(|r| r.reference == who)?;
+            let g = nvf_play::space::to_game(crate::knockouts::bone(rig, &globals, "Bip01 Head")?);
+            Some((who, [g[0], g[1], g[2]]))
+        })
+        .collect();
     if heads.0 != want {
         heads.0 = want;
     }

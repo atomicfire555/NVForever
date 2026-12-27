@@ -200,6 +200,20 @@ pub const GET_USED_ITEM_LEVEL: u16 = 258;
 /// `0x111A` (#3617).
 pub const IS_HORSE_STOLEN: u16 = 282;
 
+/// IsRidingHorse and IsPlayersLastRiddenHorse, like [`IS_HORSE_STOLEN`] left from the
+/// engine's earlier game and without a page in the script catalogue [documented: xEdit
+/// wbCTDAFunctions, "Index: 327; Name: 'IsRidingHorse'" and "Index: 339; Name:
+/// 'IsPlayersLastRiddenHorse'"; observed: a modded install's conditions reached 327 as
+/// `0x1147` 583 times in one session].
+pub const IS_RIDING_HORSE: u16 = 327;
+pub const IS_PLAYERS_LAST_RIDDEN_HORSE: u16 = 339;
+
+/// The condition indices about horses, which New Vegas has none of: all read 0
+/// [hypothesis, as [`IS_HORSE_STOLEN`]'s].
+pub fn is_horse_function(function: u16) -> bool {
+    matches!(function, IS_HORSE_STOLEN | IS_RIDING_HORSE | IS_PLAYERS_LAST_RIDDEN_HORSE)
+}
+
 /// Whether condition index `function` is answered without a registered script function
 /// (`Game::condition_value`): IsLastIdlePlayed, the VATS area functions, the three
 /// extender aliases below, IsGreetingPlayer and GetUsedItemLevel. `fnvtool script stubs`
@@ -207,7 +221,8 @@ pub const IS_HORSE_STOLEN: u16 = 282;
 pub fn answered_without_opcode(function: u16) -> bool {
     function == crate::idles::IS_LAST_IDLE_PLAYED
         || crate::vats::is_area_function(function)
-        || matches!(function, IS_GREETING_PLAYER | GET_USED_ITEM_LEVEL | IS_HORSE_STOLEN | IS_PLAYER_SWIMMING | GET_PERK_RANK | GET_PC_USING_IRON_SIGHTS)
+        || is_horse_function(function)
+        || matches!(function, IS_GREETING_PLAYER | GET_USED_ITEM_LEVEL | IS_PLAYER_SWIMMING | GET_PERK_RANK | GET_PC_USING_IRON_SIGHTS)
 }
 
 /// Condition indices are the existing observed command opcodes minus 0x1000.

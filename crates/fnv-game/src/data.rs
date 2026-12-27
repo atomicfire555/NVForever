@@ -6,6 +6,7 @@
 use crate::cond::{self, Condition, ParamTypes};
 use crate::quest::{Objective, QuestDef, StageEntry, Target};
 use fnv_esm::decode::{decode_sub, DecodeCtx};
+use fnv_esm::raw::record_flags;
 use fnv_esm::schema::TypeDef;
 use fnv_esm::{LoadOrder, Record, Schema};
 use fnv_script::unit::{read_record, ReadIssues, ScriptUnit, UnitOwner, VarType};
@@ -2584,13 +2585,16 @@ impl GameData {
                         }
                     }
                     b"INFO" => {
-                        let mut info = r.info.unwrap_or_default();
-                        let unit = |end| {
-                            unit_of.get(&UnitOwner::Info { form: id.0, end }).copied().filter(|&u| units[u].unit.has_scda)
-                        };
-                        info.begin = unit(false);
-                        info.end = unit(true);
-                        d.infos.insert(id, info);
+                        // None: the line is deleted, or could not be read. An empty line in
+                        // its place would have no conditions and pass for every speaker.
+                        if let Some(mut info) = r.info {
+                            let unit = |end| {
+                                unit_of.get(&UnitOwner::Info { form: id.0, end }).copied().filter(|&u| units[u].unit.has_scda)
+                            };
+                            info.begin = unit(false);
+                            info.end = unit(true);
+                            d.infos.insert(id, info);
+                        }
                     }
                     b"REFR" => {
                         if let Some(&u) = unit_of.get(&UnitOwner::Patrol { form: id.0 }).filter(|&&u| units[u].unit.has_scda) {
@@ -4054,6 +4058,14 @@ fn read_one(lo: &LoadOrder, schema: &Schema, types: &ParamTypes, g: u32, pi: usi
         }
     };
     match &sig {
+        // A line or a topic whose winning record is flagged Deleted is not in the game: a
+        // plugin deletes another's line this way, and the record it leaves need hold no
+        // conditions and no text, which read as a line would be one that everybody says
+        // [documented: xEdit, record flag 0x20 "Deleted"; hypothesis: the original passes a
+        // deleted line over; docs/spec-notes/dialogue.md §2 "Deleted lines and topics"].
+        b"INFO" | b"DIAL" if r.header.flags & record_flags::DELETED != 0 => {
+            out.issues.note("dialogue deleted by a plugin", || format!("0x{g:08X}"));
+        }
         b"QUST" => {
             let mut q = QuestDef { form: FormId(g), edid: out.edid.clone(), script: out.script, ..Default::default() };
             // Where the next CTDA belongs.

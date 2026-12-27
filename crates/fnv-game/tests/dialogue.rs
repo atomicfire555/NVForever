@@ -22,6 +22,8 @@ mod itr_dialogue_text;
 mod sonic_emitter_scene;
 #[path = "dialogue/chosen_topic_chain.rs"]
 mod chosen_topic_chain;
+#[path = "dialogue/deleted_lines.rs"]
+mod deleted_lines;
 #[path = "dialogue/pilot_voice.rs"]
 mod pilot_voice;
 #[path = "dialogue/unsaid_say_to.rs"]

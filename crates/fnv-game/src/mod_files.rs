@@ -924,6 +924,19 @@ impl ModFiles {
         map
     }
 
+    /// A Data file's text wherever the game sees it (this session's write, the read roots,
+    /// a Mod Organizer 2 mod folder, an archive), each part of the path in any case.
+    pub fn data_text(&self, rel: &str) -> Option<String> {
+        self.read_plugin_ini(rel)
+    }
+
+    /// Changes whenever a mod's file may have: this session's writes, the read roots and
+    /// NVForever's writes to disk ([`files_revision`]).
+    pub fn files_stamp(&self) -> (u64, u64, u64) {
+        let (roots, disk) = files_revision();
+        (self.generation, roots, disk)
+    }
+
     /// [`ModFiles::read_root`] for the other files of the crate.
     pub fn read_root_text(&self, rel: &str) -> Option<String> {
         self.read_root(rel)

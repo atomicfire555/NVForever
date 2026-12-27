@@ -188,6 +188,17 @@ Category:Dialogue for the meanings]:
 | 0x1000 | Low Intelligence | said to a dim player only (Intelligence at or below `iDialogueDummySpeakThisIntOrBelow`, 3 [observed]) since 2026-10-25 [hypothesis: the lines' acting notes say "{Dummy}", "realizing the player is not very smart", observed] | 33 |
 | 0x2000 | High Intelligence | said only to a player who is not dim, as above [hypothesis: their acting notes say "{Non-Dummy}", observed] | 22 |
 
+**Deleted lines and topics.** A line or a topic whose winning record carries the header
+flag 0x20 (Deleted) [documented: xEdit record flags] is not in the game: nobody says it,
+and a topic whose lines are all gone is not offered [hypothesis: the original passes it
+over]. The record a plugin leaves of a line it deletes may have no subrecords at all, so
+no conditions, no fixed speaker and no text. Read as a line it would be sayable by
+everybody and say nothing, which is what a player's install showed of INFO 0x00164AFF, a
+line only Dr. Usanagi says in the masters [observed: issue #9479: another actor offered it
+and nothing was said after it was chosen; hypothesis: that the mod there deletes the line,
+since its plugin was not at hand]. A line whose record cannot be read is left out the same
+way. None of the ten masters' records is deleted [observed: `fnvtool` inventory].
+
 ### 2.2 Counts [observed: the summary of `fnvtool dialogue lines`]
 
 - 28,896 lines (28,933 INFO records in the ten files; 37 are overridden). By the plugin
