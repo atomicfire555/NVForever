@@ -3683,7 +3683,7 @@ dependencies = [
 
 [[package]]
 name = "fnv-codemod-wit"
-version = "0.10.1"
+version = "0.10.2"
 dependencies = [
  "wasmtime",
 ]
@@ -3737,7 +3737,7 @@ dependencies = [
 
 [[package]]
 name = "fnv-extender"
-version = "0.10.1"
+version = "0.10.2"
 dependencies = [
  "fnv-esm",
  "fnv-game",
@@ -3874,7 +3874,7 @@ dependencies = [
 
 [[package]]
 name = "fnv-save-convert"
-version = "0.10.1"
+version = "0.10.2"
 dependencies = [
  "fnv-extender",
  "fnv-game",
@@ -5865,7 +5865,7 @@ dependencies = [
 
 [[package]]
 name = "nvf-base"
-version = "0.10.1"
+version = "0.10.2"
 dependencies = [
  "bevy",
  "fnv-esm",
@@ -6032,7 +6032,7 @@ dependencies = [
 
 [[package]]
 name = "nvf-shader-types"
-version = "0.10.1"
+version = "0.10.2"
 dependencies = [
  "bevy",
 ]
@@ -6058,7 +6058,7 @@ dependencies = [
 
 [[package]]
 name = "nvf-tool-kit"
-version = "0.10.1"
+version = "0.10.2"
 dependencies = [
  "bevy",
  "bevy_egui",

@@ -1112,14 +1112,10 @@ pub(crate) fn settings_text_at_start() -> Option<String> {
     std::fs::read_to_string(settings_path_at_start()?).ok()
 }
 
-fn settings_path_at_start() -> Option<std::path::PathBuf> {
+/// Where that INI is, there or not. None in a run a test aid drives.
+pub(crate) fn settings_path_at_start() -> Option<std::path::PathBuf> {
     // Unattended: a test aid drives this run (as nvf_play's test_aid::Unattended); a benchmark
     // reading the stored rows is not, though its driver sets a measuring aid in it.
-    std::fs::read_to_string(settings_file_at_start()?).ok()
-}
-
-/// Where that INI is, there or not. None in a run a test aid drives.
-pub(crate) fn settings_file_at_start() -> Option<std::path::PathBuf> {
     let unattended = !BENCHMARK_READS_INI.load(std::sync::atomic::Ordering::Relaxed) && std::env::vars_os().any(|(k, _)| k.to_str().is_some_and(nvf_play::drives_run));
     nvf_play::settings::SettingsFile::for_run(unattended).0
 }

@@ -2,8 +2,7 @@
 //! nvf-assets vegas_materials.rs; docs/design/vegas-shaders.md): it compiles wherever the game may
 //! give it the def, and a shape without the def composes to the same module as before.
 
-mod support;
-use support::Compiler;
+use crate::support::Compiler;
 
 /// Every kind of object pipeline the def reaches: opaque and cut-out, held in the hand, plus
 /// the terrain blend, the reflection cube and ambient occlusion. The harness supplies UVs.
@@ -89,7 +88,7 @@ fn declarations(wgsl: &str) -> Vec<&str> {
 /// The def acts only under Physical lighting, and takes the desert calibration's place there.
 #[test]
 fn the_def_changes_nothing_without_physical_lighting() {
-    let size = |c: &support::Compiled| c.module.functions.iter().map(|(_, f)| f.expressions.len()).sum::<usize>();
+    let size = |c: &crate::support::Compiled| c.module.functions.iter().map(|(_, f)| f.expressions.len()).sum::<usize>();
     let mut plain = Compiler::with_ambient_occlusion_hook();
     let (off, on) = (plain.compile("nvf_assets/nif_material.wesl", &[]), plain.compile("nvf_assets/nif_material.wesl", &["NVF_VEGAS_MATERIALS"]));
     let before = declarations(&off.wgsl);

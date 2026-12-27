@@ -1479,7 +1479,7 @@ dependencies = [
 
 [[package]]
 name = "fnv-codemod-wit"
-version = "0.10.1"
+version = "0.10.2"
 dependencies = [
  "wasmtime",
 ]
@@ -1536,7 +1536,7 @@ dependencies = [
 
 [[package]]
 name = "fnv-extender"
-version = "0.10.1"
+version = "0.10.2"
 dependencies = [
  "fnv-esm",
  "fnv-game",
@@ -1683,7 +1683,7 @@ dependencies = [
 
 [[package]]
 name = "fnv-save-convert"
-version = "0.10.1"
+version = "0.10.2"
 dependencies = [
  "fnv-esm",
  "fnv-extender",

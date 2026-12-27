@@ -2683,7 +2683,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // Vegas Shaders' look, on by itself at the port's first start (vegas_first.rs): a player's run, not
     // one whose command line says what is drawn.
     if play_settings && start_given.as_ref().is_some_and(|g| !g.win) {
-        if let Some(told) = vegas_first::at_start(settings::settings_file_at_start().as_deref()) {
+        if let Some(told) = vegas_first::at_start(settings::settings_path_at_start().as_deref()) {
             app.add_systems(Startup, move || match &told {
                 Ok(what) => info!("Vegas Shaders: {what}"),
                 Err(why) => warn!("Vegas Shaders: the look was not set at the start: {why}"),

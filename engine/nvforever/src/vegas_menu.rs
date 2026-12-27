@@ -18,8 +18,8 @@ use bevy_egui::{EguiContexts, EguiPrimaryContextPass};
 use nvf_assets::vegas_values::{said, Kind, Page, Turns, P, PAGES, WORDS};
 use nvf_play::bindings::{Control, ModeInput};
 use nvf_play::live_tool::LiveTool;
-use nvf_play::tool_kit::look::{faint, shade, BRIGHT, DIM, NORMAL};
-use nvf_play::tool_kit::theme::bold;
+use nvf_tool_kit::look::{faint, shade, BRIGHT, DIM, NORMAL};
+use nvf_tool_kit::theme::bold;
 
 /// The menu's name for `nvf_play::live_tool`.
 const WHO: &str = "Vegas Shaders menu";
@@ -748,7 +748,7 @@ impl Plugin for VegasMenuPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nvf_play::tool_kit::headless::{Headless, VIEW};
+    use nvf_tool_kit::headless::{Headless, VIEW};
 
     fn menu() -> VegasMenu {
         VegasMenu { open: true, rows: PAGES.iter().enumerate().map(|(i, _)| Row { on: i % 2 == 0, ..default() }).collect(), ..default() }
