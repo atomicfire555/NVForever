@@ -556,21 +556,26 @@ impl FontKit<'_> {
         let tiles: Vec<(TileId, bool)> = texts.tiles.iter().map(|t| (*t, texts.copied.contains(t))).collect();
         for (tile, copied) in tiles {
             let t = ui.tile(tile);
-            if late && !copied && t.origin != Origin::Injected {
+            let mod_file = matches!(t.origin, Origin::File { loose: true, .. });
+            if late && !copied && t.origin != Origin::Injected && !mod_file {
                 continue;
             }
             let Some(string) = t.get("string").map(Value::text) else { continue };
             let font = t.get("font").map_or(0.0, Value::num);
             // As its glyphs' zoom wraps it (`super::hud_mods`); the width stays the font's.
             let wrap = t.get("wrapwidth").map_or(0.0, Value::num) / fnv_ui::input::glyph_zoom(t);
-            // A clipped template row reads its label's height. An injected heading
-            // can use its own height to move across a clip border.
+            // A clipped template row or direct child of a clipped mod container (such as
+            // a quick-loot weight line read by its parent's layout) reads its label's
+            // height. A wrapped heading under a clipped ancestor (parent_clips == false,
+            // no_clip_above == false) still omits height so it does not cross the clip
+            // border [design].
             let clips = |parent| fnv_ui::input::clips_children(ui.tile(parent));
             let parent_clips = t.parent.is_some_and(clips);
             let no_clip_above = !std::iter::successors(t.parent, |&parent| ui.tile(parent).parent).any(clips);
             let measures_height = match t.origin {
                 Origin::Template => parent_clips,
                 Origin::Injected => no_clip_above,
+                Origin::File { loose: true, .. } => parent_clips || no_clip_above,
                 Origin::Code => copied && no_clip_above,
                 _ => false,
             };
@@ -594,7 +599,7 @@ impl FontKit<'_> {
             // Injected text, and template text measured unclipped, revert to an absent height when
             // an ancestor starts to clip (a row first measured under its parent's clip keeps it).
             // Check ownership before removal so even an equal script write survives.
-            if (t.origin == Origin::Injected || (t.origin == Origin::Template && !was_under_clip)) && !measures_height && height_write.is_some() {
+            if (t.origin == Origin::Injected || mod_file || (t.origin == Origin::Template && !was_under_clip)) && !measures_height && height_write.is_some() {
                 ui.remove_trait(tile, "height");
                 height_write = None;
             }
