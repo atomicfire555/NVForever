@@ -185,7 +185,7 @@ through the blades and round their edges) and the engine's general reflection re
 `grass.rs`): against a low sun they made whole fields white. The sun's highlight is Vegas Shaders' own,
 within 250 units (`tuft_shine`), and so are its normal maps. A tuft's vertex colour, dark at the roots, is on the
 sun's light alone (`nvf_round_share`), its own shade is a plain share of all light, and the image space's Grass
-Dimmer is on the sun.
+Dimmer is on the sun in place of its Sunlight Dimmer (section 19).
 
 **Blades** (`vegas_blades.rs`, the page 3D Grass, off to start with): the near grass as thousands of
 blades instead of pictures on cards. Vegas Shaders draws them with a compute shader of its own; here
@@ -293,7 +293,9 @@ draws the sky, the twilight and the glow round the moon. Those stay as they are.
 - **The path**: a circle that rises due east, stands 45 degrees over the south at midday and sets
   due west, from the middle of sunrise to the middle of sunset, as there. The dawn and dusk here are
   timed by the game's own sun, which is up from sunrise's begin to sunset's end: so below a sine of
-  0.08, where Vegas Shaders holds its light, the sun creeps up and down instead. The moon is opposite, as
+  0.08, where Vegas Shaders holds its light, the sun creeps up and down instead. The sky itself and the
+  disc in it take the sun where it would be without that (`sky_direction`, `PhysicalSunTrue` there): under the
+  horizon from the middle of sunset, and gone from the sky's colours some 40 minutes later. The moon is opposite, as
   before. What people can see in the dark goes by the game's own path (`real_sun_dir_game`).
 - **The balance** (`SkyState::light_balance`, in `physical_ibl::preset_scale`): the sky's light at
   0.6 under a clear midday sun and 0.75 under a full moon, less by cloud and rain.
@@ -447,6 +449,10 @@ Clouds do not darken the sky's light, as there. NVForever's eye adaptation rests
 The Sunlight Dimmer (`SkyState::sun_scale`) is 1.21 on a clear day in the base game and about 3 under
 some weather mods, which is what makes lit ground nearly white there. It is on surfaces alone: the effects,
 the sheen and the rays' mirrors take the weather's own sunlight (`undimmed`), as `TESR_SunColor` is.
+Nor is it on plants: grass has the image space's Grass Dimmer in its place, a plain number, and the leaves of
+trees its Tree Dimmer, decoded with their light (`plants` in `vegas_screen.rs`; `globals.vegas.air` y and w).
+Until 2026-12-27 grass had both, and was white wherever such a mod's sun fell on it
+(`vegas_gpu_grass_keeps_the_weathers_own_sunlight`).
 Checked against a log of Vegas Shaders 1.1.8 in the game (`the_sun_is_as_in_a_log_of_new_vegas`).
 
 The sky's dome is a mesh with a depth, 175,000 units off overhead and 350,000 at the horizon. What Vegas

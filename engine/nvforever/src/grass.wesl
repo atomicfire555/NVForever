@@ -454,12 +454,15 @@ fn fragment(
     @if(!PREPASS_PIPELINE && VISIBILITY_RANGE_DITHER) visibility_range_dither(in.position, in.visibility_range_dither);
     var pbr_input = pbr_input_from_standard_material(in, is_front);
     // The game's grass has its vertex colour, dark at the roots, on the sun's light alone: the light all round and
-    // the lamps' take only the plant's own shade (GRASS23x000TMS.pso). And the image space dims the sun on it.
+    // the lamps' take only the plant's own shade (GRASS23x000TMS.pso). And the image space's Grass Dimmer is on
+    // its sun in place of the one that everything else in the sun has (vegas_screen.rs `plants`).
     @if(NVF_VEGAS_FRAME && !PREPASS_PIPELINE) let dimmer = globals.vegas.air.y;
     @if(NVF_VEGAS_FRAME && !PREPASS_PIPELINE && GRASS_INSTANCED && VERTEX_COLORS) {
         let burnt = mix(1.0, CHARRED, saturate(burn_at(in.world_position.xyz) * 2.0));
-        nvf_round_share = vec3(burnt * saturate(length(in.world_normal))) / max(in.color.rgb * dimmer, vec3(0.02));
+        nvf_round_share = vec3(burnt * saturate(length(in.world_normal))) / max(in.color.rgb * dimmer, vec3(1.0e-4));
     }
+    // (A merged plant's shade is in its vertex colour, which so stays on all of its light.)
+    @if(NVF_VEGAS_FRAME && !PREPASS_PIPELINE && !(GRASS_INSTANCED && VERTEX_COLORS)) nvf_round_share = vec3(1.0 / max(dimmer, 1.0e-4));
     @if(NVF_VEGAS_FRAME && !PREPASS_PIPELINE) pbr_input.world_normal = normalize(pbr_input.world_normal);
     let cutoff = max(pbr_input.material.alpha_cutoff, 0.01);
     let alpha = pbr_input.material.base_color.a;

@@ -38,6 +38,7 @@ import bevy_render::globals::Globals;
 @if(NVF_VEGAS_FRAME) import nvf_assets::vegas_values as vv;
 @if(NVF_VEGAS_FRAME) import nvf_assets::vegas_wind::vegas_gust;
 @if(NVF_VEGAS_FRAME && !PREPASS_PIPELINE) import nvf_assets::vegas_marks::vegas_leaf_glow;
+@if(NVF_VEGAS_FRAME && !PREPASS_PIPELINE) import bevy_pbr::render::pbr_functions::nvf_round_share;
 // NVForever surface buffer, the general writer's encoding (#8634).
 @if(NVF_SURFACE_BUFFER && !PREPASS_PIPELINE) import nvf_assets::surface_buffer::{nvf_surface_0, nvf_surface_1, MARK_NONE, KIND_FOLIAGE};
 // The prepass view bind group holds the globals at binding 1 (the main pass at 11).
@@ -224,6 +225,15 @@ fn fragment(
         let centre = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(crown, 1.0)).xyz
             + rock(world_from_local, crown, tree_wind.wind, globals.time);
         pbr_input.nvf_crown = vec4<f32>(centre, tree_wind.crown.w * length(world_from_local[0].xyz));
+    }
+    // Vegas Shaders: leaves have the image space's Tree Dimmer on their sun in place of the one that everything
+    // else in the sun has (STLEAF001.vso `SunScale`; vegas_screen.rs `plants`).
+    @if(NVF_VEGAS_FRAME && !PREPASS_PIPELINE) {
+        let dimmer = max(globals.vegas.air.w, 1.0e-4);
+        pbr_input.material.base_color = vec4(pbr_input.material.base_color.rgb * dimmer, pbr_input.material.base_color.a);
+        nvf_round_share = vec3(1.0 / dimmer);
+        // Nothing shines on them there.
+        pbr_input.material.reflectance = vec3(0.0);
     }
     var out: FragmentOutput;
     out.color = apply_pbr_lighting(pbr_input);

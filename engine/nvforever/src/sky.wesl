@@ -51,7 +51,7 @@ struct SkyLight {
     // y sky saturation multiplier (1 unchanged).
     preset: vec4<f32>,
     // Vegas Shaders' sky (vegas_sky.rs `Look::packed`); look[8].w 1 while it draws.
-    look: array<vec4<f32>, 11>,
+    look: array<vec4<f32>, 12>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> sky: SkyLight;
@@ -69,10 +69,18 @@ fn live_sun_dir() -> vec3<f32> {
     return normalize(select(sky.sun_dir.xyz, smooth_sun.xyz, smooth_sun.w > 0.5));
 }
 
+// The sun as the sky shows it: Vegas Shaders' goes under the horizon while its light on things still lies low
+// (vegas_sun.rs `sky_direction`), moved on from where that was worked out as the light's own is.
+fn shown_sun_dir() -> vec3<f32> {
+    let sd = live_sun_dir();
+    let own = sky.look[11];
+    return select(sd, normalize(own.xyz + (sd - normalize(sky.sun_dir.xyz)) * own.w), sky.look[8].w > 0.5);
+}
+
 // A texture spread over the angular square of half-size atan(half_tan) around the sun
 // (as on a billboard facing the camera), added as colour × alpha.
 fn sun_texel(t: texture_2d<f32>, s: sampler, dir: vec3<f32>, half_tan: f32, disc: vec3<f32>) -> vec3<f32> {
-    let sd = live_sun_dir();
+    let sd = shown_sun_dir();
     let c = dot(dir, sd);
     if c <= 0.0 {
         return vec3(0.0);
@@ -418,7 +426,7 @@ fn lunar_scatter(dir: vec3<f32>, sd: vec3<f32>) -> vec3<f32> {
 
 // Vegas Shaders' sky toward `dir` (UNOFFICIAL port; vegas_sky.rs `Look`, whose `color` this is:
 // change one and change the other), `look`'s order that of `Look::packed`.
-fn vegas_sky(dir: vec3<f32>, sd: vec3<f32>) -> vec3<f32> {
+fn vegas_sky(dir: vec3<f32>, sd: vec3<f32>, moon: vec3<f32>) -> vec3<f32> {
     let k = vec3(0.2126, 0.7152, 0.0722);
     let up3 = dir.y * 0.5 + 0.5;
     let up = up3 * up3 * up3;
@@ -432,7 +440,7 @@ fn vegas_sky(dir: vec3<f32>, sd: vec3<f32>) -> vec3<f32> {
         c = mix(c, mix(phys, hue * dot(phys, k), sky.look[3].w), sky.look[4].w);
     }
     // The moon's light in the air (`TESR_MoonAtmo`), in place of the engine's `lunar_scatter`.
-    let mu = saturate(-dot(dir, sd));
+    let mu = saturate(dot(dir, moon));
     let g = 0.82;
     let mie = (1.0 - g * g) / pow(max(1.0 + g * g - 2.0 * g * mu, 1.0e-3), 1.5);
     let rayleigh = 0.22 * (1.0 + mu * mu) * (0.4 + 0.6 * pow(1.0 - saturate(dir.y), 3.0));
@@ -500,6 +508,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let clearness = sky.sun_dir.w;
     if clearness > 0.0 {
         let sd = live_sun_dir();
+        let sun_at = shown_sun_dir();
         let day_vis = smoothstep(-0.04, 0.25, sd.y);
         let phys_weight = smoothstep(0.10, 0.85, clearness);
         var out: FragmentOutput;
@@ -526,13 +535,13 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             let weather_sky = scaled_base * mix(0.45, 1.35, day_vis);
             var sky_rad = mix(weather_sky, phys_sky, phys_weight);
             if sky.look[8].w > 0.5 {
-                sky_rad = vegas_sky(dir, sd);
+                sky_rad = vegas_sky(dir, sun_at, -sd);
             }
             sky_rad += sky.glow.rgb;
             let sun_tex = sun_texel(sun_texture, sun_sampler, dir, sky.sun.w, sky.disc.xyz);
             let glare_tex = sun_texel(glare_texture, sun_sampler, dir, sky.glare.w, vec3(0.0));
             let glares = 1.1 * select(1.0, sky.look[8].y, sky.look[8].w > 0.5);
-            let disc_core = smoothstep(0.99978, 0.99993, dot(dir, sd)) * 18.0;
+            let disc_core = smoothstep(0.99978, 0.99993, dot(dir, sun_at)) * 18.0;
             sky_rad += sky.sun.rgb * (sun_tex * 2.4 + vec3<f32>(disc_core)) + sky.glare.rgb * glare_tex * glares;
             // Night sky detail: the moon's glow, drawn with the sun's disc and glare as in the
             // display-value path. Linear light added to linear light: there the same term goes
@@ -552,9 +561,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             // by the cloud's alpha), as in the display-value path.
             cloud_rad += night_moon_part(in.instance_index, pbr_input.material.base_color.rgb * sky.params.x, dir);
             if sky.look[8].w > 0.5 {
-                var own = vegas_cloud(vec4(base_rgb, c.a), dir, sd);
+                var own = vegas_cloud(vec4(base_rgb, c.a), dir, sun_at);
                 @if(!BINDLESS) if sky.look[9].w > 0.5 {
-                    own = vegas_cloud_shaped(vec4(base_rgb, c.a), dir, sd);
+                    own = vegas_cloud_shaped(vec4(base_rgb, c.a), dir, sun_at);
                 }
                 out.color = vec4(own.rgb + sky.glow.rgb + sky.glare.rgb * glare_tex * sky.look[8].y + night_moon_part(in.instance_index, base_rgb * sky.params.x, dir), own.a);
             } else {

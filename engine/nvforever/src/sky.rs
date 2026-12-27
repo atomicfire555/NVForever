@@ -2970,7 +2970,8 @@ impl SkyState {
     fn light(&self, fair_sun: f32, fair_disc: f32) -> SkyLight {
         // The disc and glare fade out as the sun sets [hypothesis: the game shows no glare
         // once the sun is down].
-        let fade = if self.interior.is_some() { 0.0 } else { smoothstep(-2.0, 3.0, self.sun_elevation()) };
+        let height = if crate::vegas_sky::on() { self.sky_sun_dir().y.clamp(-1.0, 1.0).asin().to_degrees() } else { self.sun_elevation() };
+        let fade = if self.interior.is_some() { 0.0 } else { smoothstep(-2.0, 3.0, height) };
         let sun_col = Vec3::from_array(self.color(ColorType::Sun)) * fade;
         let dir = game_to_bevy().rotation * Vec3::from_array(self.sun_path(self.hour));
         let half_tan = |deg: f32| (deg / 2.0).to_radians().tan();
@@ -3028,6 +3029,16 @@ impl SkyState {
         } else {
             sun_direction(&self.climate, hour, SUN_SOUTH)
         }
+    }
+
+    /// Towards the sun for the sky's own colours and its disc, in Bevy's axes: where Vegas Shaders' sun shines, its sky's
+    /// (`vegas_sun::sky_direction`), else [`Self::sun_dir`].
+    pub(crate) fn sky_sun_dir(&self) -> Vec3 {
+        let own = self.codemod_override.as_deref().is_some_and(|o| o.sun_direction_game.is_some());
+        if own || self.interior.is_some() || !crate::vegas_sun::arcs(self.vegas_sun) {
+            return self.sun_dir().normalize_or(Vec3::Y);
+        }
+        game_to_bevy().rotation * Vec3::from_array(crate::vegas_sun::sky_direction(&self.climate, self.hour))
     }
 
     /// Vegas Shaders' sun and moon on or off (vegas_sun.rs), drawn from the next frame on.

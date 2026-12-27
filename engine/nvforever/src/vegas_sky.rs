@@ -48,6 +48,8 @@ pub struct Look {
     /// The sun's colour in the sky, brighter as it climbs, with the sunset's.
     sun: Vec3,
     pub sun_dir: Vec3,
+    /// How much faster it goes there than the light's own (sky.wesl moves both between two pictures).
+    pace: f32,
     /// How thick the air lies at the horizon, how wide the sun's side is, how strong its glow.
     thick: f32,
     wide: f32,
@@ -138,12 +140,13 @@ impl Look {
             Vec4::new(P::SkyTwinkle.v(), 1.0 / P::SkyGlare.v().max(0.1), self.day, 1.0),
             self.many.extend(f32::from(P::CloudBump.on())),
             self.moon,
+            self.sun_dir.extend(self.pace),
         ]
     }
 }
 
 /// How many vectors sky.wesl takes; all zero without the page.
-pub const LOOK: usize = 11;
+pub const LOOK: usize = 12;
 
 /// The sky as the menu has it now, outdoors, with the page on.
 pub fn look(sky: &SkyState) -> Option<Look> {
@@ -181,7 +184,7 @@ pub fn weathers(sky: &SkyState) -> Look {
     let day = 1.0 - night;
     let page = on();
     let linear = |c: ColorType| Vec3::from_array(sky.color(c));
-    let sun_dir = sky.sun_dir().normalize_or(Vec3::Y);
+    let sun_dir = sky.sky_sun_dir();
     let height = sun_dir.y.max(0.0);
     let coloured = page && P::SkyColorLook.on();
     let thick = P::SkyThick.v();
@@ -196,6 +199,7 @@ pub fn weathers(sky: &SkyState) -> Look {
         horizon: linear(ColorType::Horizon),
         sun: own * (1.0 + height) + sunset * (low * thick),
         sun_dir,
+        pace: pace(sky),
         thick,
         wide: P::SkyWide.v(),
         glow: P::SkySunMuch.v() * (1.0 - height) * smoothstep(0.0, 0.5, day),
@@ -216,11 +220,20 @@ pub fn weathers(sky: &SkyState) -> Look {
     }
 }
 
+/// How many times as fast as the light's own sun the sky's goes.
+fn pace(sky: &SkyState) -> f32 {
+    if !crate::vegas_sun::arcs(sky.vegas_sun) {
+        return 1.0;
+    }
+    let way = |of: fn(&fnv_world::sky::Climate, f32) -> [f32; 3]| Vec3::from_array(of(&sky.climate, sky.hour)).distance(Vec3::from_array(of(&sky.climate, sky.hour + 0.01)));
+    (way(crate::vegas_sun::sky_direction) / way(crate::vegas_sun::direction).max(1.0e-6)).clamp(0.0, 4.0)
+}
+
 /// What makes the air's light as bright over the whole sky as the weather's own is. Kept until the
 /// sky changes: the sky's colour is asked for many times a frame.
 fn matched(look: &Look) -> f32 {
     static KEPT: std::sync::Mutex<Option<(Look, f32)>> = std::sync::Mutex::new(None);
-    let key = Look { air_scale: 1.0, air: 0.0, gain: 1.0, one: 1.0, tint: Vec3::ONE, horizon_tint: Vec3::ONE, saturation: 1.0, moon: Vec4::ZERO, ..*look };
+    let key = Look { air_scale: 1.0, air: 0.0, gain: 1.0, one: 1.0, tint: Vec3::ONE, horizon_tint: Vec3::ONE, saturation: 1.0, moon: Vec4::ZERO, pace: 1.0, ..*look };
     let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((_, scale)) = kept.as_ref().filter(|(k, _)| *k == key) {
         return *scale;
@@ -267,6 +280,7 @@ mod tests {
             horizon: linear(ColorType::Horizon),
             sun: Vec3::ONE,
             sun_dir: Vec3::Y,
+            pace: 1.0,
             thick: 2.0,
             many: Vec3::ZERO,
             lights: false,

@@ -1303,3 +1303,46 @@ fn vegas_gpu_grass_against_the_sun_does_not_glow() {
     assert!(changed > 6000, "no grass was drawn");
     assert!(bright(&grown) < bright(&bare) + 0.05);
 }
+
+/// A weather whose image space has the sun three times as strong on things leaves the grass as bright as it was, as
+/// in New Vegas (vegas_screen.rs `plants`): with that light on it too, every tuft was white by day (the player's
+/// pictures of 2026-12-27). And it is as bright drawn by the instance as merged.
+#[test]
+#[ignore = "needs a Vulkan device"]
+fn vegas_gpu_grass_keeps_the_weathers_own_sunlight() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let _alone = alone();
+    nvf_assets::authored::set_physical_pbr(true);
+    let _ = nvf_assets::vegas_materials::set_enabled(true, None);
+    let all: Vec<_> = nvf_assets::vegas_values::ALL.to_vec();
+    all.iter().copied().for_each(back);
+    for p in [nvf_assets::vegas_values::P::MapOn, nvf_assets::vegas_values::P::SkyOn] {
+        p.set(0, 1.0);
+    }
+    // The light of the pixels that are grass, near the eye.
+    let light = |name: &str, dimmer: f32, merged: bool, heading: f32| {
+        crate::vegas_sun::DIMMER.store(dimmer.to_bits(), Relaxed);
+        crate::grass::MERGED_FIELD.store(merged, Relaxed);
+        let bare = valley(&format!("{name}-bare"), &["vegas-sun"], 10.0, 0.0, heading, -9.0, false);
+        let grown = valley(name, &["vegas-sun"], 10.0, 0.0, heading, -9.0, true);
+        let of = |p: &[u8]| Vec3::new(p[0] as f32, p[1] as f32, p[2] as f32).map(|v| (v / 255.0).powf(2.2)).dot(Vec3::new(0.2126, 0.7152, 0.0722));
+        let mut v: Vec<f32> = bare.chunks(4).zip(grown.chunks(4)).skip(960 * 330).filter(|(a, b)| a[1].abs_diff(b[1]) > 12 || a[2].abs_diff(b[2]) > 12).map(|(_, b)| of(b)).collect();
+        assert!(v.len() > 4000, "{name}: no grass was drawn");
+        v.sort_by(f32::total_cmp);
+        (v.iter().sum::<f32>() / v.len() as f32, v[v.len() * 9 / 10])
+    };
+    let mut wrong = Vec::new();
+    for heading in [100.0, 280.0] {
+        let plain = light(&format!("grass-own-{heading}"), 1.0, false, heading);
+        let strong = light(&format!("grass-strong-{heading}"), 3.0, false, heading);
+        let merged = light(&format!("grass-merged-{heading}"), 3.0, true, heading);
+        eprintln!("{heading}: mean and brightest tenth {plain:.3?}, in a stronger sun {strong:.3?}, merged {merged:.3?}");
+        if strong.0 > plain.0 * 1.6 || strong.1 > plain.1 * 1.6 || (merged.0 / strong.0 - 1.0).abs() > 0.3 {
+            wrong.push(heading);
+        }
+    }
+    crate::vegas_sun::DIMMER.store(0, Relaxed);
+    crate::grass::MERGED_FIELD.store(false, Relaxed);
+    all.into_iter().for_each(back);
+    assert!(wrong.is_empty(), "{wrong:?}");
+}

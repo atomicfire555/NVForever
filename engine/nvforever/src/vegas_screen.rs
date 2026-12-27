@@ -106,6 +106,19 @@ fn share(sky: &SkyState, test: impl Fn(&Weather) -> bool) -> f32 {
     })
 }
 
+/// What the light of the sun on things is times for grass and for the leaves of trees. New Vegas hands those the
+/// weather's own sunlight (`TESR_SunColor`; GpuDrivenWorld.cpp's frame of the grass), without the Sunlight Dimmer that
+/// it has on everything else, three times and more as stored, and with dimmers of their own: grass's a plain number
+/// (GRASS23x000.vso `AddlParams`), leaves' decoded with their light (STLEAF001.vso `SunScale`, Leaf.hlsl).
+pub(crate) fn plants(sky: &SkyState) -> [f32; 2] {
+    use fnv_world::imagespace::{HDR_GRASS_DIMMER, HDR_TREE_DIMMER};
+    if sky.interior.is_some() || !crate::vegas_level::on() {
+        return [1.0; 2];
+    }
+    let own = |which| sky.dimmer(which).unwrap_or(1.0).clamp(0.0, 8.0);
+    [own(HDR_GRASS_DIMMER), crate::vegas_level::decoded(own(HDR_TREE_DIMMER))].map(|k| k * crate::vegas_level::undimmed(sky, true))
+}
+
 /// The turn (degrees a 60th of a second; yaw, pitch) the blur takes from a frame's: one under
 /// `cut` (squared) is left alone.
 fn turn_step(turn: Vec2, dt: f32, cut: f32) -> Vec2 {
@@ -319,10 +332,8 @@ pub(crate) fn follow(
     st.storm = if outdoors { st.storm + (to - st.storm).clamp(-fade, fade) } else { 0.0 };
     if let Some(f) = frame.as_deref_mut() {
         f.air.x = st.storm;
-        // The sun on grass, as the image space has it (a plain number there, not a stored colour).
-        let grass = if outdoors && crate::vegas_level::on() { sky.dimmer(fnv_world::imagespace::HDR_GRASS_DIMMER) } else { None };
-        f.air.y = grass.unwrap_or(1.0).clamp(0.0, 8.0);
         f.air.z = crate::vegas_level::undimmed(&sky, false);
+        [f.air.y, f.air.w] = plants(&sky);
     }
     let snow = if outdoors && graphics.vegas_snow { forced(P::SnowForce, share(&sky, |w| w.classification & SNOW != 0)) } else { 0.0 };
     let rain = frame.as_deref().map_or(0.0, |f| f.wet.z);

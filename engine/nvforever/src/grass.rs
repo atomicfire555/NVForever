@@ -1637,12 +1637,16 @@ fn load_model(path: &str, models: &mut ModelCtx, sink: &mut ShapeSink) -> Result
     Ok(GrassModel { shapes })
 }
 
-/// Tufts of dry grass about the eye for the picture tests (vegas_gpu_tests.rs), drawn as the game's are where a card
-/// cannot take them by the instance: crossed cards of thin blades, darker at the root, on ground of `height`.
+/// Whether [`plant_a_field`] draws its grass merged, as where a card cannot take it by the instance.
+#[cfg(test)]
+pub(crate) static MERGED_FIELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Tufts of dry grass about the eye for the picture tests (vegas_gpu_tests.rs), drawn as the game's are, by the
+/// instance ([`MERGED_FIELD`]: merged): crossed cards of thin blades, darker at the root, on ground of `height`.
 #[cfg(test)]
 pub(crate) fn plant_a_field(app: &mut App, height: impl Fn(f32, f32) -> f32) {
     use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
-    app.add_plugins(MaterialPlugin::<GrassMaterial>::default()).init_resource::<GrassBurn>();
+    app.add_plugins((MaterialPlugin::<GrassMaterial>::default(), MaterialPlugin::<GrassInstancedMaterial>::default())).init_resource::<GrassBurn>();
     embedded_asset!(app, "grass.wesl");
     // Blades that lean apart from their foot.
     let blades = (0..128 * 128).flat_map(|i| {
@@ -1680,8 +1684,6 @@ pub(crate) fn plant_a_field(app: &mut App, height: impl Fn(f32, f32) -> f32) {
             Plant { kind: 0, position: [x, y, height(x, -y) - 2.0], normal: normal.to_array(), yaw: of(i, 3.0) * 3.0, scale: [1.0 + 0.5 * of(i, 4.0); 2], shade: 0.75 + 0.25 * of(i, 5.0) }
         })
         .collect();
-    let (mesh, ..) = merged_mesh(&shape, &plants.iter().collect::<Vec<_>>(), false);
-    let mesh = app.world_mut().resource_mut::<Assets<Mesh>>().add(mesh);
     let mut params = GrassParams { motion: Vec4::new(1.0, 7000.0, 1000.0, shape.max_height), light: Vec4::ONE, shape: Vec4::new(foot_radius, 12.0, 0.0, 0.0), ..default() };
     let burn = app.world().resource::<GrassBurn>().0.clone();
     // (`VEGAS_GRASS_BUMPS`: blades that are round.)
@@ -1694,8 +1696,25 @@ pub(crate) fn plant_a_field(app: &mut App, height: impl Fn(f32, f32) -> f32) {
         let image = Image::new(Extent3d { width: 128, height: 128, depth_or_array_layers: 1 }, TextureDimension::D2, round.collect(), TextureFormat::Rgba8Unorm, RenderAssetUsages::RENDER_WORLD);
         app.world_mut().resource_mut::<Assets<Image>>().add(image)
     });
-    let material = app.world_mut().resource_mut::<Assets<GrassMaterial>>().add(GrassMaterial { base: grass_base(Some(image), None), extension: GrassSway { params, burn, bumps } });
-    app.world_mut().spawn((Mesh3d(mesh), MeshMaterial3d(material), Transform::from_rotation(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2)), bevy::camera::visibility::NoFrustumCulling));
+    let base = grass_base(Some(image), None);
+    let at = || (Transform::from_rotation(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2)), bevy::camera::visibility::NoFrustumCulling);
+    if MERGED_FIELD.load(std::sync::atomic::Ordering::Relaxed) {
+        let (mesh, ..) = merged_mesh(&shape, &plants.iter().collect::<Vec<_>>(), false);
+        let mesh = app.world_mut().resource_mut::<Assets<Mesh>>().add(mesh);
+        let material = app.world_mut().resource_mut::<Assets<GrassMaterial>>().add(GrassMaterial { base, extension: GrassSway { params, burn, bumps } });
+        app.world_mut().spawn((Mesh3d(mesh), MeshMaterial3d(material), at()));
+        return;
+    }
+    let (proto, instances) = {
+        let mut buffers = app.world_mut().resource_mut::<Assets<ShaderBuffer>>();
+        let records: Vec<Record> = plants.iter().map(|p| plant_record(p, false)).collect();
+        (buffers.add(records_buffer(&proto_records(&shape.positions, &shape.uvs, &shape.colors), PROTO_LABEL)), buffers.add(records_buffer(&records, INSTANCES_LABEL)))
+    };
+    let material = app.world_mut().resource_mut::<Assets<GrassInstancedMaterial>>().add(GrassInstancedMaterial { base, extension: GrassInstanced { params, burn, proto, instances, bumps } });
+    for (range, _) in split(plants.len()) {
+        let mesh = app.world_mut().resource_mut::<Assets<Mesh>>().add(bucket_mesh(shape.positions.len(), &shape.indices, range.len()));
+        app.world_mut().spawn((Mesh3d(mesh), MeshMaterial3d(material.clone()), MeshTag::new(range.start as u32), NoAutoAabb, at()));
+    }
 }
 
 #[cfg(test)]

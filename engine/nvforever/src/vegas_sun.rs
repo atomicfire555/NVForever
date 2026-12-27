@@ -50,6 +50,28 @@ fn by_day(c: &Climate, hour: f32, low: f32) -> Option<f32> {
     })
 }
 
+/// Where the sun stands for the sky itself (`PhysicalSunTrue`): on through the horizon at the middle of sunrise and
+/// of sunset and up to some twenty degrees under it, while the light on things stays at [`LOW`] until it is gone. So
+/// the red of a set sun leaves the sky within the hour, and the night's own colours take over.
+pub fn sky_direction(c: &Climate, hour: f32) -> [f32; 3] {
+    use std::f32::consts::PI;
+    let (from, to) = ((c.sunrise.0 + c.sunrise.1) * 0.5, (c.sunset.0 + c.sunset.1) * 0.5);
+    let day = to - from;
+    if !(day > 1.0 && day < 23.0) {
+        return direction(c, hour);
+    }
+    let since = (hour - from).rem_euclid(24.0);
+    // (Half of the night goes to the evening before, half to the morning after.)
+    let since = if since > (day + 24.0) * 0.5 { since - 24.0 } else { since };
+    let (height, east) = (PI * (since / day).clamp(-0.18, 1.18)).sin_cos();
+    let (up, south) = P::SunNoon.v().to_radians().sin_cos();
+    let (sin, cos) = P::SunTurn.v().to_radians().sin_cos();
+    let north = -height * south;
+    let z = (height * up).max(-0.35);
+    let level = Vec2::new(east * cos + north * sin, north * cos - east * sin).normalize_or(Vec2::X) * (1.0 - z * z).max(0.0).sqrt();
+    [level.x, level.y, z]
+}
+
 /// Whether the sun goes that way: with the row `on` and its arc (`PhysicalSunArc`), or always
 /// (`RealSunPath`).
 pub fn arcs(on: bool) -> bool {
@@ -252,6 +274,10 @@ pub fn follow(graphics: Res<crate::graphics::Graphics>, settings: Option<Res<cra
     }
 }
 
+/// `VEGAS_DIMMER` for the tests that set it themselves (the bits of an `f32`; 0: none).
+#[cfg(test)]
+pub(crate) static DIMMER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 /// A clear day in the Mojave for the tests here and vegas_gpu_tests.rs: its climate's hours and
 /// moon. Its sunlight and its sky overhead by day are the game's own (docs/spec-notes/world.md), the sky lower down
 /// is the Capital Wasteland's clear weather's, and the rest stands in.
@@ -280,9 +306,10 @@ pub(crate) fn clear_mojave(hour: f32, days: f32) -> SkyState {
     }
     // (`VEGAS_DIMMER`: a weather mod's clear day, its sunlight pale and that many times as strong, as in the log in the tests
     // below.)
-    if let Some(dimmer) = std::env::var("VEGAS_DIMMER").ok().and_then(|v| v.parse::<f32>().ok()) {
+    let dimmer = f32::from_bits(DIMMER.load(std::sync::atomic::Ordering::Relaxed));
+    if let Some(dimmer) = std::env::var("VEGAS_DIMMER").ok().and_then(|v| v.parse::<f32>().ok()).or((dimmer > 0.0).then_some(dimmer)) {
         colors[ColorType::Sunlight as usize][1] = [255, 248, 238];
-        colors[ColorType::SkyUpper as usize][1] = [62, 138, 214];
+        colors[ColorType::SkyUpper as usize] = [[171, 164, 216], [62, 138, 214], [130, 176, 214], [0, 0, 0], [62, 138, 214], [0, 0, 0]].to_vec();
         let mut space = fnv_world::imagespace::Cinematic::default();
         space.hdr.v[fnv_world::imagespace::HDR_SUNLIGHT_DIMMER] = dimmer;
         space.hdr.v[fnv_world::imagespace::HDR_GRASS_DIMMER] = 1.0;
@@ -330,6 +357,23 @@ mod tests {
             assert!((dimmer / dimmer.x - 1.0).abs().max_element() < 0.04, "{hour}: {ours} against {theirs}");
             assert!(dimmer.x > 2.5 && dimmer.x < before + 0.03, "{hour}: {dimmer}");
             before = dimmer.x;
+        }
+    }
+
+    /// The sky's own sun goes with the light's by day, is on the horizon in the middle of sunrise and of sunset, and is
+    /// so far under it by the end of either that the sky has nothing left of its light.
+    #[test]
+    fn the_sky_is_done_with_a_set_sun_before_the_light_is() {
+        let c = sky(12.0).climate;
+        let (sky_at, light_at) = (|h: f32| Vec3::from_array(sky_direction(&c, h)), |h: f32| Vec3::from_array(direction(&c, h)));
+        for h in [8.0, 10.0, 13.0, 16.0, 18.0] {
+            assert!(sky_at(h).distance(light_at(h)) < 1.0e-3, "{h}: {} {}", sky_at(h), light_at(h));
+        }
+        assert!(sky_at(7.0).z.abs() < 1.0e-3 && sky_at(19.0).z.abs() < 1.0e-3, "{} {}", sky_at(7.0), sky_at(19.0));
+        assert!(sky_at(19.65).z < -0.105 && light_at(19.65).z > 0.0, "{} {}", sky_at(19.65), light_at(19.65));
+        for i in 0..480 {
+            let (now, next) = (sky_at(i as f32 * 0.05), sky_at(i as f32 * 0.05 + 0.05));
+            assert!((now.length() - 1.0).abs() < 1.0e-3 && (now.z < -0.3 || now.distance(next) < 0.03), "{i}: {now} {next}");
         }
     }
 
