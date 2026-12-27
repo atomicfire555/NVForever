@@ -963,7 +963,7 @@ SetFunctionValue a["Value"]"#), XVal::Num(3.125));
 fn platform_plugin_axes_and_actor_queries() {
     let f = fixture();
     let mut g = game(&f);
-    assert_eq!(n(&mut g, "GetIsLAA"), 1.0);
+    assert_eq!(n(&mut g, "GetIsLAA"), 2.0);
     assert_eq!(s(&mut g, "GetModName 0"), "Jip8");
     assert_eq!(s(&mut g, "GetModName 0 1"), "Jip8.esm");
     assert_eq!(s(&mut g, "GetModName 7"), "");

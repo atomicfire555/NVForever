@@ -4071,9 +4071,7 @@ fn read_one(lo: &LoadOrder, schema: &Schema, types: &ParamTypes, g: u32, pi: usi
         // conditions and no text, which read as a line would be one that everybody says
         // [documented: xEdit, record flag 0x20 "Deleted"; hypothesis: the original passes a
         // deleted line over; docs/spec-notes/dialogue.md §2 "Deleted lines and topics"].
-        b"INFO" | b"DIAL" if r.header.flags & record_flags::DELETED != 0 => {
-            out.issues.note("dialogue deleted by a plugin", || format!("0x{g:08X}"));
-        }
+        b"INFO" | b"DIAL" if r.header.flags & record_flags::DELETED != 0 => {}
         b"QUST" => {
             let mut q = QuestDef { form: FormId(g), edid: out.edid.clone(), script: out.script, ..Default::default() };
             // Where the next CTDA belongs.

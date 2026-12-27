@@ -341,7 +341,7 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
         // its base when none is written], and a placeable water's water is its DNAM's
         // [documented: xEdit PWAT] (docs/spec-notes/calling-reference-bases.md).
         "getactivatorsoundactivate" | "getactivatorwatertype" | "getactivatorsoundlooping" => {
-            let a = form(args, 0).or(subject).map(|f| crate::functions::base_of(g, f).unwrap_or(f));
+            let a = form(args, 0).or(subject).map(|f| fnv_game::functions::base_of(g, f).unwrap_or(f));
             let (sub, path) = match name {
                 "getactivatorsoundactivate" => ("VNAM", ""),
                 "getactivatorwatertype" if a.is_some_and(|a| g.data.sig(g.unclone(a)) == Some(*b"PWAT")) => ("DNAM", "water"),
@@ -559,7 +559,7 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
         // ACTI WNAM; none leaves it [observed: data2]. A placeable water's DNAM water,
         // and with no activator the calling reference's base, as GetActivatorWaterType's.
         "setactivatorwatertype" => {
-            let a = form(args, 1).or(subject).map(|f| crate::functions::base_of(g, f).unwrap_or(f));
+            let a = form(args, 1).or(subject).map(|f| fnv_game::functions::base_of(g, f).unwrap_or(f));
             if let (Some(w), Some(f)) = (form(args, 0), a) {
                 let key = if g.data.sig(g.unclone(f)) == Some(*b"PWAT") { "DNAM/water" } else { "WNAM/" };
                 g.field_overrides.insert((f, key.into()), XVal::Ref(w.0));

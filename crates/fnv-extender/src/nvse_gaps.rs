@@ -1008,7 +1008,7 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         // BaseRemoveItem, whose row lists the base as needed]
         // (docs/spec-notes/calling-reference-bases.md).
         "baseremoveitem" | "baseadditem" => {
-            let base = form(args, 2).or(subject).map(|f| crate::functions::base_of(g, f).unwrap_or(f));
+            let base = form(args, 2).or(subject).map(|f| fnv_game::functions::base_of(g, f).unwrap_or(f));
             let (Some(item), Some(b)) = (form(args, 0), base) else { return Some(Ok(zero)) };
             let n = num(args, 1, 1.0).max(1.0) as i32;
             let add = name == "baseadditem";
