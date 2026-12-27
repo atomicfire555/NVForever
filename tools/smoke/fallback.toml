@@ -33,6 +33,7 @@ name = "extender"
 always = true
 why = "#7893: a change to the script compiler or VM, or to the extender functions, can break every mod that uses the extenders; vm.rs alone selected 3 scenarios and 70 of 95 nvse-named files none."
 paths = [
+  "crates/fnv-script/src/decode/",
   "crates/fnv-script/src/lib.rs", "crates/fnv-script/src/compile/", "crates/fnv-script/src/vm.rs",
   "crates/fnv-script/src/vm/", "crates/fnv-script/src/table.rs", "crates/fnv-script/src/unit.rs",
   "crates/fnv-extender/src/", "crates/fnv-game/src/knvse*.rs", "crates/fnv-game/src/jip*.rs",
