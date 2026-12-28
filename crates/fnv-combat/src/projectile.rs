@@ -180,6 +180,9 @@ pub struct Projectile {
     restitution: f32,
     roll_keep: f32,
     roll_friction: f32,
+    /// The share of its blow it still has: less than all behind cover it went through
+    /// ([`Projectile::go_on`]).
+    pub power: f32,
 }
 
 /// Lobbers stop bouncing below this speed, units/s [design].
@@ -251,7 +254,30 @@ impl Projectile {
             restitution: t.grenade_restitution,
             roll_keep: t.grenade_roll_keep,
             roll_friction: t.grenade_roll_friction,
+            power: 1.0,
         }
+    }
+
+    /// This projectile going on along `dir` from `from`, behind cover it went through
+    /// (`nvf_play::cover`), `flown` units after it left, with the share
+    /// `kept` of the blow it had: as it was, in flight again.
+    pub fn go_on(&self, from: V3, dir: V3, flown: f32, kept: f32) -> Projectile {
+        let mut p = self.clone();
+        let flown = flown.max(0.0);
+        p.pos = from;
+        p.vel = vec::scale(vec::normalize(dir), vec::len(self.vel));
+        p.alive = true;
+        p.power = self.power * kept.clamp(0.0, 1.0);
+        p.launch = None;
+        p.first_contact = None;
+        if p.hitscan || p.motion == Motion::Beam {
+            // Found at once again, over what is left of its range.
+            p.age = 0.0;
+            p.range = (self.range - flown).max(0.0);
+        } else {
+            p.travelled = flown;
+        }
+        p
     }
 
     fn ignore(&self) -> Vec<ActorId> {
@@ -653,6 +679,19 @@ mod flame_tests {
     }
 
     #[test]
+    fn behind_cover_a_round_flies_on_with_what_it_has_left() {
+        let t = CombatTuning::default();
+        let stats = ProjectileStats { speed: 1000.0, range: 500.0, flags: vec!["Hitscan".into()], ..Default::default() };
+        let mut p = Projectile::spawn(&stats, None, [0.0; 3], [0.0, 1.0, 0.0], Some(99), 0.0, &t);
+        assert_eq!(p.power, 1.0);
+        assert!(matches!(p.step(&StickyActorWorld, 0.1)[..], [ProjEvent::Hit { .. }]) && !p.alive);
+        let mut on = p.go_on([0.0, 200.0, 0.0], [0.0, 1.0, 0.0], 200.0, 0.8);
+        assert_eq!((on.alive, on.power, on.range, on.pos), (true, 0.8, 300.0, [0.0, 200.0, 0.0]));
+        assert!(matches!(on.step(&StickyActorWorld, 0.1)[..], [ProjEvent::Hit { .. }]), "found at once again");
+        assert!((on.go_on([0.0, 250.0, 0.0], [0.0, 1.0, 0.0], 250.0, 0.5).power - 0.4).abs() < 1e-6);
+    }
+
+    #[test]
     fn flame_breaks_if_world_returns_same_actor_twice() {
         let mut p = Projectile {
             pos: [0.0, 0.0, 0.0],
@@ -684,6 +723,7 @@ mod flame_tests {
             explosion: None,
             launch: None,
             first_contact: None,
+            power: 1.0,
         };
         let events = p.step(&StickyActorWorld, 0.016);
         let hits = events.iter().filter(|e| matches!(e, ProjEvent::Hit { actor: Some(1), .. })).count();

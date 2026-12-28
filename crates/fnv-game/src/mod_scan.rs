@@ -111,6 +111,8 @@ const DLLS: &[(&str, Dll)] = &[
     ("manonfirenvse", Dll::BuiltIn),
     // Lines over the speakers' heads (nvf-play's floating_subtitles.rs).
     ("floatingsubtitlesnvse", Dll::BuiltIn),
+    // Cover that breaks (nvf-play's cover.rs; what is not built: docs/design/breakable-cover.md §6).
+    ("nvdestruction", Dll::BuiltIn),
     // This fork's own port (docs/design/vegas-shaders.md).
     ("vegasshaders", Dll::BuiltIn),
     // docs/settings-reference.md `npc-diagonal-movement`, off by default.

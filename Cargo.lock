@@ -3138,6 +3138,10 @@ name = "nvf-build"
 version = "0.10.2"
 
 [[package]]
+name = "nvf-cover"
+version = "0.10.2"
+
+[[package]]
 name = "nvf-dlss-files"
 version = "0.10.2"
 dependencies = [

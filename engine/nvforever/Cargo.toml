@@ -59,6 +59,8 @@ nvf-signal-server = { path = "../../crates/nvf-signal-server" }
 fnv-actor.workspace = true
 fnv-sim.workspace = true
 fnv-combat.workspace = true
+# Cover that breaks: its meshes are cut here (cover_draw.rs).
+nvf-cover.workspace = true
 fnv-collide.workspace = true
 fnv-phys.workspace = true
 # The Caravan pot falls as rigid bodies (caravan_pot.rs): the same pinned rapier as fnv-phys.

@@ -45,7 +45,7 @@ pub mod prepare;
 pub mod sinking;
 pub mod step_lift;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod trace;
 
 use fnv_extender::traits::*;
@@ -163,6 +163,9 @@ pub struct PhysState {
     pub destruction_models: HashMap<u32, String>,
     /// The destruction model each reference was last given collision from.
     built_models: HashMap<u32, String>,
+    /// The collision of cover that was shot or blown open (`crate::cover`), in place of its
+    /// model's; shared with a staged place's state ([`cut`]).
+    cut: cut::CutRefs,
     /// The pose (position, Euler angles) each placed reference's collision was last built
     /// at, for [`Self::repose_ref`] to see a script's move of collision that physics does
     /// not move.
@@ -323,6 +326,7 @@ impl PhysState {
             animated: BTreeMap::new(),
             destruction_models: HashMap::new(),
             built_models: HashMap::new(),
+            cut: cut::CutRefs::default(),
             built_at: HashMap::new(),
             repose_pending: BTreeMap::new(),
             reposes: 0,
@@ -571,6 +575,7 @@ pub enum NpcSpotRefused {
 /// the border is not known until that square is in].
 const NPC_SPOT_MARGIN: f32 = 256.0;
 
+pub(crate) mod cut;
 pub(crate) mod itr_contacts;
 
 /// Shared actor slope limit [design, #2511; physics.md §6.4.1/§6.9]: below the cone
@@ -1954,7 +1959,10 @@ impl PhysState {
             *counts.entry("not_present").or_default() += 1;
             return false;
         }
-        let RefShapes { tallies, water, prepared, dynamic_local, door, animated, drawn, model } = shapes(&pl);
+        let mut made = shapes(&pl);
+        self.cut_open(&pl, &mut made);
+        let counts = &mut self.stats.counts;
+        let RefShapes { tallies, water, prepared, dynamic_local, door, animated, drawn, model } = made;
         for what in tallies {
             *counts.entry(what).or_default() += 1;
         }
@@ -3365,6 +3373,7 @@ impl PhysState {
             models: self.models.clone(),
             reach_by_world: self.reach_by_world.clone(),
             destruction_models: self.destruction_models.clone(),
+            cut: self.cut.clone(),
             sneak_bounding_box_fix: self.sneak_bounding_box_fix,
             #[cfg(test)]
             fake: self.fake,

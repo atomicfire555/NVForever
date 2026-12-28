@@ -753,6 +753,37 @@ impl PhysWorld {
         Some(id)
     }
 
+    /// [`PhysWorld::spawn_debris_box`] for a part broken off cover (`nvf_play::cover`): with
+    /// the turn it stands in (row-major 3×3), a spin (radians a second about the world's
+    /// axes) and its material's weight, kg per cubic metre. A thin one is swept, so it does
+    /// not fall through the ground.
+    pub fn spawn_debris_part(&mut self, pos: [f32; 3], rotation: &[f32; 9], half_extents: [f32; 3], linvel: [f32; 3], angvel: [f32; 3], density: f32) -> Option<u64> {
+        let finite = pos.iter().chain(&half_extents).chain(&linvel).chain(&angvel).all(|v| v.is_finite());
+        if !finite || half_extents.iter().any(|v| *v <= 0.0) || !(density.is_finite() && density > 0.0) {
+            return None;
+        }
+        let k = self.k;
+        let pose = Pose::from_parts(vec3(pos) * k, convert::rotation(rotation).ok()?);
+        let body = self.insert_body(RigidBodyBuilder::dynamic().pose(pose).linvel(vec3(linvel) * k).angvel(vec3(angvel)).ccd_enabled(true));
+        let shape = SharedShape::cuboid(half_extents[0] * k, half_extents[1] * k, half_extents[2] * k);
+        self.w.insert_collider(ColliderBuilder::new(shape).density(density).restitution(0.1).friction(0.7), Some(body));
+        let id = self.next_debris_id;
+        self.next_debris_id = self.next_debris_id.wrapping_add(1).max(1);
+        self.debris_bodies.insert(id, body);
+        self.mark_dirty(DirtyBy::Bodies);
+        Some(id)
+    }
+
+    /// Add `dv` (game units a second) to a debris body's speed, waking it.
+    pub fn push_debris(&mut self, id: u64, dv: [f32; 3]) -> bool {
+        let Some(body) = self.debris_bodies.get(&id).and_then(|h| self.w.bodies.get_mut(*h)) else { return false };
+        if !dv.iter().all(|v| v.is_finite()) {
+            return false;
+        }
+        body.set_linvel(body.linvel() + vec3(dv) * self.k, true);
+        true
+    }
+
     /// Read back a live dynamic debris body's game-space `(position, quat_xyzw)` from Rapier.
     pub fn debris_pose(&self, id: u64) -> Option<([f32; 3], [f32; 4])> {
         let &handle = self.debris_bodies.get(&id)?;

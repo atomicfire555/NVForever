@@ -7,7 +7,7 @@
 
 use fnv_collide::{Iso, Shape};
 use rapier3d::math::{Matrix, Pose, Rotation, Vector};
-use rapier3d::prelude::SharedShape;
+use rapier3d::prelude::{SharedShape, TypedShape};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
 
@@ -220,6 +220,35 @@ fn leaf_shape(shape: &Shape, s: f32) -> Result<(SharedShape, Arc<[u32]>), Conver
     })
 }
 
+/// A shape's surface as triangles (vertices, triangles, a material code each when the shape
+/// keeps them, else `code`), placed by `at`, appended to what is there: for cover that is
+/// cut open (`nvf_play::cover`). A ball or a capsule comes as a faceted one. Leaves that do
+/// not convert are left out, as in [`leaves`].
+pub fn surface(shape: &Shape, at: &Iso, code: u32, vertices: &mut Vec<[f32; 3]>, triangles: &mut Vec<[u32; 3]>, materials: &mut Vec<u32>) {
+    let (mut found, mut errors) = (Vec::new(), Vec::new());
+    leaves(shape, at, 1.0, &mut found, &mut errors);
+    for l in found {
+        const ROUND: u32 = 12;
+        let (v, t) = match l.shape.as_typed_shape() {
+            TypedShape::Cuboid(s) => s.to_trimesh(),
+            TypedShape::Ball(s) => s.to_trimesh(ROUND, ROUND),
+            TypedShape::Capsule(s) => s.to_trimesh(ROUND, ROUND),
+            TypedShape::ConvexPolyhedron(s) => s.to_trimesh(),
+            TypedShape::TriMesh(s) => (s.vertices().to_vec(), s.indices().to_vec()),
+            _ => match l.shape.as_shape::<crate::hull::Hull>() {
+                Some(h) => h.polyhedron().to_trimesh(),
+                None => continue,
+            },
+        };
+        let base = vertices.len() as u32;
+        vertices.extend(v.into_iter().map(|p| arr3(l.pose * p)));
+        for (i, t) in t.into_iter().enumerate() {
+            triangles.push(t.map(|i| i + base));
+            materials.push(l.materials.get(i).copied().unwrap_or(code));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -240,6 +269,25 @@ mod tests {
                 assert!((a[i] - b[i]).abs() < 1e-5, "{a:?} {b:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_surface_is_every_leafs_triangles_where_it_stands() {
+        let shape = Shape::Compound {
+            children: vec![
+                (Iso { translation: [10.0, 0.0, 0.0], rotation: rz(0.0) }, Shape::Box { half_extents: [1.0, 2.0, 3.0] }),
+                (Iso::IDENTITY, Shape::ConvexHull { points: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]] }),
+                (Iso::IDENTITY, Shape::TriMesh { vertices: vec![[0.0, 0.0, 9.0], [1.0, 0.0, 9.0], [0.0, 1.0, 9.0]], triangles: vec![[0, 1, 2]], materials: vec![7] }),
+            ],
+        };
+        let at = Iso { translation: [0.0, 0.0, 100.0], rotation: Iso::IDENTITY.rotation };
+        let (mut v, mut t, mut m) = (Vec::new(), Vec::new(), Vec::new());
+        surface(&shape, &at, 5, &mut v, &mut t, &mut m);
+        assert_eq!((t.len(), m.len()), (12 + 4 + 1, 17));
+        assert_eq!((m[0], m[16]), (5, 7));
+        assert!(t.iter().flatten().all(|&i| (i as usize) < v.len()));
+        let (lo, hi) = v.iter().fold(([f32::MAX; 3], [f32::MIN; 3]), |(a, b), p| (std::array::from_fn(|k| a[k].min(p[k])), std::array::from_fn(|k| b[k].max(p[k]))));
+        assert_eq!((lo, hi), ([0.0, -2.0, 97.0], [11.0, 2.0, 109.0]));
     }
 
     #[test]

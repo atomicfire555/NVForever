@@ -210,6 +210,10 @@ dir = "crates/nvf-build"
 baseline = ["save-nightly-warning"]
 
 [[crate]]
+dir = "crates/nvf-cover"
+none = "Cover breaks only with the mod NV Destruction in Data, which no scenario installs; the crate's own tests and nvf-play's cover.rs hold it."
+
+[[crate]]
 dir = "crates/nvf-dlss-files"
 baseline = ["fsr-settings"]
 

@@ -42,6 +42,8 @@ fnv-util.workspace = true
 # The settings page's tabs, categories and row order, shared with the launcher (settings_layout.rs).
 nvf-settings-layout.workspace = true
 nvf-build.workspace = true
+# Cover that breaks: the cutting and its rules (cover.rs).
+nvf-cover.workspace = true
 fnv-combat.workspace = true
 fnv-actor.workspace = true
 fnv-voice.workspace = true

@@ -1634,6 +1634,46 @@ struct Pending {
     speed_mult: f32,
     /// Its flight is one co-op sends whole ([`launch_worth`], [`SharedImpact::flown`]).
     flown: bool,
+    /// The share of its blow it has left ([`Projectile::power`]).
+    power: f32,
+    /// The round itself, while cover breaks: it may go on behind what it struck
+    /// ([`Combat::go_on`]).
+    round: Option<Box<Round>>,
+}
+
+/// A round that struck a placed object, for it to go on behind (`crate::cover`).
+#[derive(Debug, Clone)]
+pub struct Round {
+    p: Projectile,
+    proj: FormId,
+    shown: bool,
+    projectiles_per_shot: u32,
+    force: f32,
+    speed_mult: f32,
+    by: By,
+    /// Where it left.
+    pub origin: V3,
+}
+
+impl Round {
+    /// Of a projectile in flight; `None` for what is no round (a grenade, a flame, one that
+    /// goes off).
+    fn of(f: &Flying) -> Option<Box<Round>> {
+        (matches!(f.p.motion, Motion::Missile | Motion::Beam) && f.p.explosion.is_none() && !f.p.mine)
+            .then(|| Box::new(Round { p: f.p.clone(), proj: f.proj, shown: f.shown, projectiles_per_shot: f.projectiles_per_shot, force: f.force, speed_mult: f.speed_mult, by: f.by, origin: f.origin }))
+    }
+
+    /// The share of its blow it has left.
+    pub fn power(&self) -> f32 {
+        self.p.power
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test(origin: V3, dir: V3) -> Box<Round> {
+        let mut c = Combat::from_forms(CombatForms::default());
+        c.insert_test_flying(1, origin, vec::scale(dir, 1000.0));
+        Round::of(&c.flying[0]).expect("a missile is a round")
+    }
 }
 
 /// What is drawn of a projectile whose hit was found at once: a bullet flying from the
@@ -1772,6 +1812,8 @@ pub struct Combat {
     /// who set each off, an optional impact normal for blast visibility, and an optional
     /// script caller source actor (for `PlaceAtMe` blasts without a weapon `Cause`).
     boom: Vec<QueuedBlast>,
+    /// What struck placed objects, for cover that breaks (`crate::cover`).
+    pub(crate) cover: crate::cover::Struck,
     /// The explosions Meltdown gives off, for the No Self Meltdown Damage tweak [design: docs/design/tweaks.md].
     meltdowns: HashSet<FormId>,
     /// The mines that went off and whose blast has not been queued for showing yet: its
@@ -1977,6 +2019,7 @@ impl Combat {
             swings: Melee::default(),
             blows: 0,
             boom: Vec::new(),
+            cover: Default::default(),
             meltdowns: HashSet::new(),
             mine_blasts: Vec::new(),
             debris: Vec::new(),
@@ -2212,6 +2255,12 @@ impl Combat {
         });
     }
 
+    /// Where each projectile in flight is, and the share of its blow it has.
+    #[cfg(test)]
+    pub(crate) fn test_flying(&self) -> impl Iterator<Item = (V3, f32)> + '_ {
+        self.flying.iter().map(|f| (f.p.pos, f.p.power))
+    }
+
     #[cfg(test)]
     pub(crate) fn insert_test_grenade(&mut self, id: u64, pos: V3, thrower: FormId) {
         let explosion = FormId(0x699);
@@ -2285,6 +2334,36 @@ impl Combat {
             self.boom.push(QueuedBlast { id: x, at, cause: Some(Cause { actor: by.0, weapon: by.1, vats: true }), normal: None, source: None, emitter: None, placed: None, turn: None });
         }
         Some(explosion.is_some())
+    }
+
+    /// Let a round that went through cover (`crate::cover`) fly on along `dir` from `from`,
+    /// behind it, with the share `kept` of the blow it had.
+    pub(crate) fn go_on(&mut self, r: Round, from: V3, dir: V3, kept: f32) {
+        let flown = vec::len(vec::sub(from, r.origin));
+        self.next_visual += 1;
+        self.flying.push(Flying {
+            p: r.p.go_on(from, dir, flown, kept),
+            vats_aim: None,
+            nearest: f32::INFINITY,
+            told_off: false,
+            id: self.next_visual,
+            proj: r.proj,
+            shown: r.shown,
+            dir,
+            from_muzzle: false,
+            origin: from,
+            seen: Seen::ON_PATH,
+            tracer: false,
+            projectiles_per_shot: r.projectiles_per_shot,
+            force: r.force * kept,
+            by: r.by,
+            rref: None,
+            registered: true,
+            speed_mult: r.speed_mult,
+            ended_at: None,
+            gassed: Vec::new(),
+            proj_zones_hit: Vec::new(),
+        });
     }
 
     /// The thrown mines that came to rest since the last call (`crate::mines`).
@@ -7646,6 +7725,9 @@ fn melee(
         // below, no push and no weapon wear]. Before this a blow on an
         // object only showed its impact, so Forced Entry's melee lock damage (from
         // `SetEventHandler "OnHit"`) never ran (docs/spec-notes/combat-rules.md §14).
+        if let Some(h) = struck_world.as_ref().filter(|_| hits.is_empty()) {
+            c.cover.blow(h, player.look_dir(), &w, power_mult > 1.0);
+        }
         if let Some((obj, point)) = struck_world.as_ref().and_then(|h| h.object.map(|o| (o, h.point))).filter(|_| hits.is_empty()) {
             let r = FormId(obj as u32);
             if !sim.is_actor(r.0) && sim.present(r.0) {
@@ -8937,7 +9019,8 @@ fn fly(
                         let d = vec::sub(point, from);
                         let dir = if vec::len(d) > 1e-3 { vec::scale(d, 1.0 / vec::len(d)) } else { [0.0; 3] };
                         let since = c.time - f.p.age;
-                        c.pending.push(Pending { due: c.time + delay, actor, part, object, point, dir, normal, material, projectiles: f.projectiles_per_shot, force: f.force, by: f.by, rref: f.rref.take(), since, speed_mult: f.speed_mult, flown: launch_worth(&f.p) });
+                        let round = if c.cover.on && object.is_some() { Round::of(f) } else { None };
+                        c.pending.push(Pending { due: c.time + delay, actor, part, object, point, dir, normal, material, projectiles: f.projectiles_per_shot, force: f.force, by: f.by, rref: f.rref.take(), since, speed_mult: f.speed_mult, flown: launch_worth(&f.p), power: f.p.power, round });
                         if let Some(weapon) = lands {
                             let struck = actor.map(|a| if a == PLAYER { FormId::PLAYER_REF } else { FormId(a as u32) });
                             c.landed.push(LandedThrow { weapon, proj: f.proj, point, normal: Some(normal), dir: f.dir, struck, by: f.by.actor });
@@ -8974,7 +9057,7 @@ fn fly(
                             let dir = if vec::len(d) > 1e-3 { vec::scale(d, 1.0 / vec::len(d)) } else { f.dir };
                             let normal = vec::scale(dir, -1.0);
                             let since = c.time - f.p.age;
-                            c.pending.push(Pending { due: c.time, actor: Some(aid), part: None, object: None, point: center, dir, normal, material: None, projectiles: f.projectiles_per_shot, force: f.force, by: f.by, rref: f.rref.take(), since, speed_mult: f.speed_mult, flown: launch_worth(&f.p) });
+                            c.pending.push(Pending { due: c.time, actor: Some(aid), part: None, object: None, point: center, dir, normal, material: None, projectiles: f.projectiles_per_shot, force: f.force, by: f.by, rref: f.rref.take(), since, speed_mult: f.speed_mult, flown: launch_worth(&f.p), power: f.p.power, round: None });
                             if let Some(weapon) = lands {
                                 c.landed.push(LandedThrow { weapon, proj: f.proj, point: center, normal: Some(normal), dir: f.dir, struck: f.by.sure, by: f.by.actor });
                             }
@@ -9159,6 +9242,7 @@ fn fly(
             x.enchantment = rt.game.object_effect_or(id, x.enchantment);
         }
         let ground = phys.ground_below(at, EXPLOSION_GROUND_UP, EXPLOSION_GROUND_REACH);
+        c.cover.blast(id, at, &x);
         // Splash Damage's Adjust Explosion Radius, for the cause's blasts (the player's
         // and its teammates'; perk-entry-points.md §8).
         if let Some(cause) = cause {
@@ -9577,13 +9661,16 @@ fn fly(
         let whole = shooter != FormId::PLAYER_REF && script.as_ref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.tweaks.npc_weapons_whole);
         // One111's damage vector at the weapon's condition (ext-one111.md §3.1).
         let condition = one111_vectors::damage(script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game), id, if whole { 1.0 } else { item_condition(&sim, shooter, id) }, &mut w);
-        let h = HitInput { weapon: &w, projectiles: p.projectiles, condition, ammo_effects: &ammo_effects, part, power: 1.0 };
+        let h = HitInput { weapon: &w, projectiles: p.projectiles, condition, ammo_effects: &ammo_effects, part, power: p.power };
         let roll = p.by.vats_crit_roll.unwrap_or_else(|| c.rng.next_f32());
         let Some(actor) = p.actor else {
             stats.world_hits += 1;
             debug!("combat: shot lands at ({:.0}, {:.0}, {:.0}) on {}", p.point[0], p.point[1], p.point[2], p.object.map_or("no object".to_string(), |o| format!("{:08X}", o as u32)));
             if let Some(obj) = p.object {
                 let r = FormId(obj as u32);
+                if let Some(round) = p.round.take() {
+                    c.cover.shot(r.0, p.point, p.normal, p.dir, (id, p.by.ammo.or(shot_ammo)), (&w, p.projectiles), round);
+                }
                 // A co-op guest's shot on a placed object goes to the host, whose world
                 // runs the object's hit blocks and takes its damage as this player's
                 // ([`remote_hits`]; Sunny's bottles count for the host's quest
@@ -11457,6 +11544,7 @@ mod tests {
                 swings: Melee::default(),
                 blows: 0,
                 boom: Vec::new(),
+                cover: Default::default(),
                 meltdowns: HashSet::new(),
                 mine_blasts: Vec::new(),
                 debris: Vec::new(),
@@ -11750,6 +11838,7 @@ mod tests {
                 swings: Melee::default(),
                 blows: 0,
                 boom: Vec::new(),
+                cover: Default::default(),
                 meltdowns: HashSet::new(),
                 mine_blasts: Vec::new(),
                 debris: Vec::new(),
@@ -12192,6 +12281,7 @@ mod tests {
                 swings: Melee::default(),
                 blows: 0,
                 boom: Vec::new(),
+                cover: Default::default(),
                 meltdowns: HashSet::new(),
                 mine_blasts: Vec::new(),
                 debris: Vec::new(),
@@ -12546,6 +12636,7 @@ mod tests {
                 swings: Melee::default(),
                 blows: 0,
                 boom: Vec::new(),
+                cover: Default::default(),
                 meltdowns: HashSet::new(),
                 mine_blasts: Vec::new(),
                 debris: Vec::new(),

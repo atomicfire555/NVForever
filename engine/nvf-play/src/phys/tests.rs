@@ -13,6 +13,64 @@ use prepare::{Entry, RefShapes};
 
 mod travel;
 
+/// The reference [`wall_state`] stands up.
+pub(crate) const WALL: u32 = 0x0400_0001;
+
+thread_local! {
+    static WALL_OBJECT: std::cell::RefCell<Option<CollisionObject>> = const { std::cell::RefCell::new(None) };
+}
+
+const WALL_AT: ([f32; 3], [f32; 3]) = ([700.0, 900.0, 500.0], [0.0, 0.0, 0.7]);
+
+fn wall_cell(job: &Job) -> Prepared {
+    let mut c = fake_cell(job);
+    let o = WALL_OBJECT.with_borrow(Clone::clone).expect("set by wall_state");
+    let e = &mut c.refs[0];
+    let pl = Placement { form_id: WALL, position: WALL_AT.0, rotation: WALL_AT.1, ..e.placement.clone().expect("placed") };
+    e.shapes.as_mut().expect("shapes").prepared = Some(PreparedRef::new(&PhysParams::default(), &RefPose::from_placement(&pl), &[o]));
+    (e.form_id, e.placement) = (WALL, Some(pl));
+    c
+}
+
+/// A loaded square with `object` standing in it as [`WALL`], and its place and angles.
+pub(crate) fn wall_state(object: CollisionObject) -> (PhysState, ([f32; 3], [f32; 3])) {
+    WALL_OBJECT.set(Some(object));
+    let mut p = PhysState { fake: Some(wall_cell), loader: loader::Loader::manual(), ..Default::default() };
+    cut_ctx(|ctx| p.load(ctx, PhysCell::Exterior(0, 0)));
+    (p, WALL_AT)
+}
+
+/// Run `f` with an empty game's context.
+pub(crate) fn cut_ctx<R>(f: impl FnOnce(&LoadCtx) -> R) -> R {
+    let (d, sim) = (play_data(), sim());
+    f(&LoadCtx { d: &d, sim: &sim, data: None })
+}
+
+/// Cut collision (`cut.rs`) stands in for the model's when its square loads again, and goes
+/// when it is taken back.
+#[test]
+fn a_cut_reference_stays_cut_when_its_square_loads_again() {
+    let (mut p, (at, _)) = wall_state(object(50.0, Motion::Static));
+    let hit = |p: &mut PhysState| p.world.queries().ray([at[0], at[1], at[2] + 300.0], [0.0, 0.0, -1.0], 400.0, &fnv_phys::Filter { no_terrain: true, ..Default::default() }).map(|h| h.point[2].round());
+    assert_eq!(hit(&mut p), Some(550.0));
+    assert!(p.stands_still(WALL));
+    cut_ctx(|ctx| {
+        p.set_cut(ctx, WALL, Some(vec![object(20.0, Motion::Static)]));
+        assert_eq!(hit(&mut p), Some(520.0));
+        p.unload(PhysCell::Exterior(0, 0));
+        assert_eq!(hit(&mut p), None);
+        p.load(ctx, PhysCell::Exterior(0, 0));
+        assert_eq!(hit(&mut p), Some(520.0));
+        // Nothing left of it.
+        p.set_cut(ctx, WALL, Some(Vec::new()));
+        assert_eq!(hit(&mut p), None);
+        assert_eq!(p.cut_refs(), [WALL]);
+        p.set_cut(ctx, WALL, None);
+        assert_eq!(hit(&mut p), Some(550.0));
+        assert!(p.cut_refs().is_empty());
+    });
+}
+
 fn sim() -> SimState {
     let forms: &'static FormStore = Box::leak(Box::default());
     let refs: &'static RefTable = Box::leak(Box::default());
