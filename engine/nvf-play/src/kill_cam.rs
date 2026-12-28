@@ -215,6 +215,8 @@ pub enum Angle {
     FirstPerson,
     /// By the target, on the attacker's side of it: the target alone.
     Target,
+    /// Close by a wound, going round it (`crate::plugin_ports::xray_killcam`).
+    Wound,
 }
 
 impl Angle {
@@ -226,6 +228,7 @@ impl Angle {
             Angle::Both => "both in the frame",
             Angle::FirstPerson => "first person",
             Angle::Target => "the target alone",
+            Angle::Wound => "close by the wound",
         }
     }
 }
@@ -249,7 +252,7 @@ pub fn angle_spot(angle: Angle, side: f32, attacker: Vec3, chest: Vec3, target: 
     let forward = level_forward(attacker, target);
     let right = forward.cross(Vec3::Z);
     match angle {
-        Angle::FirstPerson => None,
+        Angle::FirstPerson | Angle::Wound => None,
         Angle::Both => Some((attacker - forward * 105.0 + right * side * 42.0 + Vec3::Z * 32.0, target + (chest - target) * 0.2)),
         Angle::Target => {
             let apart = Vec3::new(target.x - attacker.x, target.y - attacker.y, 0.0).length();
@@ -293,6 +296,11 @@ pub fn own_shot() -> CameraShotDef {
         target_pct: 0.0,
         imod: None,
     }
+}
+
+/// The shot of an X-ray kill camera: NVForever's own, at the mod's clock and for its time.
+fn wound_shot(c: &crate::plugin_ports::xray_killcam::Config) -> CameraShotDef {
+    CameraShotDef { action: ShotAction::Hit, location: ShotActor::Target, time_player: 1.0, time_global: c.clock, max_time: c.seconds, min_time: c.seconds, ..own_shot() }
 }
 
 /// What holds the camera view between two attacks' cameras.
@@ -848,7 +856,7 @@ fn update(
     mut models: ModelCtx,
     setting: Option<Res<KillCamSetting>>,
     mouse: Option<Res<ButtonInput<MouseButton>>>,
-    (tweaks, place, cancel): (Option<Res<crate::tweaks::TweakSettings>>, crate::script::ScriptPlace, Option<Res<crate::plugin_ports::kill_cam_cancel::CancelKey>>),
+    (tweaks, place, cancel, mut xray): (Option<Res<crate::tweaks::TweakSettings>>, crate::script::ScriptPlace, Option<Res<crate::plugin_ports::kill_cam_cancel::CancelKey>>, Option<ResMut<crate::plugin_ports::xray_killcam::XRayKillcam>>),
 ) {
     let setting = setting.map_or_else(KillCamSetting::default, |s| *s);
     // The player's tweak: a right click ends the camera [design: docs/design/tweaks.md;
@@ -901,6 +909,42 @@ fn update(
             cam.watches.retain(|w| w.since_off <= WATCH_AFTER);
         }
     }
+    // Sniper Elite Killcam's own: a wound that it shows takes the camera a kill would have,
+    // whoever is left to fight, as the mod has its own switches. In VATS a kill alone does, so
+    // that the marks left are not held up.
+    if let Some(x) = xray.as_deref_mut().filter(|x| x.config().is_some()) {
+        let hit = x.pick(|| {
+            use rand_core::RngCore;
+            rt.game.rng.next_u32() as f32 / u32::MAX as f32
+        });
+        if let (Some(hit), Some(c)) = (hit.filter(|h| free && playing && !player_dead && (h.died || vats.phase == Phase::Off)), x.config().copied()) {
+            let target = FormId(hit.actor);
+            cam.watches.retain(|w| w.shot.target != target);
+            if let Ok(mut k) = crate::combat::PLAYER_KILLS.lock() {
+                k.retain(|k| k.0 != target);
+            }
+            let body = middle(&phys, &player, target);
+            // The side with more room, and for an arm or a leg its own, not the other one's.
+            let kept = |side: f32, phys: &mut PhysState| {
+                let (want, look) = crate::plugin_ports::xray_killcam::stands(&c, &hit, side);
+                let out = Vec3::new(want.x - look.x, want.y - look.y, 0.0).normalize_or_zero();
+                let own = body.map_or(0.0, |b| (Vec3::from_array(hit.at) - b).dot(out).clamp(-9.0, 9.0));
+                (clear(phys, look, want) - look).length() + own * 1.5
+            };
+            let side = if kept(-1.0, &mut phys) > kept(1.0, &mut phys) + 2.0 { -1.0 } else { 1.0 };
+            x.start(hit, side);
+            if c.cinematic {
+                if let Some(m) = cam.show.take().and_then(|s| s.playing).and_then(|p| p.imod) {
+                    rt.game.remove_image_modifier(m);
+                }
+                cam.linger = None;
+                let angle = if c.close_up { Angle::Wound } else { Angle::Target };
+                cam.show = Some(Show { kind: Kind::Kill, target, shots: Vec::new(), next: 0, playing: None, real: 0.0, held: 0, angle: Some((angle, side)), fallback: Some(wound_shot(&c)), seen: None, focus: 0.0, moved: TargetMoved::default(), first_attack: false, last_placed: None, projectile: None, last_projectile: None });
+                cam.shown += 1;
+            }
+        }
+    }
+    let free = !matches!(cam.show.as_ref().map(|s| s.kind), Some(Kind::Kill));
     // The player's kills outside VATS mode: one may have its own kill camera under the
     // player's tweak, choosing `*KC` paths (`GetVATSValue(6, 18)`) and waiting
     // `fKillCameraCooldown` after each camera that actually plays
@@ -1170,6 +1214,16 @@ fn update(
             cam.linger = None;
         }
     }
+    // The wound goes with its camera; without one of its own it has its time and no more.
+    if let Some(x) = xray.as_deref_mut().filter(|x| x.shown.is_some()) {
+        let own = x.config().is_some_and(|c| c.cinematic);
+        let on = cam.show.as_ref().is_some_and(|s| s.kind == Kind::Kill && x.shown.is_some_and(|w| w.hit.actor == s.target.0));
+        if (own && !on) || !playing || player_dead {
+            x.shown = None;
+        } else if !virt.is_paused() {
+            x.step(real.delta_secs());
+        }
+    }
     let Some(show) = cam.show.as_mut() else {
         control.cinematic = cam.linger.is_some_and(Linger::is_cinematic);
         return;
@@ -1268,6 +1322,8 @@ fn update(
                     def.model.as_deref().filter(|m| !m.is_empty()).and_then(|m| models.camera_model(&format!("meshes\\{m}")))
                 };
                 show.angle = match show.kind {
+                    // An X-ray kill camera's own.
+                    Kind::Kill if show.shots.is_empty() => show.angle,
                     Kind::Attack(stage) if !first_person && model.is_none() => {
                         if let Some(existing) = show.angle {
                             Some(existing)
@@ -1314,7 +1370,7 @@ fn update(
                 // ([`KILL_HOLD`]).
                 let last = show.next >= show.shots.len();
                 let length = match show.kind {
-                    Kind::Kill if last => length + CLASSIC_HOLD + KILL_HOLD,
+                    Kind::Kill if last && !show.shots.is_empty() => length + CLASSIC_HOLD + KILL_HOLD,
                     Kind::Attack(CamStage::Hit) if last => length + CLASSIC_HOLD,
                     _ => length,
                 };
@@ -1495,6 +1551,7 @@ fn place(
     player: Res<Player>,
     mut phys: ResMut<PhysState>,
     combat: Option<Res<crate::combat::Combat>>,
+    xray: Option<Res<crate::plugin_ports::xray_killcam::XRayKillcam>>,
     mut cams: Query<(&mut Transform, Option<&mut Projection>), With<PlayerCamera>>,
 ) {
     let Ok((mut t, proj)) = cams.single_mut() else { return };
@@ -1532,6 +1589,16 @@ fn place(
         },
     };
     if let Some((angle, side, who, seen)) = angled {
+        if angle == Angle::Wound {
+            if let Some((want, look)) = xray.as_deref().and_then(crate::plugin_ports::xray_killcam::XRayKillcam::close_up) {
+                let eye = clear(&mut phys, look, want);
+                let (from, to) = (space::to_bevy(eye.to_array()), space::to_bevy(look.to_array()));
+                if (to - from).length_squared() > 1e-4 && from.is_finite() && to.is_finite() {
+                    *t = Transform::from_translation(from).looking_at(to, Vec3::Y);
+                }
+            }
+            return;
+        }
         let target = seen.or_else(|| middle(&phys, &player, who)).unwrap_or(attacker);
         let Some((want, look)) = angle_spot(angle, side, attacker, player_look(&player), target) else { return };
         let eye = clear(&mut phys, look, want);

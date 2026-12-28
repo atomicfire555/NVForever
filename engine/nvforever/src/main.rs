@@ -240,6 +240,7 @@ mod grass_fire_fx;
 mod ground_dust;
 mod head_look;
 mod hit_reactions;
+mod xray_killcam;
 mod rigid_head_probe;
 mod idles;
 mod light_shadow_casters;
@@ -3316,7 +3317,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         // `--mo2` does not replace `SaveConfig`: the profile's `saves` folder is read for
         // `--load` only (`start_from_save`), and every save NVForever makes goes to its own
         // home folder, never into MO2's (maintainer decision 2026-11-18; #1526 phase 2b).
-        app.add_plugins(hit_reactions::HitReactionsPlugin);
+        app.add_plugins((hit_reactions::HitReactionsPlugin, xray_killcam::XRayKillcamPlugin));
         // A benchmark's play mode (battle scenes, #5421) reads and writes nothing of the
         // player's: no INI, no key bindings, no launcher page, no saves (`BenchmarkRun`).
         if benchmarking {

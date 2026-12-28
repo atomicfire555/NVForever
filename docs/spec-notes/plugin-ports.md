@@ -24,6 +24,7 @@ script or menu writes it. There is no row of ours for them.
 | Simple Fog Remover 1.1 (`SimpleFogRemover`) | 77735 | `no_fog.rs`, nvforever `sky.rs` | fog indoors |
 | Debug Lockpick (`nvse_debug_lockpick`) | 66316 | `lockpick_debug.rs` | |
 | ThatPlugin NVSE 0.4.6 (`ThatPlugin-NVSE`) | 96976 | `that_plugin.rs` | the parts the mod has off: the ammunition counter's looks, guided projectiles, kept scale, no swapping without a reload; others than the player spending ammunition on blows |
+| Sniper Elite Killcam 1.1.0 (`XRayKillcamNVSE`) | 99986 | `xray_killcam.rs`, `kill_cam.rs`, drawn by nvforever `xray_killcam.rs` | the bullet camera, the mod's sound folders and its anatomy files, the small extra view, horses |
 | X-Ray Killcam cancel key (`XRayKillcamCancel`) | the fork owner's | `kill_cam_cancel.rs` | |
 
 **Penetrate and Ricochet with NV Destruction** (docs/design/breakable-cover.md) [design]: a round goes on

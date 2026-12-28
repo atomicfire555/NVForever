@@ -297,7 +297,7 @@ pub fn copy_draw(mesh_skinned: Option<bool>, skin_joints: Option<usize>) -> Copy
 
 /// A mesh extracted to the render world has no attributes left to read: unskinned here,
 /// never a panic (#7847).
-fn mesh_is_skinned(m: &Mesh) -> bool {
+pub(crate) fn mesh_is_skinned(m: &Mesh) -> bool {
     let has = |a| matches!(m.try_attribute_option(a), Ok(Some(_)));
     has(Mesh::ATTRIBUTE_JOINT_INDEX) && has(Mesh::ATTRIBUTE_JOINT_WEIGHT)
 }

@@ -29,13 +29,14 @@ pub mod penetrate;
 pub mod player_physics;
 pub mod power_armor_voice;
 pub mod that_plugin;
+pub mod xray_killcam;
 
 /// Every module's systems.
 pub struct PluginPortsPlugin;
 
 impl Plugin for PluginPortsPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins((power_armor_voice::PowerArmorVoicePlugin, involuntary_discharge::InvoluntaryDischargePlugin, player_physics::PlayerPhysicsPlugin, kill_cam_cancel::KillCamCancelPlugin, lockpick_debug::LockpickDebugPlugin, no_fog::NoFogPlugin, hit_reactions::HitReactionsPlugin, penetrate::PenetratePlugin, that_plugin::ThatPluginPlugin));
+        app.add_plugins((power_armor_voice::PowerArmorVoicePlugin, involuntary_discharge::InvoluntaryDischargePlugin, player_physics::PlayerPhysicsPlugin, kill_cam_cancel::KillCamCancelPlugin, lockpick_debug::LockpickDebugPlugin, no_fog::NoFogPlugin, hit_reactions::HitReactionsPlugin, penetrate::PenetratePlugin, that_plugin::ThatPluginPlugin, xray_killcam::XRayKillcamPlugin));
     }
 }
 

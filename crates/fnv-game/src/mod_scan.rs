@@ -123,6 +123,7 @@ const DLLS: &[(&str, Dll)] = &[
     ("simplefogremover", Dll::BuiltIn),
     ("thatplugin-nvse", Dll::BuiltIn),
     ("xraykillcamcancel", Dll::BuiltIn),
+    ("xraykillcamnvse", Dll::BuiltIn),
     // The engine's own: the console's Tab (console.md) and the book menu (book_menu.rs).
     ("nvse_console_autocomplete", Dll::BuiltIn),
     ("bookmenurestored", Dll::BuiltIn),

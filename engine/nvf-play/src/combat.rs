@@ -7290,6 +7290,26 @@ fn hit_actor_inner(
                 died: r.died,
             });
         }
+        if let (true, Some(at), Some(dir), true) = (mine && blast.is_empty() && !info.explosion, info.hit_pos, info.hit_dir, crate::plugin_ports::xray_killcam::on()) {
+            use crate::plugin_ports::xray_killcam as xray;
+            let skill = info.weapon.and_then(|w| rt.game.data.weapon_skills.get(&w).copied());
+            let by_hand = info.projectile.is_none() && skill.is_none_or(|s| s == i64::from(fnv_game::actor_values::MELEE_WEAPONS) || s == i64::from(fnv_game::actor_values::UNARMED));
+            xray::note(xray::Hit {
+                actor: target.0,
+                body: xray::Body::of(rt.game.creature_type(target)),
+                location: info.location,
+                at,
+                dir,
+                blow: match by_hand {
+                    true if info.weapon.is_some_and(|w| xray::cuts(&rt.game.data.name(w))) => xray::Blow::Cut,
+                    true => xray::Blow::Crush,
+                    false => xray::Blow::Round(xray::round_radius(info.base_weapon_damage as f32)),
+                },
+                died: r.died,
+                crippled: r.crippled,
+                critical: info.critical,
+            });
+        }
         hit = Some(ActorHit { form_id: target.0, died: r.died, knocked_out: r.knocked_out, location: info.location, crippled: r.crippled, part_crippled: r.limb.is_some_and(|(_, c)| c <= 0.0), torso_crippled, by: info.attacker, share: if r.max_health > 0.0 { (r.dealt / r.max_health) as f32 } else { 0.0 }, guard_broken, weapon: info.weapon });
     }
     Some((r, hit))

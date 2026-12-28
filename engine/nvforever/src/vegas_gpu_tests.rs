@@ -25,7 +25,7 @@ static FAULTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 struct Shot(Option<Image>);
 
 /// Bevy with a Vulkan device and no window, and the rows `on`.
-fn device(on: &[&str]) -> App {
+pub(crate) fn device(on: &[&str]) -> App {
     let mut app = App::new();
     app.add_plugins(crate::vegas_ray_maps::MicromapsInitPlugin { asked: std::env::var_os("VEGAS_MICROMAPS").is_some() });
     app.add_plugins(
@@ -128,7 +128,7 @@ fn yard(mut sky: crate::sky::SkyState, on: &[&str], hdr: bool, msaa: Msaa, indoo
 
 /// With `VEGAS_LIVE` the shaders are those of the source in that folder (or, for `1`, of the source here) as they are
 /// now, not as they were built in: one build then draws a picture with an older source's too.
-fn live(app: &App) {
+pub(crate) fn live(app: &App) {
     let Some(from) = std::env::var_os("VEGAS_LIVE") else { return };
     let here = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let engine = if from == "1" { here.to_owned() } else { std::path::Path::new(&from).join("engine") };
@@ -145,11 +145,11 @@ fn live(app: &App) {
 }
 
 #[derive(Resource)]
-struct Target(Handle<Image>);
+pub(crate) struct Target(pub Handle<Image>);
 
 /// The picture's size, where it is not 320 by 180.
 #[derive(Resource, Clone, Copy)]
-struct Size(usize, usize);
+pub(crate) struct Size(pub usize, pub usize);
 
 /// Some frames with a turn and a shot in them, then the picture.
 fn draw(name: &str, on: &[&str], hdr: bool, msaa: Msaa, indoors: bool) -> Vec<u8> {
@@ -168,7 +168,7 @@ fn draw(name: &str, on: &[&str], hdr: bool, msaa: Msaa, indoors: bool) -> Vec<u8
 }
 
 /// The picture `app` has drawn, once nothing went wrong.
-fn take(name: &str, app: &mut App) -> Vec<u8> {
+pub(crate) fn take(name: &str, app: &mut App) -> Vec<u8> {
     let target = app.world().resource::<Target>().0.clone();
     app.world_mut().spawn(Screenshot::image(target)).observe(|e: On<ScreenshotCaptured>, mut shot: ResMut<Shot>| shot.0 = Some(e.image.clone()));
     for _ in 0..200 {
