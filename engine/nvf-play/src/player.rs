@@ -1208,6 +1208,7 @@ type StepHolds<'w, 's> = (
     ResMut<'w, crate::inertia::MovementInertia>,
     Option<Res<'w, crate::vats_mode::VatsMode>>,
     Local<'s, VatsWatch>,
+    Option<ResMut<'w, crate::plugin_ports::player_physics::Physics>>,
 );
 
 type StepSettings<'w> = (
@@ -2054,7 +2055,7 @@ fn step(
     (limbs, pace, perk_pace, reload_pace, stat_pace, toddler, sprinting): Paces,
     (turbo, mut load, mut rate): Meters,
     (mut seat, mut landed, mut p2b_hooks, root_motion): StepHooks,
-    (mut blocks, noclip, mut inertia, vats, mut watch): StepHolds,
+    (mut blocks, noclip, mut inertia, vats, mut watch, mut quake): StepHolds,
     (mut falls, mut fell, mut lunge): (Option<ResMut<crate::falls::Falls>>, MessageWriter<crate::falls::Fell>, ResMut<Lunge>),
     (tweaks, mut control, hold, off_chain, control_settings): StepSettings,
     mut jump_events: jump_event::JumpEvents,
@@ -2317,6 +2318,14 @@ fn step(
     for i in 0..n {
         let _tick = info_span!("phys::tick").entered();
         let began = meter.now();
+        // The Player Physics mod's movement, while nothing else moves the player.
+        let quake_free = playing && !held.on && d.auto_walk <= 0.0 && player_vel.is_empty() && !lunge.carrying && root_motion.as_deref().is_none_or(|r| r.player.is_none());
+        let mut quake = quake.as_deref_mut().and_then(|q| q.takes(c, quake_free).then_some(q));
+        if let (Some(q), Some((k, ..))) = (quake.as_deref_mut(), lunge.knock.as_ref()) {
+            // The mod makes a blow's knockback a change of speed.
+            q.push(k.dir, k.speed);
+            lunge.knock = None;
+        }
         // Swimming or not is the character's state after the last step.
         let [vx, vy, vz] = if d.auto_walk > 0.0 {
             let (s, c) = player.heading.sin_cos();
@@ -2392,7 +2401,9 @@ fn step(
             };
             // On the ground the velocity speeds up and slows down (`crate::inertia`); in
             // the air the controller's own rules take the keys' velocity.
-            let [x, y] = if inertia.ground() && c.grounded { inertia.step(key, intent.walk && sprint.0 < crate::sprint::RUN_GAIT_FROM, dt) } else { key };
+            let [x, y] = if let Some(q) = quake.as_deref_mut() {
+                q.step(c, key, intent.jump && i == 0, dt)
+            } else if inertia.ground() && c.grounded { inertia.step(key, intent.walk && sprint.0 < crate::sprint::RUN_GAIT_FROM, dt) } else { key };
             // A code mod's root motion on the ground (Code Mods 0.4 `movement-control`,
             // docs/design/code-mods-0.4-animation.md §6.3) replaces the keys' speed.
             let [x, y] = root_motion.as_deref().and_then(|r| r.player).filter(|_| c.grounded).unwrap_or([x, y]);
@@ -2422,7 +2433,7 @@ fn step(
         let blocks_span = info_span!("phys::blocks").entered();
         let mut listed = None;
         let mut go = [vx, vy];
-        let mut player_ov = player_vel.horizontal();
+        let mut player_ov = if quake.is_some() { [Some(vx), Some(vy)] } else { player_vel.horizontal() };
         // A code mod's root motion (Code Mods 0.4) replaces the velocity the walking system asked for.
         let mut walking: Vec<([f32; 2], [Option<f32>; 2])> = p
             .npcs
@@ -2513,11 +2524,19 @@ fn step(
             let agility = stat_pace.as_deref().map_or(1.0, |p| p.1);
             c.params.jump_height = base.jump_height * t.crippled_leg_jump.powi(legs) * speed * agility;
         }
+        let jump_height = c.params.jump_height;
+        if let Some(q) = quake.as_deref() {
+            c.params.jump_height = q.jump_height(jump_height);
+        }
         let s = move_player_with_tracking(
             &mut p.world, c,
             CharacterInput { velocity: go, override_velocity: player_ov, override_vertical: player_vel.vertical(), jump: intent.jump && i == 0, vertical: vz, view },
             p2b_hooks.as_deref(),
         );
+        c.params.jump_height = jump_height;
+        if let Some(q) = quake.as_deref_mut() {
+            q.after(c, fast, [carry[0] + kb[0] + pushed[0] / (dt * fast), carry[1] + kb[1] + pushed[1] / (dt * fast)], s.landed_speed);
+        }
         jump_events.record(FormId::PLAYER_REF, &s);
         if let Some(f) = c.freed.take() {
             info!(
@@ -2526,7 +2545,8 @@ fn step(
             );
         }
         record_p2b_step(p2b_hooks.as_deref_mut(), FormId::PLAYER_REF, dt, c, &s);
-        if inertia.ground() {
+        let springs = inertia.ground() && quake.is_none();
+        if springs {
             // A landing lands into the inertia, not the game's landing speed profile; a
             // hard one takes speed out of it (Landing weight).
             c.since_landing = None;
@@ -2534,7 +2554,7 @@ fn step(
                 inertia.land(speed);
             }
         }
-        if !inertia.ground() || !c.grounded || c.swimming || d.auto_walk > 0.0 || !player_vel.is_empty() {
+        if !springs || !c.grounded || c.swimming || d.auto_walk > 0.0 || !player_vel.is_empty() {
             // Off the ground, in the water, switched off, or script-overridden: the spring
             // takes what the character did, so the ground picks up from there.
             inertia.follow(c.velocity);

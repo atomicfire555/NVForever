@@ -848,7 +848,7 @@ fn update(
     mut models: ModelCtx,
     setting: Option<Res<KillCamSetting>>,
     mouse: Option<Res<ButtonInput<MouseButton>>>,
-    (tweaks, place): (Option<Res<crate::tweaks::TweakSettings>>, crate::script::ScriptPlace),
+    (tweaks, place, cancel): (Option<Res<crate::tweaks::TweakSettings>>, crate::script::ScriptPlace, Option<Res<crate::plugin_ports::kill_cam_cancel::CancelKey>>),
 ) {
     let setting = setting.map_or_else(KillCamSetting::default, |s| *s);
     // The player's tweak: a right click ends the camera [design: docs/design/tweaks.md;
@@ -1206,7 +1206,7 @@ fn update(
         Some("the player died")
     } else if !playing {
         Some("a menu opened")
-    } else if skip_key {
+    } else if skip_key || cancel.is_some_and(|c| c.ends(vats.phase != Phase::Off, show.real)) {
         Some("the player skipped it")
     } else if matches!(show.kind, Kind::Attack(_)) && vats.phase != Phase::Firing {
         Some("the attacks stopped")

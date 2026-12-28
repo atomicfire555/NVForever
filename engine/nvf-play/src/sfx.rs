@@ -907,12 +907,15 @@ pub struct Panned<T: Decodable + TypePath + Clone> {
     /// Played through a talking activator's mild EQ ([`VoiceFilter::intercom`]); the voice
     /// filter wins when both are asked.
     pub intercom_eq: bool,
+    /// Played through the installed mod Power Armor Voice's effect, which wins over both
+    /// ([`crate::plugin_ports::power_armor_voice`]).
+    pub helmet: Option<crate::plugin_ports::power_armor_voice::Effect>,
 }
 
 impl<T: Decodable + TypePath + Clone> Panned<T> {
     /// Panned, without reverb.
     pub fn new(inner: T, pan: Pan) -> Panned<T> {
-        Panned { inner, pan, reverb: None, voice_filter: false, intercom_eq: false }
+        Panned { inner, pan, reverb: None, voice_filter: false, intercom_eq: false, helmet: None }
     }
 }
 
@@ -995,7 +998,9 @@ impl<T: Decodable + TypePath + Clone> Decodable for Panned<T> {
         let input = self.inner.decoder();
         let reverb = self.reverb.as_ref().map(|p| p.reverb(input.sample_rate().get()));
         let rate = input.sample_rate().get();
-        let filter = if self.voice_filter {
+        let filter = if let Some(effect) = self.helmet {
+            Some(VoiceFilter::helmet(effect, rate))
+        } else if self.voice_filter {
             Some(VoiceFilter::new(rate))
         } else {
             self.intercom_eq.then(|| VoiceFilter::intercom(rate))

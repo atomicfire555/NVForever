@@ -1866,3 +1866,24 @@ fn smooth_ironsights_value_shims_round_trip_and_reset_on_new_session() {
     assert_eq!(q(&mut g_reloaded, "SetFunctionValue (GetSmoothIronsightsValue 0)"), n(0.0));
     assert_eq!(q(&mut g_reloaded, "SetFunctionValue (GSIV 1)"), n(0.0));
 }
+
+/// Player Physics' script layer (docs/spec-notes/plugin-ports.md): begins without their end
+/// are counted, and none lasts past 30 seconds.
+#[test]
+fn player_physics_interactions_are_counted_and_let_go() {
+    let f = fixture();
+    let mut g = game(&f);
+    let held = |g: &fnv_game::Game| g.small.interactions.any(g.small.real_seconds);
+    assert_eq!(q(&mut g, "SetFunctionValue (PPScriptLayerReady)"), n(1.0));
+    assert!(!held(&g));
+    q(&mut g, "PPBeginInteraction");
+    q(&mut g, "PPBeginInteraction");
+    q(&mut g, "PPEndInteraction");
+    assert!(held(&g));
+    q(&mut g, "PPEndInteraction");
+    assert!(!held(&g));
+    assert_eq!(q(&mut g, "SetFunctionValue (PPEndInteraction)"), n(0.0));
+    q(&mut g, "PPBeginInteraction");
+    g.small.real_seconds += 31.0;
+    assert!(!held(&g));
+}

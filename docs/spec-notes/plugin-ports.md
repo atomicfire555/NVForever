@@ -1,0 +1,44 @@
+# The work of xNVSE plugins, done by the engine
+
+NVForever loads no plugin's DLL (docs/design/extender-compat.md §2), so a mod that is a DLL and
+nothing else did nothing here. The modules of `engine/nvf-play/src/plugin_ports/` are our own
+versions of some of them. What each does, and which figures are ours, is in the module's own notes;
+this page says where the facts came from and what is left out.
+
+**Sources.** Only what an author publishes for players: the mod's page, its readme, its settings
+file with the comments in it, its mod menu file and a script file it ships as text. No DLL was
+opened and no source code of any of them was read, also where the source is public (LEGAL.md).
+Read 2026-12-28. Tags as elsewhere: [documented], [design], [hypothesis].
+
+**When they work.** While the plugin's DLL or its settings file is in Data (a Mod Organizer 2 mod
+folder too); without, nothing runs. The settings file is read as the mod names it and again when a
+script or menu writes it. There is no row of ours for them.
+
+| Plugin (file) | Nexus | Module | Left out |
+|---|---|---|---|
+| Hit Reactions 1.1.0 (`HitReactionNVSE`) | 97307 | `hit_reactions.rs`, drawn by nvforever `hit_reactions.rs` | the player's own reactions, the hunched posture (both off in the mod), `fPelvisHit` |
+| Involuntary Discharge 1.0.1 (`InvoluntaryDischargeNVSE`) | 97308 | `involuntary_discharge.rs` | what the player or a script drops |
+| Penetrate and Ricochet (`PenetrateAndRicochet`) | 89149 | `penetrate.rs`, `combat.rs` `go_on` | explosive rounds and rockets; `APDamageThreshold`, `PenetrateMaterialPenalty` and other keys whose meaning is not published |
+| Player Physics 1.0.3 (`PlayerPhysics`) | 99081 | `player_physics.rs`, `player.rs` `step` | `bClipVelocityToSlope`, the patches of the original's code |
+| Power Armor Voice (`PowerArmorVoice`) | 101257 | `power_armor_voice.rs` | |
+| Simple Fog Remover 1.1 (`SimpleFogRemover`) | 77735 | `no_fog.rs`, nvforever `sky.rs` | fog indoors |
+| Debug Lockpick (`nvse_debug_lockpick`) | 66316 | `lockpick_debug.rs` | |
+| ThatPlugin NVSE 0.4.6 (`ThatPlugin-NVSE`) | 96976 | `that_plugin.rs` | the parts the mod has off: the ammunition counter's looks, guided projectiles, kept scale, no swapping without a reload; others than the player spending ammunition on blows |
+| X-Ray Killcam cancel key (`XRayKillcamCancel`) | the fork owner's | `kill_cam_cancel.rs` | |
+
+**Penetrate and Ricochet with NV Destruction** (docs/design/breakable-cover.md) [design]: a round goes on
+once. On cover that breaks it goes on by that mod's rules; on anything else, and indoors, by Penetrate
+and Ricochet's.
+
+**Script words.** `PPScriptLayerReady`, `PPBeginInteraction` and `PPEndInteraction` are Player
+Physics' own; the mod's script file `ln_PlayerPhysics.txt` calls them. They are in the function
+catalogue under the origin `PlayerPhysics` and count who else moves the player
+(`fnv_game::ext_state::nvse_small::Interactions`).
+
+**Not needed here.** Basic Console Autocomplete (`nvse_console_autocomplete`): the console completes
+with Tab (docs/design/console.md). Book Menu Restored: the engine has the book menu. Vanilla Plus
+Terrain and Town RT16 change the original's renderer.
+
+**Not done.** X-Ray Killcam (`XRayKillcamNVSE`): its picture of the body's inside needs art and a
+camera of its own. NVWorkshop: a building system the size of a game mode, and it needs Fallout 4's
+files. `frontier_tweaks` and `TheFrontier`: nothing about what they do is published.

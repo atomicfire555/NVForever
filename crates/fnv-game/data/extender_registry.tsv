@@ -2388,6 +2388,9 @@ pn_listclear	nvse_small	implemented	Clears an explicit FLST form list, returns 0
 pn_setconditiondamagepenalty	nvse_small	implemented	Accepts multipliers in [0,1] only (outliers ignored), applies the last accepted value to the condition-damage slope while JIP readback stays separate, observed and tested
 pn_setexplosionforce	nvse_small	partial	Stores finite f32 force in the EXPL DATA/force override read by PN/JIP getters and explosion traits, returns 0. Engine blast push still uses the authored EXPL force
 pow	script	implemented	Raises the first argument to the supplied power.
+ppbegininteraction	nvse_small	implemented	Another mod moves the player: Player Physics' movement stands down until PPEndInteraction or 30 seconds.
+ppendinteraction	nvse_small	implemented	Ends one PPBeginInteraction.
+ppscriptlayerready	nvse_small	implemented	Player Physics' script layer says it is there. Nothing depends on it.
 preadfile	mod_files	review	Returns lines start..end (end excluded, documented and observed) from the game folder as a list. A missing file giving an empty array is [hypothesis], unprobed against the original.
 print	script	implemented	Converts the expression result to text and prints it to the console.
 printactivetile	ui_functions	review	Writes the highlighted tile name alone to the console, and nothing when no tile is highlighted. The original console line format is unverified.

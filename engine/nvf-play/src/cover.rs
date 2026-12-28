@@ -73,6 +73,8 @@ pub struct Struck {
     pub on: bool,
     hits: Vec<Hit>,
     blasts: Vec<Blast>,
+    /// Marks of rounds that went on through what is no cover, shown with the next frame's.
+    pub(crate) marks: Vec<crate::combat::ImpactFx>,
 }
 
 struct Hit {
@@ -105,6 +107,7 @@ struct Blast {
 
 impl Struck {
     /// A round of `weapon` landed on `object`.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn shot(&mut self, object: u32, at: V3, normal: V3, dir: V3, (weapon, ammo): (FormId, Option<FormId>), (w, pellets): (&WeaponStats, u32), round: Box<Shot>) {
         if !self.on {
             return;
@@ -360,6 +363,7 @@ fn listed(plugins: &[fnv_esm::Plugin], id: FormId) -> Option<(String, u32)> {
 
 /// A round's strength: its gun's row, its cartridge's, or an estimate from its damage; with
 /// the share `power` it still has.
+#[allow(clippy::too_many_arguments)]
 fn strength(t: &Tables, plugins: &[fnv_esm::Plugin], weapon: FormId, ammo: Option<FormId>, damage: f32, pellets: u32, burns: bool, power: f32) -> Round {
     let row = listed(plugins, weapon).and_then(|k| t.guns.get(&k)).or_else(|| ammo.and_then(|a| listed(plugins, a)).and_then(|k| t.ammo.get(&k)));
     let mut r = row.copied().unwrap_or_else(|| round_of_damage(damage, pellets, burns));
@@ -474,13 +478,23 @@ fn break_cover(mut state: ResMut<CoverState>, mut c: ResMut<Combat>, mut phys: R
     }
     // "Breakable open-air cover" [documented: README].
     if phys.location().interior.is_some() {
-        (c.cover.hits, c.cover.blasts) = Default::default();
+        c.cover.blasts.clear();
+        for h in std::mem::take(&mut c.cover.hits) {
+            no_cover(&mut c, h);
+        }
         return;
     }
     let ctx = LoadCtx { d: &d, sim: &sim, data: data.as_deref() };
     let destructible = |r: u32| script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.is_destructible(FormId(r)));
     let today = sim.world.calendar().map_or(0.0, |c| c.days_passed);
     deal_all(&mut state, &mut c, &mut phys, &ctx, &destructible, (today, time.elapsed_secs_f64()));
+}
+
+/// What a hit struck never breaks: its round is another mod's to send on.
+fn no_cover(c: &mut Combat, h: Hit) {
+    if let What::Shot { round, .. } = h.what {
+        c.go_on_otherwise(*round);
+    }
 }
 
 /// [`break_cover`] with all it needs: `now`: the game's day and the seconds played.
@@ -495,7 +509,10 @@ fn deal_all(state: &mut CoverState, c: &mut Combat, phys: &mut PhysState, ctx: &
         if matches!(h.what, What::Blow { .. }) && !s.melee {
             continue;
         }
-        let Some(t) = find(state, phys, ctx, destructible(h.object), h.object, &s, true) else { continue };
+        let Some(t) = find(state, phys, ctx, destructible(h.object), h.object, &s, true) else {
+            no_cover(c, h);
+            continue;
+        };
         (t.day, t.hit) = (today, now);
         let (done, on) = deal(t, &h, &s, |w| match *w {
             What::Shot { weapon, ammo, damage, pellets, burns, ref round } => Some(strength(&tables, ctx.d.lo.plugins, weapon, ammo, damage, pellets, burns, round.power())),
@@ -777,6 +794,23 @@ mod tests {
     /// Whether a ray along the aim passes the wall.
     fn clear(phys: &mut PhysState, (at, dir): (V3, V3)) -> bool {
         phys.world.queries().ray(geom::sub(at, geom::scale(dir, 50.0)), dir, 100.0, &Filter { no_terrain: true, ..Filter::default() }).is_none()
+    }
+
+    /// With Penetrate and Ricochet in too, a round goes on once: by it where nothing breaks, by
+    /// the cover's own rules where it does.
+    #[test]
+    fn a_round_goes_on_once_with_both_mods() {
+        let (mut state, mut c, mut phys) = stand();
+        let (at, dir) = aim(&state, 20.0, 10.0);
+        let w = WeaponStats { base_damage: 16, ..Default::default() };
+        for (object, flying) in [(WALL, 0), (WALL + 1, 1)] {
+            let mut round = crate::combat::Round::for_test(geom::sub(at, geom::scale(dir, 100.0)), dir);
+            Combat::test_otherwise(&mut round, 0.4);
+            c.cover.shot(object, at, geom::scale(dir, -1.0), dir, (FormId(1), None), (&w, 1), round);
+            run(&mut state, &mut c, &mut phys);
+            assert_eq!(c.in_flight(), flying, "{object:08X}");
+        }
+        assert_eq!(c.test_flying().next().map(|f| f.1), Some(0.4));
     }
 
     #[test]

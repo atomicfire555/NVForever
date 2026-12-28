@@ -113,6 +113,19 @@ const DLLS: &[(&str, Dll)] = &[
     ("floatingsubtitlesnvse", Dll::BuiltIn),
     // Cover that breaks (nvf-play's cover.rs; what is not built: docs/design/breakable-cover.md §6).
     ("nvdestruction", Dll::BuiltIn),
+    // nvf-play's plugin_ports (docs/spec-notes/plugin-ports.md).
+    ("hitreactionnvse", Dll::BuiltIn),
+    ("involuntarydischargenvse", Dll::BuiltIn),
+    ("nvse_debug_lockpick", Dll::BuiltIn),
+    ("penetrateandricochet", Dll::BuiltIn),
+    ("playerphysics", Dll::BuiltIn),
+    ("powerarmorvoice", Dll::BuiltIn),
+    ("simplefogremover", Dll::BuiltIn),
+    ("thatplugin-nvse", Dll::BuiltIn),
+    ("xraykillcamcancel", Dll::BuiltIn),
+    // The engine's own: the console's Tab (console.md) and the book menu (book_menu.rs).
+    ("nvse_console_autocomplete", Dll::BuiltIn),
+    ("bookmenurestored", Dll::BuiltIn),
     // This fork's own port (docs/design/vegas-shaders.md).
     ("vegasshaders", Dll::BuiltIn),
     // docs/settings-reference.md `npc-diagonal-movement`, off by default.
@@ -130,6 +143,8 @@ const DLLS: &[(&str, Dll)] = &[
     ("psycho_engine_fixes_helper", Dll::OriginalOnly),
     ("highresbloom", Dll::OriginalOnly),
     ("highreswaterdepth", Dll::OriginalOnly),
+    ("vanillaplusterrain", Dll::OriginalOnly),
+    ("townrt16", Dll::OriginalOnly),
     ("supdatechecker", Dll::OriginalOnly),
     ("fogculling", Dll::OriginalOnly),
     ("fallout shader loader", Dll::OriginalOnly),

@@ -105,6 +105,8 @@ pub struct VoiceFilter {
     /// The talking activator's EQ: `low_cut` is its dip and `high_cut` its low-pass,
     /// nothing else ([`VoiceFilter::intercom`]).
     eq_only: bool,
+    /// The mod Power Armor Voice's effect, nothing else ([`VoiceFilter::helmet`]).
+    helmet: Option<crate::plugin_ports::power_armor_voice::Chain>,
 }
 
 impl VoiceFilter {
@@ -116,6 +118,7 @@ impl VoiceFilter {
             ring: vec![0.0; ((RING_SECONDS * r).round() as usize).max(1)],
             at: 0,
             eq_only: false,
+            helmet: None,
         }
     }
 
@@ -128,11 +131,20 @@ impl VoiceFilter {
             ring: vec![0.0],
             at: 0,
             eq_only: true,
+            helmet: None,
         }
+    }
+
+    /// The installed mod Power Armor Voice's effect (`crate::plugin_ports::power_armor_voice`).
+    pub fn helmet(effect: crate::plugin_ports::power_armor_voice::Effect, rate: u32) -> VoiceFilter {
+        VoiceFilter { helmet: Some(crate::plugin_ports::power_armor_voice::Chain::new(effect, rate)), ..VoiceFilter::intercom(rate) }
     }
 
     /// One sample through the filter.
     pub fn run(&mut self, x: f32) -> f32 {
+        if let Some(helmet) = &mut self.helmet {
+            return helmet.run(x);
+        }
         let band = self.high_cut.run(self.low_cut.run(x));
         if self.eq_only {
             return band;

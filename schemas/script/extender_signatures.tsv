@@ -2068,6 +2068,9 @@ PN_ListClear	PN	-	0x212A	formList:FormList/form
 PN_SetConditionDamagePenalty	PN	-	0x212C	multiplier:float/float
 PN_SetExplosionForce	PN	-	0x2129	force:float/float; explosion:ref/reference
 Pow	FOSE1	-	0x14D3	num1:float/float; num2:float/float
+PPBeginInteraction	PlayerPhysics	-	-	-
+PPEndInteraction	PlayerPhysics	-	-	-
+PPScriptLayerReady	PlayerPhysics	-	-	-
 pReadFile	PP	-	-	FilePath:string/string; StartLine:int/int?; EndLine:int/int?
 Print	NVSE	-	0x1541	string:expression/other
 PrintActiveTile	FOSE1	-	0x163E	-

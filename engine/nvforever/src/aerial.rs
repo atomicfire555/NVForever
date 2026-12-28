@@ -627,7 +627,7 @@ fn update_aerial(
     meshes: Res<Assets<Mesh>>,
     mut state: Local<AerialState>,
 ) {
-    let wanted = graphics.as_deref().is_some_and(|g| g.aerial_perspective);
+    let wanted = graphics.as_deref().is_some_and(|g| g.aerial_perspective) && !nvf_play::plugin_ports::no_fog::on();
     let Ok(mut fog) = cams.single_mut() else { return };
     let installed = crate::fog::installed() && PATCH.load(Ordering::Relaxed) == PATCH_IN_PLACE;
     if wanted && PATCH.load(Ordering::Relaxed) == PATCH_FAILED && !state.said_not_installed {

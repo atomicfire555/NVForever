@@ -295,6 +295,7 @@ fn start_loop(
                         reverb,
                         voice_filter: false,
                         intercom_eq: false,
+                        helmet: None,
                     })),
                     playback,
                     AmbientSound,

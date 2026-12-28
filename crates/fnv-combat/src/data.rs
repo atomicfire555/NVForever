@@ -185,6 +185,10 @@ pub struct WeaponStats {
     pub projectile_speed_mult: Option<f32>,
     #[serde(skip)]
     pub free_fourth_shot: bool,
+    /// That mod's own value (0 without it): the engine's fourth is fixed, so only a plugin
+    /// that mends it reads this (nvf-play `plugin_ports::that_plugin`).
+    #[serde(skip)]
+    pub free_shot_value: f32,
     /// DNAM ended before `resist_type`: the short form xEdit allows (fields from the 37th
     /// on absent); the later fields then read as zero.
     pub short_dnam: bool,
@@ -418,7 +422,7 @@ impl WeaponStats {
                 Some("Increase Projectile Speed") if a > 0.0 => w.projectile_speed_mult = Some(w.projectile_speed_mult.unwrap_or(1.0) * a),
                 // "After 3 shots, the weapon's 4th shot then ignores the next use of
                 // ammunition" [documented]; the values do nothing.
-                Some("Regenerate Ammo (shots)") => w.free_fourth_shot = true,
+                Some("Regenerate Ammo (shots)") => (w.free_fourth_shot, w.free_shot_value) = (true, a),
                 // Seconds added to the recharge time, on a weapon that recharges
                 // [documented; hypothesis: only then], never below 0.1 s [design].
                 Some("Regenerate Ammo (seconds)") if w.regen_rate > 0.0 => w.regen_rate = (w.regen_rate + a).max(0.1),
@@ -1380,6 +1384,7 @@ fn weapon(cx: &mut Ctx, d: &[Decoded]) -> WeaponStats {
         mods,
         projectile_speed_mult: None,
         free_fourth_shot: false,
+        free_shot_value: 0.0,
         short_dnam: dn.is_some_and(|v| v.get("resist_type").is_none()),
         crit_damage: u(crdt, "critical_damage"),
         crit_mult: f(crdt, "crit_percent_mult"),

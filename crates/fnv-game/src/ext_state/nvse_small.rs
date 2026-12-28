@@ -76,6 +76,37 @@ pub struct SmallState {
     /// `ManOnFireNVSE.ini` cached configuration and per-actor exposure accumulator
     /// (`crate::man_on_fire`).
     pub man_on_fire: crate::man_on_fire::ManOnFireState,
+    /// Player Physics' script layer: who else moves the player (the engine's
+    /// `plugin_ports::player_physics` stands down meanwhile). Not saved.
+    pub interactions: Interactions,
+}
+
+/// The `PPBeginInteraction`s without their `PPEndInteraction` yet, by the second of play each
+/// began [documented: the comments of the mod's `ln_PlayerPhysics.txt`, "counted, not
+/// flagged", let go "after 30 seconds"].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Interactions(Vec<f64>);
+
+impl Interactions {
+    const LONGEST: f64 = 30.0;
+
+    pub fn begin(&mut self, now: f64) {
+        self.0.retain(|t| now - t < Self::LONGEST);
+        self.0.push(now);
+    }
+
+    /// The oldest is over; false when there was none.
+    pub fn end(&mut self) -> bool {
+        let any = !self.0.is_empty();
+        if any {
+            self.0.remove(0);
+        }
+        any
+    }
+
+    pub fn any(&self, now: f64) -> bool {
+        self.0.iter().any(|t| now - t < Self::LONGEST)
+    }
 }
 
 /// CacheUI's SetFrameControllerLoop callback.

@@ -287,6 +287,8 @@ pub struct Cycle {
     /// docs/spec-notes/weapon-data-fields.md §5); shots fired so far.
     free_fourth: bool,
     shots: u32,
+    /// Which shot that is: 4, unless the engine sets the mod's own figure.
+    pub free_every: u32,
     /// The trigger was held last tick (semi-automatic weapons need a fresh pull).
     held: bool,
     /// Spun up: shots have left since the trigger was last pulled.
@@ -328,6 +330,7 @@ impl Cycle {
             semi_auto_queue: 0.0,
             free_fourth: w.free_fourth_shot,
             shots: 0,
+            free_every: 4,
             held: false,
             spun: false,
             queued: None,
@@ -522,7 +525,7 @@ impl Cycle {
                         break;
                     }
                     dt -= left;
-                    let free = self.free_fourth && (self.shots + 1).is_multiple_of(4);
+                    let free = self.free_fourth && (self.shots + 1).is_multiple_of(self.free_every.max(1));
                     // The magazine emptied after the pull (an Ammo Swap, its rounds taken
                     // from the inventory): no shot, and the pull is answered as one on an
                     // empty magazine.

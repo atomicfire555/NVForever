@@ -483,7 +483,7 @@ fn update_haze(
     mut cams: Query<(&Transform, &mut DistanceFog), With<FlyCam>>,
     mut state: Local<HazeState>,
 ) {
-    let wanted = graphics.as_deref().is_some_and(|g| g.desert_haze);
+    let wanted = graphics.as_deref().is_some_and(|g| g.desert_haze) && !nvf_play::plugin_ports::no_fog::on();
     let Ok((cam_t, mut fog)) = cams.single_mut() else { return };
     let installed = crate::fog::installed() && PATCH.load(Ordering::Relaxed) == PATCH_IN_PLACE;
     if wanted && PATCH.load(Ordering::Relaxed) == PATCH_FAILED && !state.said_not_installed {

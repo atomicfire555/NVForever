@@ -9833,6 +9833,7 @@ End)"#,
             vats_dismember_roll: None,
             vats_weakpoint: Some((t0, tok0.unwrap())),
             sound: None,
+            past: Default::default(),
         };
         let proj_dealt = crate::combat::resolve_projectile_vats_weakpoint_damage(
             Some(&bridge), &proj_by, FormId(VEHICLE_REF), 20.0,

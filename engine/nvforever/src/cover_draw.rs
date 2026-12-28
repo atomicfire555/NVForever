@@ -128,6 +128,7 @@ struct Made {
     /// By shape: its mesh now; `None`: as the model has it.
     meshes: Vec<Option<Mesh>>,
     /// By falling part, its meshes with their shape.
+    #[allow(clippy::type_complexity)]
     pieces: Vec<(u64, f32, Vec<(usize, Mesh)>)>,
     ms: f64,
 }
@@ -178,7 +179,7 @@ fn soup_of(mesh: &Mesh, t: Affine3A) -> Option<(Soup, Vec<MeshVertexAttribute>)>
         kinds.push(*a);
     }
     let tris: Vec<[u32; 3]> = match mesh.indices() {
-        Some(i) => i.iter().map(|i| i as u32).collect::<Vec<_>>().chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect(),
+        Some(i) => i.iter().map(|i| i as u32).collect::<Vec<_>>().as_chunks::<3>().0.to_vec(),
         None => (0..n as u32 / 3).map(|k| [k * 3, k * 3 + 1, k * 3 + 2]).collect(),
     };
     if tris.is_empty() || tris.iter().flatten().any(|&i| i as usize >= n) {

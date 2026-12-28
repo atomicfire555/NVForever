@@ -895,8 +895,11 @@ fn play(
                 // Said through a helmet or a speaker: the voice filter (crate::voice_filter).
                 // The player's tweak leaves voices unfiltered [design: docs/design/tweaks.md].
                 let filtered = !g.tweaks.no_voice_filter && crate::voice_filter::speaker_filtered(&sim, s.speaker);
+                // The mod Power Armor Voice's effect in its place, on a helmet the game may
+                // not filter at all (crate::plugin_ports::power_armor_voice).
+                let helmet = if g.tweaks.no_voice_filter { None } else { crate::plugin_ports::power_armor_voice::effect(&sim, s.speaker) };
                 // Said through an intercom: its mild EQ (crate::voice_filter, #4486).
-                let intercom = !filtered && s.intercom;
+                let intercom = !filtered && helmet.is_none() && s.intercom;
                 // Said at a place: into the listener's room, cut at the line's end (unified audio_decide::decide).
                 let room = sfx.as_ref().and_then(|x| x.room_reverb.clone());
                 let wet_scale = sfx.as_ref().map_or(1.0, |x| x.room_reverb_wet_scale);
@@ -943,7 +946,7 @@ fn play(
                     (true, Some((pcm, ..)), Some(cut_sounds)) => {
                         let playback = PlaybackSettings::DESPAWN.with_volume(Volume::Linear(settings.volume.max(0.0)));
                         let pan = pan.clone().unwrap_or_else(|| Pan::new([1.0, 1.0]));
-                        let handle = cut_sounds.add(Panned { voice_filter: filtered, intercom_eq: intercom, reverb: reverb.clone(), ..Panned::new(pcm.clone(), pan.clone()) });
+                        let handle = cut_sounds.add(Panned { voice_filter: filtered, helmet, intercom_eq: intercom, reverb: reverb.clone(), ..Panned::new(pcm.clone(), pan.clone()) });
                         (Some(commands.spawn((AudioPlayer::<Panned<PcmSound>>(handle), playback, VoiceSound, SoundCategory::Voice, crate::audio_decide::SoundEntityId(sound_id))).id()), Some(pan))
                     }
                     _ => match (settings.play, sounds.as_mut(), bank.read(path).and_then(|b| crate::sfx::checked(path, b))) {
@@ -952,10 +955,10 @@ fn play(
                             let volume = Volume::Linear(settings.volume.max(0.0));
                             let playback = PlaybackSettings::DESPAWN.with_volume(volume);
                             // The conversation's line, filtered, at both ears whole.
-                            let pan = pan.clone().or_else(|| (filtered || intercom || needs_voice_ctrl).then(|| Pan::new([1.0, 1.0])));
+                            let pan = pan.clone().or_else(|| (filtered || helmet.is_some() || intercom || needs_voice_ctrl).then(|| Pan::new([1.0, 1.0])));
                             match (&pan, panned.as_mut()) {
                                 (Some(pan), Some(panned)) => {
-                                    let handle = panned.add(Panned { voice_filter: filtered, intercom_eq: intercom, reverb: reverb.clone(), ..Panned::new(source, pan.clone()) });
+                                    let handle = panned.add(Panned { voice_filter: filtered, helmet, intercom_eq: intercom, reverb: reverb.clone(), ..Panned::new(source, pan.clone()) });
                                     (Some(commands.spawn((AudioPlayer::<Panned<AudioSource>>(handle), playback, VoiceSound, SoundCategory::Voice, crate::audio_decide::SoundEntityId(sound_id))).id()), Some(pan.clone()))
                                 }
                                 _ => (Some(commands.spawn((AudioPlayer::new(assets.add(source)), playback, VoiceSound, SoundCategory::Voice, crate::audio_decide::SoundEntityId(sound_id))).id()), None),

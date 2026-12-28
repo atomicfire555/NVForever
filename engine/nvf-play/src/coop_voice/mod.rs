@@ -527,7 +527,7 @@ fn hear(
                 let (Some(at), Some(p)) = (at, player.as_deref()) else { continue };
                 let place = SoundAt::new(at, Some(p), second.as_deref());
                 let send = crate::reverb::for_voice(preset, reverb_on, true, true);
-                let handle = assets.add(Panned { inner: VoiceStream(r.line.clone()), pan: place.pan.clone(), reverb: send, voice_filter: false, intercom_eq: false });
+                let handle = assets.add(Panned { inner: VoiceStream(r.line.clone()), pan: place.pan.clone(), reverb: send, voice_filter: false, intercom_eq: false, helmet: None });
                 let e = commands.spawn((AudioPlayer::<Panned<VoiceStream>>(handle), PlaybackSettings::DESPAWN, place, VoiceSound { player: id }, SoundCategory::Voice, KeepsSpeed)).id();
                 r.entity = Some(e);
                 r.room = room_name;

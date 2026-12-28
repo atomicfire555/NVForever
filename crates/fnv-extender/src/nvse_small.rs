@@ -891,6 +891,18 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             }
             zero
         }
+        // ---- Player Physics' script layer ----
+        // [documented: `ln_PlayerPhysics.txt`'s comments, the mod's own shipped script,
+        // Nexus Mods `#99081` version 1.0.3; no line copied, no DLL or source read]. The
+        // engine reads the count (nvf-play `plugin_ports::player_physics`). The answers, 1
+        // but for an end without a begin, are [design]: the script uses none.
+        "ppscriptlayerready" => yes(true),
+        "ppbegininteraction" => {
+            let now = g.small.real_seconds;
+            g.small.interactions.begin(now);
+            yes(true)
+        }
+        "ppendinteraction" => yes(g.small.interactions.end()),
         // ---- New Vegas Reloaded settings shims ----
         // `NVRGetSetting`, `NVRSetSetting`, and `NVRSetSettingS` names and their
         // `section key [value]` arguments are [observed: read from `SCTX` (script
