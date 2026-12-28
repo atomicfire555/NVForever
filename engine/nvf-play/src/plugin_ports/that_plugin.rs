@@ -82,12 +82,15 @@ pub struct ThatPluginPlugin;
 
 impl Plugin for ThatPluginPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, settings.in_set(crate::PlaySet::Ui).run_if(resource_exists::<Combat>));
+        // Before any system of `Update` reads the guns.
+        app.add_systems(First, settings.after(crate::script_input::tell_magazine).run_if(resource_exists::<Combat>));
     }
 }
 
 fn settings(script: Option<Res<ScriptState>>, mut combat: ResMut<Combat>, mut state: Local<Watched<Config>>) {
-    if !state.refresh(script.as_deref(), "that plugin", |f| FILES.keys(f).map(|k| Config::read(&k))) {
+    // New guns (a game just started) need the clips too.
+    let new = combat.is_added();
+    if !state.refresh(script.as_deref(), "that plugin", |f| FILES.keys(f).map(|k| Config::read(&k))) && !new {
         return;
     }
     let on = state.config.as_ref().is_some_and(|c| c.bottomless);

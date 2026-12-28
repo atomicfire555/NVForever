@@ -93,7 +93,7 @@ pub fn admitted_virtual_controls(input: &ControlInput) -> std::collections::BTre
     GAME_CONTROLS[..GAME_INI_CONTROLS].iter().enumerate().filter_map(|(i,(c,_,_))|
         (matches!(c,Control::Forward|Control::Back|Control::SlideLeft|Control::SlideRight) && input.touch_movement_pressed(*c)).then_some(i as u8)).collect()
 }
-fn publish_virtual_controls(input: ControlInput, mut script: Option<ResMut<crate::script::ScriptState>>) {
+pub(crate) fn publish_virtual_controls(input: ControlInput, mut script: Option<ResMut<crate::script::ScriptState>>) {
     if let Some(rt)=script.as_deref_mut().and_then(|s|s.rt.as_mut()) {
         rt.game.input.virtual_controls=admitted_virtual_controls(&input);
     }
@@ -380,7 +380,7 @@ fn script_input(
 }
 
 /// The rounds in the player's magazine for GetPlayerCurrentAmmoRounds.
-fn tell_magazine(mut combat: Option<ResMut<crate::combat::Combat>>, mut script: Option<ResMut<crate::script::ScriptState>>) {
+pub(crate) fn tell_magazine(mut combat: Option<ResMut<crate::combat::Combat>>, mut script: Option<ResMut<crate::script::ScriptState>>) {
     let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { return };
     // SetPlayerCurrentAmmoRounds: the rounds go in the weapon in hand.
     if let (Some(n), Some(c)) = (rt.game.other.set_magazine.take(), combat.as_deref_mut()) {

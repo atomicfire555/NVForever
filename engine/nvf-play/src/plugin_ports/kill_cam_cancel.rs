@@ -80,7 +80,7 @@ pub struct KillCamCancelPlugin;
 
 impl Plugin for KillCamCancelPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<CancelKey>().add_systems(PreUpdate, read.after(bevy::input::InputSystems));
+        app.init_resource::<CancelKey>().add_systems(PreUpdate, read.after(bevy::input::InputSystems).after(crate::script_input::publish_virtual_controls));
     }
 }
 

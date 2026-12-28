@@ -28,7 +28,7 @@ use fnv_phys::Owner;
 use fnv_sim::FormId;
 
 use super::{Files, Keys, Watched};
-use crate::combat::{actor_av, ActorFire, Combat, WeaponBroken};
+use crate::combat::{actor_av, ActorFire, Combat, ShotsLeaveSpace, TakeScriptChanges, Taken, WeaponBroken};
 use crate::phys::PhysState;
 use crate::script::{with_world, ScriptState};
 use crate::sim::SimState;
@@ -118,10 +118,11 @@ impl Plugin for InvoluntaryDischargePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Discharge>()
             .add_systems(Update, settings.in_set(crate::PlaySet::Ui))
-            // After the frame's physics, before the actors' shots are read.
+            // After the frame's physics and what combat takes from the scripts, before the
+            // actors' shots are read.
             .add_systems(
                 Update,
-                go_off.after(crate::PlaySet::Physics).before(crate::combat::CombatSteps).run_if(crate::coop_hold::world_steps).run_if(crate::seamless::world_runs).run_if(resource_exists::<Combat>).run_if(resource_exists::<PhysState>),
+                go_off.after(crate::PlaySet::Physics).after(TakeScriptChanges::BeforeAttacks(Taken::Armor)).after(ShotsLeaveSpace).before(crate::combat::CombatSteps).run_if(crate::coop_hold::world_steps).run_if(crate::seamless::world_runs).run_if(resource_exists::<Combat>).run_if(resource_exists::<PhysState>),
             );
     }
 }
