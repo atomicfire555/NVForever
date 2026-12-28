@@ -124,6 +124,8 @@ settings! {
     sheet_max: f32 = 1000.0, "Rules" "fSheetMax";
     sheet_across: f32 = 600.0, "Rules" "fSheetAcross";
     vehicle_sheet_max: f32 = 1600.0, "Rules" "fVehicleSheetMax";
+    /// Graffiti, posters and flat signs fall with the metal they are on.
+    paint_follows: bool = true, "Rules" "bPaintFollows";
     /// A static that looks like a door never breaks.
     fake_doors: bool = true, "Rules" "bFakeDoors";
 
@@ -147,6 +149,8 @@ settings! {
     wood_blast_damage: f32 = 800.0, "Planks" "fBlastDamage";
     /// How fast (m/s) what is blown off leaves.
     blow_speed: f32 = 2.5, "Planks" "fBlowSpeed";
+    /// A board or a sheet that fell is still wood or metal: it is holed and breaks again.
+    loose: bool = true, "Planks" "bLoose";
     /// A door barricade's boards fall when no other holds them.
     plank_collapse: bool = false, "Planks" "bCollapse";
     /// A two-handed weapon of this damage goes on into so many boards beside, this near.
@@ -191,6 +195,14 @@ settings! {
     wood_barrel_models: Vec<String> = list("nvwoodbarrel"), "Small" "sWoodBarrels";
     metal_barrel_models: Vec<String> = list("clutter\\barrel0,barrelpile,anchbarrel,dlc03barrel,festusbarrel"), "Small" "sMetalBarrels";
     chain_link_models: Vec<String> = list("clutter\\clfence\\"), "Small" "sChainLink";
+    /// The health of a crate's slat (a milk crate's; a bigger one's more), a wooden barrel's
+    /// stave, a strip of a metal barrel.
+    slat_health: f32 = 30.0, "Small" "fSlatHealth";
+    stave_health: f32 = 45.0, "Small" "fStaveHealth";
+    drum_health: f32 = 500.0, "Small" "fDrumHealth";
+    /// With this share of its weight off the rest comes apart.
+    wood_share: f32 = 0.12, "Small" "fWoodShare";
+    metal_share: f32 = 0.45, "Small" "fMetalShare";
     metal_round_mul: f32 = 0.05, "Small" "fMetalRoundMul";
     metal_blast: f32 = 300.0, "Small" "fMetalBlast";
 
@@ -217,15 +229,12 @@ settings! {
 
 /// Keys of parts that are not built yet, as `Section.key` in lower case: what they switch
 /// is missing, whatever they say.
-pub const NOT_YET: [&str; 8] = [
+pub const NOT_YET: [&str; 5] = [
     "rules.fvehiclemax",
     "rvs.freachcm",
-    "rules.bpaintfollows",
     "rules.bsheetholes",
-    "planks.bloose",
     "rvs.bowngroup",
     "rvs.bpiecesmeet",
-    "small.fmetalshare",
 ];
 
 impl Settings {
@@ -327,6 +336,6 @@ mod tests {
 
     #[test]
     fn what_is_asked_for_and_missing_is_named() {
-        assert_eq!(asked_but_missing("[Rules]\nbPaintFollows=1\nbSheetHoles=0\nbMelee=1\n"), ["[Rules] bPaintFollows"]);
+        assert_eq!(asked_but_missing("[RVs]\nbOwnGroup=1\nbPiecesMeet=0\n[Rules]\nbMelee=1\n"), ["[RVs] bOwnGroup"]);
     }
 }

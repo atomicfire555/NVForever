@@ -47,11 +47,16 @@ use fnv_sim::FormId;
 use nvf_assets::GameData;
 use nvf_cover::cover::{best_size, Cover, Done, Fallen, SideLook, FRAME, METRE};
 use nvf_cover::geom::{self, Hole, Soup, V3};
-use nvf_cover::kinds::{make_of, Form, Kind, Make};
+use nvf_cover::kinds::{make_of, Form, Kind, Make, Stuff};
+use nvf_cover::loose::Loose;
 use nvf_cover::settings::{asked_but_missing, Settings};
 use nvf_cover::tables::{charge_of, round_of_damage, Round, Tables};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+
+mod loose;
+pub use loose::Rider;
+pub(crate) use loose::{loose_ray, LooseBox};
 
 /// The plugin's file; its being there turns this on.
 pub const PLUGIN: &str = "NVSE\\Plugins\\NVDestruction.dll";
@@ -68,6 +73,10 @@ const BLAST_MOST: f32 = 3000.0;
 /// A model whose collision has more triangles, or is longer across at scale 1, is no cover
 /// [design: over the settings file's longest, `fVehicleSheetMax` and `fRockMax`].
 const BODY_MOST: (usize, f32) = (20_000, 4000.0);
+/// Bullet holes a loose part keeps at most [design].
+const HOLES_MOST: usize = 60;
+/// A thing longer than this does not rest on cover, it stands beside it [design].
+const RESTS_MOST: f32 = 260.0;
 /// Objects broken at once at most; the ones hit longest ago become whole [design].
 const THINGS_MOST: usize = 400;
 
@@ -81,10 +90,14 @@ pub struct Struck {
     blasts: Vec<Blast>,
     /// Marks of rounds that went on through what is no cover, shown with the next frame's.
     pub(crate) marks: Vec<crate::combat::ImpactFx>,
+    /// What lies about, for the rays of shots and swings.
+    pub(crate) loose: Arc<Vec<LooseBox>>,
 }
 
 struct Hit {
+    /// The reference struck; with `loose`, none: a part that lies about.
     object: u32,
+    loose: Option<u64>,
     at: V3,
     normal: V3,
     dir: V3,
@@ -114,25 +127,36 @@ struct Blast {
 impl Struck {
     /// A round of `weapon` landed on `object`.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn shot(&mut self, object: u32, at: V3, normal: V3, dir: V3, (weapon, ammo): (FormId, Option<FormId>), (w, pellets): (&WeaponStats, u32), round: Box<Shot>) {
+    pub(crate) fn shot(&mut self, object: Option<u32>, at: V3, normal: V3, dir: V3, (weapon, ammo): (FormId, Option<FormId>), (w, pellets): (&WeaponStats, u32), round: Box<Shot>) {
         if !self.on {
             return;
         }
         let pellets = pellets.max(1);
+        let loose = if object.is_none() { self.loose_at(at) } else { None };
+        if object.is_none() && loose.is_none() {
+            return;
+        }
+        let object = object.unwrap_or_default();
         let burns = w.resist.as_deref().is_some_and(|r| r.eq_ignore_ascii_case("Energy Resistance") || r.eq_ignore_ascii_case("Fire Resistance"));
-        self.hits.push(Hit { object, at, normal, dir, what: What::Shot { weapon, ammo, damage: w.base_damage as f32 / pellets as f32, pellets, burns, round } });
+        self.hits.push(Hit { object, loose, at, normal, dir, what: What::Shot { weapon, ammo, damage: w.base_damage as f32 / pellets as f32, pellets, burns, round } });
     }
 
     /// A blow of the player's with `w` met no actor but the world.
     pub(crate) fn blow(&mut self, h: &WorldHit, dir: V3, w: &WeaponStats, power: bool) {
-        let Some(object) = h.object.filter(|_| self.on && heavy(w)) else { return };
-        self.hits.push(Hit { object: object as u32, at: h.point, normal: h.normal, dir, what: What::Blow { damage: w.base_damage as f32, power } });
+        if !self.on || !heavy(w) {
+            return;
+        }
+        let loose = if h.object.is_none() { self.loose_at(h.point) } else { None };
+        if h.object.is_none() && loose.is_none() {
+            return;
+        }
+        self.hits.push(Hit { object: h.object.unwrap_or_default() as u32, loose, at: h.point, normal: h.normal, dir, what: What::Blow { damage: w.base_damage as f32, power } });
     }
 
     /// A blow of somebody else's of `damage` lands on `object`.
     pub fn blow_by(&mut self, object: u32, at: V3, normal: V3, dir: V3, damage: f32) {
         if self.on {
-            self.hits.push(Hit { object, at, normal, dir, what: What::Blow { damage, power: false } });
+            self.hits.push(Hit { object, loose: None, at, normal, dir, what: What::Blow { damage, power: false } });
         }
     }
 
@@ -210,10 +234,21 @@ pub struct Thing {
     like: CollisionObject,
     /// Its collision was cut.
     cut: bool,
+    /// It was knocked over in one: a loose body draws it, and `place` is where that lies.
+    knocked: bool,
     /// The game day its place was last loaded, and when it was last hit (the game's
     /// seconds).
     day: f32,
     hit: f64,
+}
+
+impl Thing {
+    /// How what stands of it is drawn.
+    pub fn look(&self, s: &Settings) -> nvf_cover::cover::Look {
+        let mut look = self.cover.look(s);
+        look.gone |= self.knocked;
+        look
+    }
 }
 
 /// A part that came off, a body of the physics.
@@ -237,9 +272,33 @@ pub struct Piece {
     /// landed.
     was: Option<V3>,
     fastest: f32,
+    /// Half its body's extents.
+    half: V3,
+    /// All of the thing (a barrel knocked over), which goes on breaking as that.
+    whole: bool,
+    /// What it has left as a board or a sheet; `None`: it is not broken again.
+    loose: Option<Loose>,
+    tough: f32,
+    /// Counts the changes to how it looks.
+    pub revision: u32,
+    /// Where its body began, as [`Rider::from`].
+    pub from: (V3, [f32; 4]),
 }
 
 impl Piece {
+    /// Whether something flat of `half` extents that faces `face`, its middle at `at`, was on
+    /// this part's face when it came off: "graffiti, posters and flat signs on an RV, a bus or
+    /// a metal wall fall with the panel they are on" [documented: settings file].
+    pub fn carries(&self, at: V3, face: V3, half: f32) -> bool {
+        if !self.metal || self.whole {
+            return false;
+        }
+        let axes = loose::columns(self.from.1);
+        let d = geom::sub(at, self.from.0);
+        let l = axes.map(|a| geom::dot(a, d).abs());
+        geom::dot(axes[2], face).abs() > 0.9 && l[0] <= self.half[0] + half * 0.25 && l[1] <= self.half[1] + half * 0.25 && l[2] <= self.half[2] + 7.0
+    }
+
     /// Whether it landed in the `dt` seconds that brought it to `now`: it was falling and
     /// is all but stopped; and how fast it came, game units a second.
     fn lands(&mut self, now: V3, dt: f32) -> Option<f32> {
@@ -268,6 +327,8 @@ pub struct CoverState {
     /// Objects hit, by reference.
     pub things: HashMap<u32, Thing>,
     pub pieces: Vec<Piece>,
+    /// Placed things that fell because what they rested on went.
+    pub riders: Vec<Rider>,
     bodies: HashMap<String, Option<Arc<Body>>>,
     /// References that do not break, told once.
     never: HashSet<u32>,
@@ -299,12 +360,20 @@ impl CoverState {
         for (k, f) in fallen.iter().enumerate() {
             let look = cover.piece_look(f, &s);
             let middle = look.frame.world(geom::scale(geom::add(f.lo, f.hi), 0.5));
-            self.pieces.push(Piece { body: body + k as u64, reference: r, path: path.into(), look, holes: cover.holes().clone(), middle, scale: 1.0, metal: f.metal, weight: 1.0, was: None, fastest: 0.0 });
+            self.pieces.push(Piece { body: body + k as u64, reference: r, path: path.into(), look, holes: cover.holes().clone(), middle, scale: 1.0, metal: f.metal, weight: 1.0, was: None, fastest: 0.0, half: [1.0; 3], whole: false, loose: None, tough: 1.0, revision: 0, from: ([0.0; 3], [0.0, 0.0, 0.0, 1.0]) });
         }
         let like = CollisionObject { node: None, node_block: 0, node_transform: Iso::IDENTITY, body_transform: Iso::IDENTITY, motion: Motion::Static, layer: 1, mass: 0.0, friction: 0.5, restitution: 0.0, shape: Arc::new(Shape::Sphere { radius: 1.0 }), shell: 0.0, material: None, wind: false };
         let place = Place { pos: [0.0; 3], rot: Iso::IDENTITY.rotation, scale: 1.0 };
-        self.things.insert(r, Thing { path: path.into(), cover, place, solid: true, like, cut: true, day: 0.0, hit: 0.0 });
+        self.things.insert(r, Thing { path: path.into(), cover, place, solid: true, like, cut: true, knocked: false, day: 0.0, hit: 0.0 });
         self.revision += 1;
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl CoverState {
+    /// Test aid: part number `k` is a box of `half` extents that began at `from`.
+    pub fn box_for_test(&mut self, k: usize, half: V3, from: (V3, [f32; 4])) {
+        (self.pieces[k].half, self.pieces[k].from) = (half, from);
     }
 }
 
@@ -394,8 +463,8 @@ fn all_whole(state: &mut CoverState, phys: &mut PhysState, ctx: &LoadCtx) {
     for r in phys.cut_refs() {
         phys.set_cut(ctx, r, None);
     }
-    for p in state.pieces.drain(..) {
-        phys.world.remove_debris_body(p.body);
+    for body in state.pieces.drain(..).map(|p| p.body).chain(state.riders.drain(..).map(|r| r.body)) {
+        phys.world.remove_debris_body(body);
     }
     state.things.clear();
     state.never.clear();
@@ -475,7 +544,7 @@ fn look_at(state: &mut CoverState, phys: &PhysState, ctx: &LoadCtx, destructible
     let place = Place { pos: pl.position, rot: fnv_world::transform::ref_rotation(pl.rotation), scale: pl.scale };
     let cover = Cover::new(make, b.soup.clone(), pl.scale, place.dir_out([0.0, 0.0, -1.0]), r).ok_or_else(|| format!("{path}: no shape to break"))?;
     info!("cover: {r:08X} {path}: {}", told(&make));
-    Ok(Thing { path, cover, place, solid: b.solid, like: b.like.clone(), cut: false, day: 0.0, hit: 0.0 })
+    Ok(Thing { path, cover, place, solid: b.solid, like: b.like.clone(), cut: false, knocked: false, day: 0.0, hit: 0.0 })
 }
 
 fn told(m: &Make) -> String {
@@ -553,19 +622,34 @@ fn deal_all(state: &mut CoverState, c: &mut Combat, phys: &mut PhysState, ctx: &
     let tables = state.tables.clone();
     let mut open: Vec<u32> = Vec::new();
     let mut fell: Vec<(u32, Fallen)> = Vec::new();
+    let mut knocked: Vec<(u32, V3, f32)> = Vec::new();
     for h in hits {
         if matches!(h.what, What::Blow { .. }) && !s.melee {
             continue;
         }
-        let Some(t) = find(state, phys, ctx, destructible(h.object), h.object, &s, true) else {
+        let strong = |w: &What| match *w {
+            What::Shot { weapon, ammo, damage, pellets, burns, ref round } => Some(strength(&tables, ctx.d.lo.plugins, weapon, ammo, damage, pellets, burns, round.power())),
+            What::Blow { .. } => None,
+        };
+        if let Some(body) = h.loose {
+            let (parts, on) = loose::strike(state, phys, body, &h, &s, strong);
+            if let (Some((from, kept)), What::Shot { round, .. }) = (on, h.what) {
+                c.go_on(*round, from, h.dir, kept);
+            }
+            fell.extend(parts);
+            continue;
+        }
+        let Some(t) = find(state, phys, ctx, destructible(h.object), h.object, &s, true).filter(|t| !t.knocked) else {
             no_cover(c, h);
             continue;
         };
         (t.day, t.hit) = (today, now);
-        let (done, on) = deal(t, &h, &s, |w| match *w {
-            What::Shot { weapon, ammo, damage, pellets, burns, ref round } => Some(strength(&tables, ctx.d.lo.plugins, weapon, ammo, damage, pellets, burns, round.power())),
-            What::Blow { .. } => None,
-        });
+        let (done, on) = deal(t, &h, &s, strong);
+        if done.knocked {
+            // A sledge sends it a metre or two, a super sledge farther.
+            let speed = if let What::Blow { damage, .. } = h.what { 1.2 + damage * 0.03 } else { 1.0 };
+            knocked.push((h.object, h.dir, speed.min(5.0)));
+        }
         if s.hits {
             info!("cover: {:08X} {} hit at ({:.0}, {:.0}, {:.0}): {:.0} % gone{}{}", h.object, t.path, h.at[0], h.at[1], h.at[2], t.cover.gone_share() * 100.0, if done.open { ", opened" } else { "" }, if on.is_some() { ", through" } else { "" });
         }
@@ -577,7 +661,7 @@ fn deal_all(state: &mut CoverState, c: &mut Combat, phys: &mut PhysState, ctx: &
     for b in blasts {
         let charge = listed(ctx.d.lo.plugins, b.id).and_then(|k| tables.blasts.get(&k).copied()).unwrap_or_else(|| charge_of(b.damage, b.radius));
         for r in near_blast(phys, &b, charge, &s) {
-            let Some(t) = find(state, phys, ctx, destructible(r), r, &s, false) else { continue };
+            let Some(t) = find(state, phys, ctx, destructible(r), r, &s, false).filter(|t| !t.knocked) else { continue };
             if !reached(phys, t, r, b.at) {
                 continue;
             }
@@ -590,9 +674,15 @@ fn deal_all(state: &mut CoverState, c: &mut Combat, phys: &mut PhysState, ctx: &
                 continue;
             }
             (t.day, t.hit) = (today, now);
+            if done.knocked {
+                let away = geom::sub(t.place.pos, b.at);
+                let metres = (geom::len(away) / METRE).max(0.5);
+                knocked.push((r, away, (6.0 * charge.max(0.0).sqrt() / metres).clamp(0.8, 9.0)));
+            }
             info!("cover: {r:08X} {}: a blast of {charge:.2} kg leaves {:.0} % of it", t.path, 100.0 - t.cover.gone_share() * 100.0);
             note(&mut open, &mut fell, r, done);
         }
+        fell.extend(loose::blast(state, phys, b.at, charge, b.radius, &s));
         if s.blast_push {
             shove(state, phys, b.at, charge);
         }
@@ -614,16 +704,15 @@ fn deal_all(state: &mut CoverState, c: &mut Combat, phys: &mut PhysState, ctx: &
                 }
             }
         }
-        for r in &open {
-            if let Some(t) = state.things.get(r) {
-                for loose in on_top(phys, t, *r) {
-                    phys.world.wake_ref(loose);
-                }
-            }
+    }
+    for (r, push, speed) in knocked {
+        loose::knock_over(state, phys, ctx, r, push, speed, &s);
+        if !open.contains(&r) {
+            open.push(r);
         }
     }
-    for r in open {
-        let Some(t) = state.things.get_mut(&r) else { continue };
+    for &r in &open {
+        let Some(t) = state.things.get_mut(&r).filter(|t| !t.knocked) else { continue };
         // "[Rules] bVehicleOpenings": without it a vehicle's openings are only seen.
         if !s.vehicle_openings && matches!(t.cover.make.kind, Kind::Rv | Kind::Car) && !t.cover.gone {
             continue;
@@ -636,6 +725,16 @@ fn deal_all(state: &mut CoverState, c: &mut Combat, phys: &mut PhysState, ctx: &
         phys.set_cut(ctx, r, Some(cut_object(&t.like, soup)));
         if t.cover.gone {
             info!("cover: {r:08X} {}: nothing of it is left", t.path);
+        }
+    }
+    if s.rest_falls {
+        for &r in &open {
+            if let Some(t) = state.things.get(&r) {
+                for loose in on_top(phys, t, r) {
+                    phys.world.wake_ref(loose);
+                }
+            }
+            loose::let_fall(state, phys, ctx, r);
         }
     }
     if s.pieces {
@@ -657,7 +756,7 @@ fn note(open: &mut Vec<u32>, fell: &mut Vec<(u32, Fallen)>, r: u32, done: Done) 
 /// breaks. `tell`: say why, once.
 fn find<'a>(state: &'a mut CoverState, phys: &PhysState, ctx: &LoadCtx, destructible: bool, r: u32, s: &Settings, tell: bool) -> Option<&'a mut Thing> {
     if !state.things.contains_key(&r) {
-        if state.never.contains(&r) {
+        if state.never.contains(&r) || state.riders.iter().any(|x| x.reference == r) {
             return None;
         }
         match look_at(state, phys, ctx, destructible, r, s) {
@@ -759,24 +858,47 @@ fn shove(state: &CoverState, phys: &mut PhysState, at: V3, charge: f32) {
 /// Make a fallen part a body where it stood.
 fn fall(state: &mut CoverState, phys: &mut PhysState, r: u32, f: &Fallen, s: &Settings) {
     let Some(t) = state.things.get(&r) else { return };
-    let look = t.cover.piece_look(f, s);
-    let k = t.place.scale;
-    let half: V3 = std::array::from_fn(|i| ((f.hi[i] - f.lo[i]) * 0.5 * k * 0.92).max(0.7));
-    let mid = geom::scale(geom::add(f.lo, f.hi), 0.5);
-    let middle = look.frame.world(mid);
-    let axes = [look.frame.u, look.frame.v, look.frame.n].map(|a| t.place.dir_into(a));
-    // Its side's directions as columns: u × v = n, so this is a turn.
-    let rot: [f32; 9] = std::array::from_fn(|i| axes[i % 3][i / 3]);
-    let push = t.place.dir_into(f.push);
+    let (place, tough) = (t.place, t.cover.make.tough);
+    let push = place.dir_into(f.push);
     // It tips over the way it is pushed.
     let spin = geom::scale(geom::cross([0.0, 0.0, 1.0], push), 0.8);
-    // A frame's stretch is mostly air.
-    let density = if f.side == FRAME { 120.0 } else if f.metal { 900.0 } else { 500.0 };
-    let weight = half.iter().map(|h| h * 2.0 / METRE).product::<f32>() * density;
-    let Some(body) = phys.world.spawn_debris_part(t.place.into_world(middle), &rot, half, geom::scale(push, f.speed), spin, density) else { return };
+    let part = Part { reference: r, path: t.path.clone(), look: t.cover.piece_look(f, s), holes: t.cover.holes().clone(), lo: f.lo, hi: f.hi, metal: f.metal, frame: f.side == FRAME, round: false, loose: Loose::of(f, place.scale, tough, s), tough };
     debug!("cover: {r:08X}: a part of {} patches falls", f.patches.len());
-    let piece = Piece { body, reference: r, path: t.path.clone(), look, holes: t.cover.holes().clone(), middle, scale: k, metal: f.metal, weight, was: None, fastest: 0.0 };
-    state.pieces.push(piece);
+    spawn(state, phys, place, part, geom::scale(push, f.speed), spin);
+}
+
+/// A part about to be a body of its own.
+struct Part {
+    reference: u32,
+    path: String,
+    look: SideLook,
+    holes: Arc<Vec<Hole>>,
+    /// The box about it in its look's frame.
+    lo: V3,
+    hi: V3,
+    metal: bool,
+    /// Mostly air.
+    frame: bool,
+    /// A drum along its frame's v.
+    round: bool,
+    loose: Option<Loose>,
+    tough: f32,
+}
+
+/// Its body, and its place on the list.
+fn spawn(state: &mut CoverState, phys: &mut PhysState, place: Place, p: Part, linvel: V3, spin: V3) -> Option<usize> {
+    let k = place.scale;
+    let half: V3 = std::array::from_fn(|i| ((p.hi[i] - p.lo[i]) * 0.5 * k * 0.92).max(0.7));
+    let middle = p.look.frame.world(geom::scale(geom::add(p.lo, p.hi), 0.5));
+    let axes = [p.look.frame.u, p.look.frame.v, p.look.frame.n].map(|a| place.dir_into(a));
+    // Its side's directions as columns: u × v = n, so this is a turn.
+    let rot: [f32; 9] = std::array::from_fn(|i| axes[i % 3][i / 3]);
+    let density = if p.frame { 120.0 } else if p.metal { 900.0 } else { 500.0 };
+    let weight = half.iter().map(|h| h * 2.0 / METRE).product::<f32>() * density;
+    let body = phys.world.spawn_debris_part(place.into_world(middle), &rot, half, linvel, spin, density, p.round)?;
+    let from = phys.world.debris_pose(body).unwrap_or((place.into_world(middle), [0.0, 0.0, 0.0, 1.0]));
+    state.pieces.push(Piece { body, reference: p.reference, path: p.path, look: p.look, holes: p.holes, middle, scale: k, metal: p.metal, weight, was: None, fastest: 0.0, half, whole: false, loose: p.loose, tough: p.tough, revision: 0, from });
+    Some(state.pieces.len() - 1)
 }
 
 /// Landings heard in one frame at most.
@@ -788,11 +910,15 @@ const LANDINGS_MOST: usize = 4;
 /// "a falling piece shakes your view a little: more for heavier pieces and nearer ones,
 /// nothing far away" [documented: settings file].
 #[allow(clippy::too_many_arguments)]
-fn landings(mut state: ResMut<CoverState>, phys: Res<PhysState>, sfx: Option<Res<Sfx>>, time: Res<Time>, mut impacts: MessageWriter<ImpactFx>, mut sounds: MessageWriter<PlaySound>, mut shakes: MessageWriter<ViewShake>) {
+fn landings(mut state: ResMut<CoverState>, mut c: ResMut<Combat>, phys: Res<PhysState>, sfx: Option<Res<Sfx>>, time: Res<Time>, mut impacts: MessageWriter<ImpactFx>, mut sounds: MessageWriter<PlaySound>, mut shakes: MessageWriter<ViewShake>) {
     if state.pieces.is_empty() {
+        if !c.cover.loose.is_empty() {
+            c.cover.loose = Arc::default();
+        }
         return;
     }
     let Some(s) = state.settings.clone() else { return };
+    c.cover.loose = loose::boxes(&state, &phys);
     let dt = time.delta_secs();
     let mut landed: Vec<(V3, f32, f32, bool)> = Vec::new();
     for p in &mut state.pieces {
@@ -879,7 +1005,9 @@ fn look_over(mut state: ResMut<CoverState>, mut phys: ResMut<PhysState>, d: Res<
         by.sort_by(|a, b| a.0.total_cmp(&b.0));
         old.extend(by.iter().take(by.len() - THINGS_MOST).map(|b| b.1));
     }
-    if old.is_empty() && state.pieces.len() == before {
+    // What fell with a thing is back in its place with it, or once its own place is gone.
+    let gone: Vec<u32> = state.riders.iter().filter(|r| old.contains(&r.owner) || !state.things.contains_key(&r.owner)).map(|r| r.reference).collect();
+    if old.is_empty() && gone.is_empty() && state.pieces.len() == before {
         return;
     }
     let ctx = LoadCtx { d: &d, sim: &sim, data: data.as_deref() };
@@ -891,6 +1019,12 @@ fn look_over(mut state: ResMut<CoverState>, mut phys: ResMut<PhysState>, d: Res<
             info!("cover: {r:08X} is whole again");
         }
     }
+    for r in gone {
+        if let Some(i) = state.riders.iter().position(|x| x.reference == r) {
+            phys.world.remove_debris_body(state.riders.swap_remove(i).body);
+        }
+        phys.set_cut(&ctx, r, None);
+    }
     state.revision += 1;
 }
 
@@ -899,7 +1033,6 @@ mod tests {
     use super::*;
     use crate::phys::tests::{cut_ctx, wall_state, WALL};
     use fnv_combat::projectile::WorldHit;
-    use nvf_cover::kinds::Stuff;
 
     fn wood(half: V3) -> CollisionObject {
         CollisionObject {
@@ -930,7 +1063,7 @@ mod tests {
         let place = Place { pos: place.0, rot: fnv_world::transform::ref_rotation(place.1), scale: 1.0 };
         let cover = Cover::new(make, b.soup.clone(), 1.0, place.dir_out([0.0, 0.0, -1.0]), 1).unwrap();
         let mut state = CoverState { settings: Some(Arc::new(s)), ..Default::default() };
-        state.things.insert(WALL, Thing { path: "made up".into(), cover, place, solid: b.solid, like: b.like, cut: false, day: 0.0, hit: 0.0 });
+        state.things.insert(WALL, Thing { path: "made up".into(), cover, place, solid: b.solid, like: b.like, cut: false, knocked: false, day: 0.0, hit: 0.0 });
         let mut c = Combat::for_test_sighted_gun(FormId(1), 0.0);
         c.cover.on = true;
         (state, c, phys)
@@ -945,7 +1078,7 @@ mod tests {
     fn shoot(c: &mut Combat, (at, dir): (V3, V3), damage: i32) {
         let w = WeaponStats { base_damage: damage, ..Default::default() };
         let round = crate::combat::Round::for_test(geom::sub(at, geom::scale(dir, 100.0)), dir);
-        c.cover.shot(WALL, at, geom::scale(dir, -1.0), dir, (FormId(1), None), (&w, 1), round);
+        c.cover.shot(Some(WALL), at, geom::scale(dir, -1.0), dir, (FormId(1), None), (&w, 1), round);
     }
 
     fn run(state: &mut CoverState, c: &mut Combat, phys: &mut PhysState) {
@@ -967,7 +1100,7 @@ mod tests {
         for (object, flying) in [(WALL, 0), (WALL + 1, 1)] {
             let mut round = crate::combat::Round::for_test(geom::sub(at, geom::scale(dir, 100.0)), dir);
             Combat::test_otherwise(&mut round, 0.4);
-            c.cover.shot(object, at, geom::scale(dir, -1.0), dir, (FormId(1), None), (&w, 1), round);
+            c.cover.shot(Some(object), at, geom::scale(dir, -1.0), dir, (FormId(1), None), (&w, 1), round);
             run(&mut state, &mut c, &mut phys);
             assert_eq!(c.in_flight(), flying, "{object:08X}");
         }
@@ -1060,11 +1193,12 @@ mod tests {
 
     #[test]
     fn a_shacks_sheet_falls_as_metal_and_lands_with_a_thud() {
-        let shack = [([0.0, 0.0, 2.0], [110.0, 90.0, 2.0], 9), ([-95.0, -78.0, 68.0], [4.0, 4.0, 64.0], 9), ([95.0, -78.0, 68.0], [4.0, 4.0, 64.0], 9), ([0.0, -84.0, 70.0], [100.0, 1.0, 60.0], 17)];
+        let shack = [([0.0, 0.0, 2.0], [110.0, 82.0, 2.0], 9), ([-95.0, -78.0, 68.0], [4.0, 4.0, 64.0], 9), ([95.0, -78.0, 68.0], [4.0, 4.0, 64.0], 9), ([0.0, -84.0, 70.0], [100.0, 1.0, 60.0], 17)];
         let (mut state, mut c, mut phys) = of_parts(Kind::Shack, Form::Built, &shack);
         // One sheet is most of so small a shack: it comes down for that only by the share.
         state.settings = Some(Arc::new(Settings { shack_collapse: 1.0, ..Settings::default() }));
-        swing(&state, &mut c, [0.0, -85.0, 70.0], [0.0, -1.0, 0.0], 70.0);
+        // From inside, so that it goes outwards, clear of the deck.
+        swing(&state, &mut c, [0.0, -83.0, 70.0], [0.0, 1.0, 0.0], 70.0);
         run(&mut state, &mut c, &mut phys);
         assert_eq!(state.pieces.len(), 1);
         assert!(state.pieces[0].metal && state.pieces[0].weight > 5.0);
@@ -1097,6 +1231,104 @@ mod tests {
         let frames: Vec<&Piece> = state.pieces.iter().filter(|p| !p.look.after.is_empty()).collect();
         assert_eq!(frames.len(), 3);
         assert!(state.pieces.len() > 20 && frames.iter().all(|p| phys.world.debris_pose(p.body).is_some()));
+    }
+
+    /// The frame's end: what lies about as the next frame's shots meet it.
+    fn next(state: &CoverState, c: &mut Combat, phys: &mut PhysState, steps: u32) {
+        for _ in 0..steps {
+            phys.world.step();
+        }
+        c.cover.loose = loose::boxes(state, phys);
+    }
+
+    #[test]
+    fn a_metal_barrel_goes_over_lies_and_is_torn_apart_there() {
+        let (mut state, mut c, mut phys) = of_parts(Kind::Barrel, Form::Shell, &[([0.0, 0.0, 0.0], [22.0, 22.0, 34.0], 17)]);
+        swing(&state, &mut c, [0.0, -22.0, 10.0], [0.0, -1.0, 0.0], 70.0);
+        run(&mut state, &mut c, &mut phys);
+        assert!(state.things[&WALL].knocked && state.pieces.len() == 1 && state.pieces[0].whole);
+        assert!(state.things[&WALL].look(&Settings::default()).gone, "nothing is drawn in its place");
+        assert_eq!(phys.cut_refs(), [WALL]);
+        let body = state.pieces[0].body;
+        let from = phys.world.debris_pose(body).unwrap().0;
+        phys.world.add_static_box(0x78, [from[0], from[1], from[2] - 60.0], [4000.0, 4000.0, 10.0]);
+        next(&state, &mut c, &mut phys, 240);
+        let (at, q) = phys.world.debris_pose(body).unwrap();
+        assert!(geom::len(geom::sub(at, from)) > 20.0, "it was sent off");
+        assert!(loose::columns(q)[1][2].abs() < 0.8, "it lies: {q:?}");
+        // More blows from above where it lies.
+        let mut n = 1;
+        while state.things[&WALL].cover.make.kind == Kind::Barrel && !state.things[&WALL].cover.gone && n < 25 {
+            let at = phys.world.debris_pose(body).unwrap().0;
+            let h = loose_ray(&c.cover.loose, geom::add(at, [0.0, 0.0, 200.0]), geom::sub(at, [0.0, 0.0, 50.0])).expect("it is met");
+            let w = WeaponStats { base_damage: 70, anim_type: Some("Two Hand Melee".into()), ..Default::default() };
+            c.cover.blow(&h, [0.0, 0.0, -1.0], &w, false);
+            run(&mut state, &mut c, &mut phys);
+            next(&state, &mut c, &mut phys, 60);
+            n += 1;
+        }
+        assert!(state.things[&WALL].cover.gone && (5..=12).contains(&n), "{n}");
+        // Its strips lie about, and the barrel is no more.
+        assert!(phys.world.debris_pose(body).is_none() && state.pieces.len() >= 3 && state.pieces.iter().all(|p| !p.whole));
+    }
+
+    #[test]
+    fn a_fallen_board_is_holed_and_breaks_in_two() {
+        let boards = [([0.0, 0.0, 0.0], [90.0, 2.0, 9.0], 9), ([0.0, 6.0, 30.0], [90.0, 2.0, 9.0], 9), ([0.0, 0.0, 60.0], [90.0, 2.0, 9.0], 9)];
+        let (mut state, mut c, mut phys) = of_parts(Kind::Barricade, Form::Built, &boards);
+        swing(&state, &mut c, [0.0, -2.0, 60.0], [0.0, -1.0, 0.0], 90.0);
+        run(&mut state, &mut c, &mut phys);
+        let from = state.pieces.iter().map(|p| phys.world.debris_pose(p.body).unwrap().0[2]).fold(f32::INFINITY, f32::min);
+        let place = state.things[&WALL].place.pos;
+        phys.world.add_static_box(0x78, [place[0], place[1], from - 130.0], [4000.0, 4000.0, 10.0]);
+        next(&state, &mut c, &mut phys, 300);
+        // The one on top where the longest of them lies: others may lie across it.
+        let long = state.pieces.iter().max_by(|a, b| a.half[0].max(a.half[1]).total_cmp(&b.half[0].max(b.half[1]))).unwrap();
+        let at = phys.world.debris_pose(long.body).unwrap().0;
+        let top = loose_ray(&c.cover.loose, geom::add(at, [0.0, 0.0, 200.0]), geom::sub(at, [0.0, 0.0, 50.0])).unwrap().point;
+        let (body, last) = (c.cover.loose_at(top).unwrap(), state.pieces.iter().map(|p| p.body).max().unwrap());
+        let holes = state.pieces.iter().find(|p| p.body == body).unwrap().holes.len();
+        let shoot = |state: &mut CoverState, c: &mut Combat, phys: &mut PhysState, damage: i32| {
+            let h = loose_ray(&c.cover.loose, geom::add(at, [0.0, 0.0, 200.0]), geom::sub(at, [0.0, 0.0, 50.0])).unwrap();
+            let w = WeaponStats { base_damage: damage, ..Default::default() };
+            let round = crate::combat::Round::for_test(geom::add(at, [0.0, 0.0, 200.0]), [0.0, 0.0, -1.0]);
+            c.cover.shot(None, h.point, h.normal, [0.0, 0.0, -1.0], (FormId(1), None), (&w, 1), round);
+            run(state, c, phys);
+        };
+        shoot(&mut state, &mut c, &mut phys, 16);
+        let p = state.pieces.iter().find(|p| p.body == body).unwrap();
+        assert!(p.holes.len() == holes + 1 && p.revision == 1);
+        // A blast beside it breaks it up.
+        c.cover.blast(FormId(5), geom::add(top, [0.0, 0.0, 6.0]), &ExplosionStats { damage: 100.0, radius: 100.0, ..Default::default() });
+        run(&mut state, &mut c, &mut phys);
+        assert!(state.pieces.iter().all(|p| p.body != body) && state.pieces.iter().any(|p| p.body > last), "{}", state.pieces.len());
+        // Nothing there: nothing taken down.
+        next(&state, &mut c, &mut phys, 1);
+        let w = WeaponStats { base_damage: 16, ..Default::default() };
+        c.cover.shot(None, [0.0, 0.0, 9000.0], [0.0, 0.0, 1.0], [0.0, 0.0, -1.0], (FormId(1), None), (&w, 1), crate::combat::Round::for_test([0.0; 3], [0.0, 0.0, -1.0]));
+        assert!(c.cover.hits.is_empty());
+    }
+
+    #[test]
+    fn a_sign_goes_with_the_panel_it_is_on_and_not_with_one_beside() {
+        let mut state = CoverState::default();
+        let bus = |half: V3| {
+            let (v, t) = geom::box_mesh(half);
+            Cover::new(Make { kind: Kind::Rv, stuff: Stuff::SheetMetal, form: Form::Shell, tough: 1.0 }, Arc::new(Soup::positions(&v, &t, vec![17; t.len()])), 1.0, [0.0, 0.0, -1.0], 1).unwrap()
+        };
+        state.put_for_test(7, "bus.nif", bus([366.0, 61.0, 61.0]), &[], 1);
+        let p = Piece { half: [60.0, 60.0, 4.0], from: ([100.0, 0.0, 50.0], [0.0, 0.0, 0.0, 1.0]), ..piece_for_test(&state) };
+        let up = [0.0, 0.0, 1.0];
+        assert!(p.carries([110.0, 10.0, 55.0], up, 20.0) && p.carries([110.0, 10.0, 45.0], [0.0, 0.0, -1.0], 20.0));
+        assert!(!p.carries([190.0, 10.0, 55.0], up, 20.0), "beside it");
+        assert!(!p.carries([110.0, 10.0, 80.0], up, 20.0), "before it");
+        assert!(!p.carries([110.0, 10.0, 55.0], [1.0, 0.0, 0.0], 20.0), "standing on it");
+    }
+
+    fn piece_for_test(state: &CoverState) -> Piece {
+        let t = &state.things[&7];
+        let f = t.cover.whole_part().unwrap();
+        Piece { body: 1, reference: 7, path: String::new(), look: t.cover.piece_look(&f, &Settings::default()), holes: Arc::default(), middle: [0.0; 3], scale: 1.0, metal: true, weight: 1.0, was: None, fastest: 0.0, half: [1.0; 3], whole: false, loose: None, tough: 1.0, revision: 0, from: ([0.0; 3], [0.0, 0.0, 0.0, 1.0]) }
     }
 
     #[test]

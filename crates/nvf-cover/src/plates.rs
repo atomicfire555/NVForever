@@ -7,7 +7,7 @@
 
 use crate::cover::{best_frame, Cover, Done, Fallen, Side, FRAME, METRE, PATCH, PATCH_SHARE};
 use crate::geom::{add, dot, hash, len, scale, sub, unit, Depth, Frame, V3};
-use crate::kinds::Kind;
+use crate::kinds::{Kind, Stuff};
 use crate::settings::Settings;
 use std::sync::Arc;
 
@@ -19,6 +19,8 @@ const SHEET: f32 = 170.0;
 const BOARD: f32 = 45.0;
 /// Two parts this near touch.
 const NEAR: f32 = 11.0;
+/// Longer than this it is no single barrel, game units.
+const DRUM_MOST: f32 = 115.0;
 /// A stretch of a frame: "sections of about 3 m" [documented].
 const SECTION: f32 = 3.0 * METRE;
 
@@ -64,8 +66,24 @@ pub(crate) struct Plates {
 
 const NONE: u16 = u16::MAX;
 
-/// Into how many parts a side of this breadth goes, each way.
-pub(crate) fn divided(kind: Kind, ext: [f32; 2]) -> [usize; 2] {
+/// About the breadth of a crate's slat and of a barrel's stave, game units.
+const SLAT: f32 = 12.0;
+const STAVE: f32 = 14.0;
+
+/// A crate or a barrel: a hollow thing of slats, staves or strips.
+fn small(kind: Kind) -> bool {
+    matches!(kind, Kind::Crate | Kind::Barrel)
+}
+
+/// Into how many parts a side of this breadth goes, each way; `end`: it is a top or a
+/// bottom. "Crates come apart into slats and wooden barrels into staves" [documented].
+pub(crate) fn divided(kind: Kind, wood: bool, end: bool, ext: [f32; 2]) -> [usize; 2] {
+    match (kind, wood) {
+        (Kind::Crate, true) => return [1, ((ext[1] / SLAT).round() as usize).clamp(1, 14)],
+        (Kind::Barrel, true) if !end => return [((ext[0] / STAVE).round() as usize).clamp(1, 8), 1],
+        (Kind::Crate | Kind::Barrel, _) => return [1, 1],
+        _ => {}
+    }
     if ext[0].min(ext[1]) < BOARD {
         return [1, 1];
     }
@@ -82,7 +100,8 @@ impl Plates {
         for (i, side) in c.sides.iter().enumerate() {
             let (lo, hi) = side.rect();
             let ext = [0, 1].map(|k| (hi[k] - lo[k]) * c.scale);
-            let n = divided(c.make.kind, ext);
+            let end = dot(side.frame.n, c.down).abs() > 0.7;
+            let n = divided(c.make.kind, wood.get(i).copied().unwrap_or_default(), end, ext);
             let first = out.list.len();
             let mut of = vec![NONE; side.count() as usize];
             for k in 0..n[0] * n[1] {
@@ -90,7 +109,8 @@ impl Plates {
                     side: i,
                     patches: Vec::new(),
                     taken: 0.0,
-                    area: ext[0] * ext[1] / (n[0] * n[1]) as f32 / (METRE * METRE),
+                    // A metal barrel's lids weigh next to nothing beside its strips.
+                    area: ext[0] * ext[1] / (n[0] * n[1]) as f32 / (METRE * METRE) * if end && c.make.kind == Kind::Barrel { 1e-3 } else { 1.0 },
                     long: (ext[0] / n[0] as f32).max(ext[1] / n[1] as f32) / METRE,
                     low: f32::INFINITY,
                     mid: 0.0,
@@ -146,6 +166,10 @@ impl Plates {
         let h = match self.kind {
             Some(Kind::Barricade) => s.board_health * by_length.min(1.0),
             Some(Kind::Rv) => s.rv_health * (x.area / 3.0).clamp(0.9, 1.0),
+            // "a milk crate's slat (bigger crates' more, by size)" [documented].
+            Some(Kind::Crate) if self.wood(x.side) => s.slat_health * (x.long / 0.35).clamp(1.0, 3.0),
+            Some(Kind::Barrel) if self.wood(x.side) => s.stave_health,
+            Some(Kind::Crate | Kind::Barrel) => s.drum_health,
             _ if self.wood(x.side) => s.shack_board_health * by_length,
             _ => s.sheet_health * (x.area / 4.0).clamp(0.2, 1.0),
         };
@@ -272,7 +296,8 @@ impl Cover {
             open |= out;
         }
         let done = self.settle(open, dir, s, false);
-        self.mark(Done { drawn: drawn || open, open, ..Done::default() }.with(done))
+        let knocked = self.topples();
+        self.mark(Done { drawn: drawn || open, open, knocked, ..Done::default() }.with(done))
     }
 
     /// How far a part's nearest standing patch is from a place, and where it is.
@@ -288,6 +313,8 @@ impl Cover {
         let power = match self.make.kind {
             Kind::Rv => s.rv_blast_damage,
             Kind::Barricade => s.wood_blast_damage,
+            Kind::Crate | Kind::Barrel if self.make.stuff == Stuff::Wood => s.wood_blast_damage * s.wood_blast_reach.max(0.1).powi(2),
+            Kind::Crate | Kind::Barrel => s.metal_blast,
             _ => s.sheet_blast_damage,
         } / tough;
         let (mut hard, mut stood, mut reached, mut open) = (0, 0, false, false);
@@ -335,7 +362,14 @@ impl Cover {
         }
         let speed = s.blow_speed.max(0.0) * METRE;
         let out = if wiped || !open { Done::default() } else { self.come_off(away, Some(at), speed, s) };
-        self.mark(Done { drawn: drawn || open || wiped, open: open || wiped, ..Done::default() }.with(out))
+        let knocked = reached && self.topples();
+        self.mark(Done { drawn: drawn || open || wiped, open: open || wiped, knocked, ..Done::default() }.with(out))
+    }
+
+    /// A metal barrel that still stands, and that a heavy blow or a blast knocks over
+    /// ("metal barrels dent, take holes and get knocked over" [documented]); not a pile.
+    fn topples(&self) -> bool {
+        !self.gone && self.make.kind == Kind::Barrel && self.make.stuff == Stuff::SheetMetal && self.size().iter().all(|e| *e < DRUM_MOST)
     }
 
     pub(crate) fn settle_plates(&mut self, push: V3, speed: f32, s: &Settings) -> Done {
@@ -391,9 +425,17 @@ impl Cover {
         let most = match self.make.kind {
             Kind::Shack => s.shack_collapse,
             Kind::Rv => s.rv_collapse,
+            // "once this share of one's weight is off, the rest of it comes apart"
+            // [documented].
+            Kind::Crate | Kind::Barrel if self.make.stuff == Stuff::Wood => s.wood_share.min(s.crate_break),
+            Kind::Crate | Kind::Barrel => s.metal_share,
             _ => 0.0,
         };
-        let down = self.plates.down_share();
+        let mut down = self.plates.down_share();
+        // "… or this share of any one face" [documented].
+        if self.make.kind == Kind::Crate && self.make.stuff == Stuff::Wood && self.sides.iter().any(|x| x.gone_share() >= s.crate_face_break) {
+            down = 1.0;
+        }
         if done.open && most > 0.0 && down >= most {
             self.bring_down(sink, speed * 0.25, s, &mut done);
         } else if done.open && self.make.kind == Kind::Rv && s.vehicle_wipe && down >= s.wipe_skin_gone {
@@ -402,6 +444,26 @@ impl Cover {
         }
         done.drawn = done.open;
         done
+    }
+
+    /// Its extents in the world in its best frame.
+    pub fn size(&self) -> V3 {
+        best_frame(&self.soup).map_or([0.0; 3], |f| f.1.map(|e| e * self.scale))
+    }
+
+    /// All of it as it stands, as one part to fall (a barrel knocked over): its frame's v is
+    /// up along it.
+    pub fn whole_part(&self) -> Option<Fallen> {
+        let up = scale(self.down, -1.0);
+        let n = if up[1].abs() < 0.9 { [0.0, 1.0, 0.0] } else { [1.0, 0.0, 0.0] };
+        let f = Frame::facing(best_frame(&self.soup)?.0.origin, unit(sub(n, scale(up, dot(n, up))))?, up)?;
+        let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+        for &i in self.soup.tris.iter().flatten() {
+            for (k, v) in f.local(self.soup.pos(i)).into_iter().enumerate() {
+                (lo[k], hi[k]) = (lo[k].min(v), hi[k].max(v));
+            }
+        }
+        lo[0].is_finite().then(|| Fallen { side: FRAME, patches: vec![0], lo: [lo[0] - 1.0, lo[1], lo[2]], hi: [hi[0] + 1.0, hi[1], hi[2]], push: self.down, speed: 0.0, metal: true, frame: f })
     }
 
     fn drop_plate(&mut self, p: usize, push: V3, speed: f32, done: &mut Done) {
@@ -420,9 +482,13 @@ impl Cover {
     fn bring_down(&mut self, push: V3, speed: f32, s: &Settings, done: &mut Done) {
         for p in 0..self.plates.list.len() {
             if !self.plates.is_deck(p) {
+                // A crate and a barrel burst outwards.
+                let out = self.sides[self.plates.list[p].side].frame.n;
+                let push = if small(self.make.kind) { unit(add(out, scale(push, 0.6))).unwrap_or(push) } else { push };
                 self.drop_plate(p, push, speed, done);
             }
         }
+        self.gone |= small(self.make.kind);
         if self.make.kind == Kind::Rv && s.rv_frames {
             done.fallen.extend(self.sections(speed));
             self.gone = true;

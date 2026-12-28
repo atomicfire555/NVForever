@@ -12,8 +12,8 @@ and it is read again when it changes.
 
 | Where | What |
 |---|---|
-| `crates/nvf-cover` | Plain rules and geometry, no game and no renderer: `geom` cuts triangle meshes, `settings` and `tables` read the mod's files, `kinds` says what breaks and as what, `cover` is one object and what a hit does to it, `built` finds the sheets and boards a thing is made of, `plates` gives each its health |
-| `nvf_play::cover` | The game's side: hits in, collision, rounds that fly on, falling bodies, how long damage lasts |
+| `crates/nvf-cover` | Plain rules and geometry, no game and no renderer: `geom` cuts triangle meshes, `settings` and `tables` read the mod's files, `kinds` says what breaks and as what, `cover` is one object and what a hit does to it, `built` finds the sheets and boards a thing is made of, `plates` gives each its health, `loose` is a part that fell and is struck again |
+| `nvf_play::cover` | The game's side: hits in, collision, rounds that fly on, falling bodies, how long damage lasts; `cover::loose`: what lies about |
 | `nvf_play::phys` (`cut.rs`) | Collision in place of a model's, for as long as it is cut |
 | `nvf_play::combat` | Notes every hit on a placed object (`Combat::cover`) and lets a round fly on (`Combat::go_on`) |
 | `nvforever` `cover_draw.rs` | The drawn meshes, cut on worker threads, and the falling parts |
@@ -51,6 +51,10 @@ costs next to nothing until a patch goes.
 sheet, board or post, and a mesh that is all one is taken apart along its flat faces. What
 lies on a bigger part and wholly within it (a batten) goes with it. A vehicle of `[RVs]
 sModels` keeps its six sides, each divided into panels of about 3 square metres.
+
+Crates and barrels are hollow and of parts as well: a wooden crate's sides are slats, a wooden
+barrel's staves, a metal barrel's four strips. With `fWoodShare` or `fMetalShare` of its weight
+off, the rest bursts apart.
 
 Every part has the health its settings give it, by its size (`plates`). A round takes its
 damage off it and leaves its hole; a swing breaks wood where it lands and dents metal
@@ -92,8 +96,28 @@ keeps its look until the new meshes are in.
 ## 5. Falling parts
 
 Each is one box of the physics about the part, standing as the part stood, pushed the way of
-what broke it. It meets the world and other bodies, not the characters, and no round. At most
-`iMaxPieces` lie about; the farthest from the player go first.
+what broke it. It meets the world and other bodies, not the characters. At most `iMaxPieces`
+lie about; the farthest from the player go first.
+
+### 5a. What lies about
+
+The physics' rays pass these bodies: nobody walks, looks or aims by them. Shots and swings do
+not: their rays ask the parts' boxes beside the physics (`cover::loose_ray`).
+
+- **A board or a sheet** (`[Planks] bLoose`) has health of its own by its size. A round holes
+  it and flies on by the same rules as through one that stands; at no health it breaks in two
+  along its length, and what is under 25 cm is gone. A vehicle's frame is not broken again.
+- **A metal barrel** (`[Small]`) goes over at the first heavy blow or blast that leaves it
+  whole: a drum of the physics that keeps its strips, its holes and its dents, and comes apart
+  where it lies. A pile of barrels in one model stays where it is.
+- **What rested on it** (`[Shacks] bRestFalls`): a small plain static that touched what broke
+  and has nothing under it now (a flat one: touches nothing now) becomes a body itself. A
+  container, a bed or a door stays, since it has to be used where the game has it.
+- **What was painted on it** (`[Rules] bPaintFollows`): graffiti, a poster or a flat sign that
+  lay on a metal part moves with that part's body.
+
+The last two are the reference's own drawn entities, moved (`cover_draw.rs`, `Carried`), and
+go back with the thing they were on.
 
 A part that lands is heard and throws up dust: the impact effects of the weapon the settings
 name (`[Creatures] iWeapon`, the super sledge) for its material and for dirt, at most four a
@@ -115,11 +139,8 @@ A melee blow that finds its target out of reach strikes the cover in front of it
 
 ## 7. Not built
 
-- Graffiti, posters and flat signs that go with the wall they are on, and beds, boxes and
-  other placed things that rest on what falls (loose ones wake and drop).
-- Crates and barrels come apart into their sides, not into slats and staves; metal barrels are
-  dented and holed but not knocked over.
-- Fallen parts are not shot or broken again.
+- Containers, beds and doors that rested on what falls stay in the air.
+- `[RVs] bOwnGroup` and `bPiecesMeet`: fallen parts always meet each other and what stands.
 - Paths through a new opening for everybody else: they shoot and see through it, their ways
   are the navmesh's.
 - The distant (LOD) version of an object is never cut.

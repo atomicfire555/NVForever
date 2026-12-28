@@ -20,6 +20,7 @@
 //! Log: `cover: <n> meshes cut in <ms> ms on worker threads, slowest <ms>` at the exit.
 
 use bevy::asset::RenderAssetUsages;
+use bevy::camera::primitives::Aabb;
 use bevy::math::{Affine3A, Mat3A, Vec3A};
 use bevy::mesh::{Indices, MeshVertexAttribute, PrimitiveTopology, VertexAttributeValues};
 use bevy::prelude::*;
@@ -44,7 +45,7 @@ pub struct CoverDrawPlugin;
 impl Plugin for CoverDrawPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<CoverDraw>()
-            .add_systems(Update, (follow.run_if(anything_broken), move_pieces).chain().after(nvf_play::cover::BreakCover).after(crate::world::stream).after(nvf_play::PlaySet::Sync).run_if(resource_exists::<CoverState>))
+            .add_systems(Update, (follow.run_if(anything_broken), move_pieces, carry).chain().after(nvf_play::cover::BreakCover).after(crate::world::stream).after(nvf_play::PlaySet::Sync).run_if(resource_exists::<CoverState>))
             .add_systems(Last, report);
     }
 }
@@ -74,8 +75,12 @@ struct CoverDraw {
     things: HashMap<u32, Drawn>,
     /// Parts of models, by path; `None`: it did not load or has nothing to cut.
     parts: HashMap<String, Option<Arc<Parts>>>,
-    /// Falling parts given to a job or drawn.
-    pieces: HashSet<u64>,
+    /// Falling parts given to a job or drawn, with the state they were in (`Piece::revision`).
+    pieces: HashMap<u64, u32>,
+    /// Parts looked at for what is painted on them, and what goes with a body: by reference,
+    /// the thing it was on, the body, and where that began.
+    looked: HashSet<u64>,
+    carried: HashMap<u32, (u32, u64, Affine3A)>,
     meshes: usize,
     ms: f64,
     slowest: f64,
@@ -277,7 +282,7 @@ fn cut(parts: &Parts, before: Option<(Arc<Vec<Soup>>, usize)>, look: &Look, piec
         .map(|p| {
             // With the holes it had as it went: those that came later are in what is left.
             let mine;
-            let of = if p.holes.len() == look.holes.len() {
+            let of = if Arc::ptr_eq(&p.holes, &look.holes) {
                 &*holed
             } else {
                 let mut h = (*parts.soups).clone();
@@ -310,6 +315,7 @@ fn follow(
     shown: Query<Shown>,
     new: Query<&RefVisual, (Added<RefVisual>, With<Mesh3d>)>,
     cuts: Query<(Entity, &RefVisual, &CutMesh)>,
+    roots: Query<(Entity, &FallingPart)>,
 ) {
     let draw = &mut *draw;
     let Some(cache) = cache else { return };
@@ -323,7 +329,7 @@ fn follow(
                 commands.entity(e).insert(Mesh3d(c.whole.clone())).remove::<CutMesh>();
             }
         }
-        draw.pieces.retain(|b| state.pieces.iter().any(|p| p.body == *b));
+        draw.pieces.retain(|b, _| state.pieces.iter().any(|p| p.body == *b));
         for (&r, t) in &state.things {
             // One made whole and hit again since the last look starts anew.
             if t.cover.touched() && draw.things.get(&r).is_none_or(|d| t.cover.changes < d.changes.max(d.wanted)) {
@@ -349,6 +355,10 @@ fn follow(
         for (body, scale, meshes) in made.pieces {
             if !state.pieces.iter().any(|p| p.body == body) || meshes.is_empty() {
                 continue;
+            }
+            // In place of what it looked like before.
+            for (e, _) in roots.iter().filter(|(_, p)| p.body == body) {
+                commands.entity(e).despawn();
             }
             let root = commands.spawn((FallingPart { body }, Transform::from_scale(Vec3::splat(scale)), Visibility::Hidden)).id();
             for (i, m) in meshes {
@@ -380,12 +390,13 @@ fn follow(
     // New work.
     let mut busy = draw.things.values().filter(|d| d.job.is_some()).count();
     let Some(settings) = state.settings() else { return };
+    let changed: HashSet<u32> = state.pieces.iter().filter(|p| draw.pieces.get(&p.body) != Some(&p.revision)).map(|p| p.reference).collect();
     for (&r, d) in &mut draw.things {
         let Some(t) = state.things.get(&r) else { continue };
         if busy >= JOBS_MOST {
             break;
         }
-        if d.job.is_some() || d.changes == t.cover.changes {
+        if d.job.is_some() || (d.changes == t.cover.changes && !changed.contains(&r)) {
             continue;
         }
         let parts = match draw.parts.get(&t.path) {
@@ -405,12 +416,12 @@ fn follow(
             d.changes = d.wanted;
             continue;
         };
-        let look = t.cover.look(settings);
+        let look = t.look(settings);
         let before = d.holed.clone().map(|h| (h, d.holes));
         let pieces: Vec<PieceJob> = state
             .pieces
             .iter()
-            .filter(|p| p.reference == r && draw.pieces.insert(p.body))
+            .filter(|p| p.reference == r && draw.pieces.insert(p.body, p.revision) != Some(p.revision))
             .map(|p| PieceJob { body: p.body, look: p.look.clone(), holes: p.holes.clone(), middle: p.middle, scale: p.scale })
             .collect();
         // A panic on bad data leaves the thing drawn as it was.
@@ -455,6 +466,106 @@ fn move_pieces(mut commands: Commands, state: Res<CoverState>, phys: Option<Res<
     }
 }
 
+/// A placed thing's entity that moves with a body: what was painted on a part that fell, or
+/// rested on what went.
+#[derive(Component)]
+struct Carried {
+    reference: u32,
+    body: u64,
+    /// Its place seen from the body, and the way from the world to its parent.
+    on_body: Affine3A,
+    out_of_world: Affine3A,
+    home: Transform,
+}
+
+fn pose((pos, q): (V3, [f32; 4])) -> Affine3A {
+    Affine3A::from_rotation_translation(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2) * Quat::from_array(q), nvf_play::space::to_bevy(pos))
+}
+
+/// The thickness, the way across it and the longest half extent of a drawn thing that is
+/// flat, in game units; `None` for one that is not.
+fn flat(at: &Affine3A, b: &Aabb) -> Option<(Vec3, f32)> {
+    let axes = [Vec3::X, Vec3::Y, Vec3::Z].map(|a| at.transform_vector3(a));
+    let half: [f32; 3] = std::array::from_fn(|k| axes[k].length() * b.half_extents[k]);
+    let k = (0..3).min_by(|&a, &b| half[a].total_cmp(&half[b]))?;
+    let long = half[0].max(half[1]).max(half[2]);
+    // A sign's thickness; graffiti has none.
+    (half[k] <= 2.5 && long <= 130.0 && long > 3.0).then(|| (axes[k].normalize_or_zero(), long))
+}
+
+/// Move what is painted on a part that falls, and what rested on what went, with its body; put
+/// it back when the thing it was on is whole again.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn carry(
+    mut commands: Commands,
+    mut draw: ResMut<CoverDraw>,
+    state: Res<CoverState>,
+    phys: Option<Res<PhysState>>,
+    cache: Option<Res<VisualRootCache>>,
+    things: Query<(&RefVisual, &GlobalTransform, &Aabb), With<Mesh3d>>,
+    fixed: Query<(&GlobalTransform, &Transform, Ref<RefVisual>), Without<Carried>>,
+    parents: Query<&ChildOf>,
+    mut moving: Query<(Entity, &Carried, &mut Transform)>,
+) {
+    let draw = &mut *draw;
+    if state.pieces.is_empty() && state.riders.is_empty() && draw.carried.is_empty() && moving.is_empty() {
+        draw.looked.clear();
+        return;
+    }
+    let (Some(cache), Some(phys)) = (cache, phys) else { return };
+    for r in &state.riders {
+        draw.carried.entry(r.reference).or_insert_with(|| (r.owner, r.body, pose(r.from).inverse()));
+    }
+    // What is painted on the parts that came off since.
+    if state.settings().is_some_and(|s| s.paint_follows) {
+        let new: Vec<_> = state.pieces.iter().filter(|p| draw.looked.insert(p.body)).filter(|p| p.revision == 0).collect();
+        if !new.is_empty() {
+            for (v, at, b) in &things {
+                if draw.carried.contains_key(&v.0) || state.things.contains_key(&v.0) {
+                    continue;
+                }
+                let at = at.affine();
+                let Some((face, long)) = flat(&at, b) else { continue };
+                let mid = nvf_play::space::to_game(at.transform_point3(Vec3::from(b.center)));
+                let face = nvf_play::space::to_game(face);
+                if let Some(p) = new.iter().find(|p| p.carries(mid, face, long)) {
+                    draw.carried.insert(v.0, (p.reference, p.body, pose(p.from).inverse()));
+                }
+            }
+        }
+    }
+    draw.looked.retain(|b| state.pieces.iter().any(|p| p.body == *b));
+    draw.carried.retain(|r, c| state.things.contains_key(&c.0) || state.riders.iter().any(|x| x.reference == *r));
+    // Its entities, those its cell brought back too, once they are where they belong.
+    for (&reference, &(_, body, from)) in &draw.carried {
+        for &e in cache.entities(reference) {
+            let Ok((at, t, seen)) = fixed.get(e) else { continue };
+            // One inside another of the same reference moves with that.
+            if seen.is_added() || parents.get(e).is_ok_and(|p| cache.entities(reference).contains(&p.parent())) {
+                continue;
+            }
+            let at = at.affine();
+            let out_of_world = t.compute_affine() * at.inverse();
+            commands.entity(e).try_insert(Carried { reference, body, on_body: from * at, out_of_world, home: *t });
+        }
+    }
+    for (e, c, mut t) in &mut moving {
+        if !draw.carried.contains_key(&c.reference) {
+            *t = c.home;
+            commands.entity(e).try_remove::<Carried>();
+            continue;
+        }
+        let to = match phys.world.debris_pose(c.body) {
+            Some(p) => Transform::from_matrix(Mat4::from(c.out_of_world * pose(p) * c.on_body)),
+            // Its part is gone (there is a most of them): out of sight.
+            None => Transform { translation: c.home.translation - Vec3::Y * 1.0e5, ..c.home },
+        };
+        if (to.translation - t.translation).length_squared() > 1e-4 || to.rotation.dot(t.rotation).abs() < 0.999_999 {
+            *t = to;
+        }
+    }
+}
+
 fn report(mut exit: MessageReader<AppExit>, draw: Res<CoverDraw>) {
     if exit.read().next().is_some() && draw.meshes > 0 {
         info!("cover: {} meshes cut in {:.0} ms on worker threads, slowest {:.1} ms", draw.meshes, draw.ms, draw.slowest);
@@ -469,6 +580,7 @@ mod tests {
     use nvf_cover::kinds::{Form, Kind, Make, Stuff};
     use nvf_cover::settings::Settings;
     use nvf_cover::tables::Round;
+    use fnv_collide::Iso;
 
     /// A made-up board, 200 by 8 by 120, in a space of its own twice as big and turned, with
     /// every attribute a drawn mesh has.
@@ -638,6 +750,73 @@ mod tests {
     /// The reference's drawn shapes take the cut meshes, those drawn anew too, and have
     /// their own again once it is whole; a part that fell is drawn in the material the
     /// reference has.
+    #[test]
+    fn a_sign_moves_with_the_part_it_is_on_and_a_box_with_its_own_body_and_both_come_back() {
+        use nvf_play::cover::{CoverState, Rider};
+        use nvf_play::phys::PhysState;
+        let mut app = App::new();
+        app.add_plugins(TransformPlugin).init_resource::<CoverDraw>();
+        nvf_play::visual_root_cache::install(&mut app);
+        let mut phys = PhysState::default();
+        let q = [0.0, 0.0, 0.0, 1.0];
+        let up = Iso::IDENTITY.rotation;
+        let sheet = phys.world.spawn_debris_part([100.0, 0.0, 50.0], &up, [60.0, 60.0, 2.0], [0.0; 3], [0.0; 3], 900.0, false).unwrap();
+        let crate_body = phys.world.spawn_debris_part([400.0, 0.0, 90.0], &up, [10.0; 3], [0.0; 3], [0.0; 3], 350.0, false).unwrap();
+        let mut state = CoverState::default();
+        let whole = cover();
+        let mut c = whole.clone();
+        let s = Settings::default();
+        let mut fell = Vec::new();
+        for _ in 0..40 {
+            fell.extend(c.blow([-60.0 + 30.0 * (fell.len() % 5) as f32, -4.0, -40.0], [0.0, -1.0, 0.0], [0.0, 1.0, 0.0], 200.0, false, &s).fallen);
+            if !fell.is_empty() {
+                break;
+            }
+        }
+        let mut f = fell.remove(0);
+        f.metal = true;
+        state.put_for_test(7, "bus.nif", c, &[f], sheet);
+        state.box_for_test(0, [60.0, 60.0, 2.0], ([100.0, 0.0, 50.0], q));
+        state.riders.push(Rider { reference: 60, owner: 7, body: crate_body, from: ([400.0, 0.0, 90.0], q) });
+        app.insert_resource(state).insert_resource(phys).add_systems(Update, carry);
+        // Game units: a sign flat on the sheet, one far away, and a crate, under a parent of
+        // their own.
+        let parent = app.world_mut().spawn((Transform::from_xyz(7.0, 1.0, -2.0), Visibility::default())).id();
+        let mut place = |r: u32, at: [f32; 3], half: Vec3| {
+            let t = Transform::from_translation(nvf_play::space::to_bevy(at) - Vec3::new(7.0, 1.0, -2.0));
+            app.world_mut().spawn((RefVisual(r), Mesh3d::default(), t, Aabb { center: Vec3A::ZERO, half_extents: half.into() }, ChildOf(parent))).id()
+        };
+        // (Bevy's y is up.)
+        let sign = place(50, [110.0, 10.0, 53.0], Vec3::new(20.0, 0.1, 10.0));
+        let far = place(51, [900.0, 10.0, 53.0], Vec3::new(20.0, 0.1, 10.0));
+        let boxed = place(60, [400.0, 0.0, 90.0], Vec3::splat(10.0));
+        for _ in 0..3 {
+            app.update();
+        }
+        let at = |app: &App, e: Entity| nvf_play::space::to_game(app.world().get::<GlobalTransform>(e).unwrap().translation());
+        let near = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.05);
+        assert!(near(at(&app, sign), [110.0, 10.0, 53.0]) && near(at(&app, boxed), [400.0, 0.0, 90.0]), "{:?}", at(&app, sign));
+        for _ in 0..60 {
+            app.world_mut().resource_mut::<PhysState>().world.step();
+        }
+        app.update();
+        app.update();
+        let body = |app: &App, b: u64| app.world().resource::<PhysState>().world.debris_pose(b).unwrap().0;
+        let (sheet_at, box_at) = (body(&app, sheet), body(&app, crate_body));
+        assert!(sheet_at[2] < 0.0 && near(at(&app, boxed), box_at), "{box_at:?} {:?}", at(&app, boxed));
+        assert!((at(&app, sign)[2] - sheet_at[2] - 3.0).abs() < 0.2 && near(at(&app, far), [900.0, 10.0, 53.0]));
+        // The thing is whole again: all as it was.
+        let mut state = app.world_mut().resource_mut::<CoverState>();
+        state.things.clear();
+        state.pieces.clear();
+        state.riders.clear();
+        for _ in 0..3 {
+            app.update();
+        }
+        assert!(near(at(&app, sign), [110.0, 10.0, 53.0]) && near(at(&app, boxed), [400.0, 0.0, 90.0]));
+        assert!(app.world().resource::<CoverDraw>().carried.is_empty() && app.world().get::<Carried>(sign).is_none());
+    }
+
     #[test]
     fn the_drawn_entities_take_the_cut_meshes_and_give_them_back() {
         const PATH: &str = "meshes\\made\\up.nif";

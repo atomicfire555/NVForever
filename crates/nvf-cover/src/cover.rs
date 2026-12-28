@@ -25,7 +25,7 @@ use std::sync::Arc;
 
 /// Game units in a metre, and in a millimetre [documented: "70 units is about 1 metre"].
 pub const METRE: f32 = 70.0;
-const MM: f32 = 0.07;
+pub(crate) const MM: f32 = 0.07;
 
 /// The side of a patch, game units [design: 11 cm, a hand's breadth].
 pub(crate) const PATCH: f32 = 8.0;
@@ -288,12 +288,15 @@ pub struct Done {
     /// Its collision has changed.
     pub open: bool,
     pub fallen: Vec<Fallen>,
+    /// It is knocked over in one (a metal barrel).
+    pub knocked: bool,
 }
 
 impl Done {
     pub(crate) fn with(mut self, o: Done) -> Done {
         self.drawn |= o.drawn;
         self.open |= o.open;
+        self.knocked |= o.knocked;
         self.fallen.extend(o.fallen);
         self
     }
@@ -512,11 +515,11 @@ impl Cover {
             Form::Lump => {}
         }
         let mut c = Cover { make, scale, down, sides, holes: Arc::default(), craters: 0, gone: false, soup, seed, plates: Plates::default(), tris, changes: 0 };
-        if make.form == Form::Built || make.kind == Kind::Rv {
+        if make.form == Form::Built || matches!(make.kind, Kind::Rv | Kind::Crate | Kind::Barrel) {
             wood.resize(c.sides.len(), make.stuff == Stuff::Wood);
-            for s in &mut c.sides {
+            for (s, wood) in c.sides.iter_mut().zip(&wood) {
                 let (lo, hi) = s.rect();
-                s.straighten(crate::plates::divided(make.kind, [0, 1].map(|k| (hi[k] - lo[k]) * scale)));
+                s.straighten(crate::plates::divided(make.kind, *wood, dot(s.frame.n, down).abs() > 0.7, [0, 1].map(|k| (hi[k] - lo[k]) * scale)));
             }
             c.plates = Plates::of(&c, &wood);
         }
@@ -536,6 +539,11 @@ impl Cover {
     /// Anything done to it that shows.
     pub fn touched(&self) -> bool {
         self.changes > 0
+    }
+
+    /// It is drawn anew: it left its place.
+    pub fn moved(&mut self) {
+        self.changes = self.changes.wrapping_add(1).max(1);
     }
 
     pub fn look(&self, s: &Settings) -> Look {
@@ -985,32 +993,16 @@ impl Cover {
         if !self.plates.is_empty() {
             return self.settle_plates(push, speed, s);
         }
-        match self.make.form {
-            Form::Panel => {
-                // "a wooden or sheet-metal wall with this share of itself shot away is
-                // wrecked and loses its collision" [documented].
-                let wrecked = self.sides[0].gone_share() >= s.wrecked;
-                for patches in loose(&self.sides[0], self.down, wrecked) {
-                    done.fallen.extend(self.part(0, patches, push, speed));
-                }
-                if self.sides[0].gone == self.sides[0].whole {
-                    self.gone = true;
-                }
+        if self.make.form == Form::Panel {
+            // "a wooden or sheet-metal wall with this share of itself shot away is
+            // wrecked and loses its collision" [documented].
+            let wrecked = self.sides[0].gone_share() >= s.wrecked;
+            for patches in loose(&self.sides[0], self.down, wrecked) {
+                done.fallen.extend(self.part(0, patches, push, speed));
             }
-            Form::Shell if self.make.kind == Kind::Crate || (self.make.kind == Kind::Barrel && self.make.stuff == Stuff::Wood) => {
-                // "a crate falls apart … once this share of all its faces is shot or blown
-                // away, or this share of any one face" [documented].
-                let one = self.sides.iter().map(Side::gone_share).fold(0.0, f32::max);
-                if self.gone_share() >= s.crate_break || one >= s.crate_face_break {
-                    for i in 0..self.sides.len() {
-                        let all: Vec<u32> = (0..self.sides[i].count()).filter(|&c| self.sides[i].stands(c)).collect();
-                        let out = self.sides[i].frame.n;
-                        done.fallen.extend(self.part(i, all, unit(add(out, push)).unwrap_or(out), speed * 0.6));
-                    }
-                    self.gone = true;
-                }
+            if self.sides[0].gone == self.sides[0].whole {
+                self.gone = true;
             }
-            _ => {}
         }
         done.drawn = !done.fallen.is_empty() || self.gone;
         done.open = done.drawn;
@@ -1244,14 +1236,59 @@ mod tests {
     }
 
     #[test]
-    fn a_crate_falls_apart_into_its_faces() {
+    fn a_crate_falls_apart_into_its_slats_and_a_barrel_into_its_staves() {
+        let s = Settings::default();
         let mut c = cover([30.0, 30.0, 30.0], make(Kind::Crate, Stuff::Wood, Form::Shell));
-        let mut hit = |x: f32| c.blow([x, -30.0, 0.0], [0.0, -1.0, 0.0], [0.0, 1.0, 0.0], 70.0, false, &Settings::default());
-        assert!(hit(-10.0).fallen.is_empty());
-        let d = hit(14.0);
-        assert!(c.gone && d.fallen.len() == 6, "{}", d.fallen.len());
+        let y = [0.0, 1.0, 0.0];
+        // A milk crate's slat takes two pistol rounds.
+        let d = c.round([0.0, -30.0, 0.0], [0.0, -1.0, 0.0], y, &NINE, false, &s);
+        assert!(d.drawn && d.fallen.is_empty());
+        // A sledgehammer takes out two of a side's five: over fCrateFaceBreak of it.
+        let d = c.blow([-10.0, -30.0, 12.0], [0.0, -1.0, 0.0], y, 26.0, false, &s);
+        assert!(c.gone && (20..=36).contains(&d.fallen.len()), "{}", d.fallen.len());
+        assert!(d.fallen.iter().all(|f| !f.metal && (f.hi[1] - f.lo[1] < 18.0 || f.hi[0] - f.lo[0] < 18.0)), "{:?}", d.fallen.iter().map(|f| [f.hi[0] - f.lo[0], f.hi[1] - f.lo[1]]).collect::<Vec<_>>());
         assert!(c.collision().unwrap().tris.is_empty());
-        assert!(c.look(&Settings::default()).gone);
+        assert!(c.look(&s).gone);
+        let mut b = cover([20.0, 20.0, 34.0], make(Kind::Barrel, Stuff::Wood, Form::Shell));
+        let mut fell = Vec::new();
+        for _ in 0..4 {
+            fell.extend(b.blow([0.0, -20.0, 0.0], [0.0, -1.0, 0.0], y, 26.0, false, &s).fallen);
+        }
+        assert!(b.gone && fell.iter().filter(|f| f.hi[1] - f.lo[1] > 50.0 && f.hi[0] - f.lo[0] < 18.0).count() >= 8, "{}", fell.len());
+    }
+
+    #[test]
+    fn a_metal_barrel_is_knocked_over_and_torn_apart_as_the_guide_counts() {
+        // "a metal barrel torn apart, super sledge blows that land: 4, 6, 10" at toughness
+        // 0.5, 1 and 2 [documented: README].
+        for (tough, blows) in [(0.5, 4), (1.0, 6), (2.0, 10)] {
+            let mut m = make(Kind::Barrel, Stuff::SheetMetal, Form::Shell);
+            m.tough = tough;
+            let s = Settings::default();
+            let mut c = cover([22.0, 22.0, 34.0], m);
+            let sides = [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+            let mut n = 0;
+            while !c.gone && n < 40 {
+                // On what still stands.
+                let face = sides.into_iter().find(|f| !clear_from(&c, *f)).unwrap();
+                let d = c.blow(scale(face, 22.0), face, scale(face, -1.0), 70.0, false, &s);
+                assert_eq!(d.knocked, !c.gone);
+                n += 1;
+            }
+            assert_eq!(n, blows, "toughness {tough}");
+        }
+        // Rounds hole it and knock nothing over; a pile of barrels stays put.
+        let m = make(Kind::Barrel, Stuff::SheetMetal, Form::Shell);
+        let mut c = cover([22.0, 22.0, 34.0], m);
+        assert!(!c.round([0.0, -22.0, 0.0], [0.0, -1.0, 0.0], [0.0, 1.0, 0.0], &RIFLE, true, &Settings::default()).knocked);
+        let whole = c.whole_part().unwrap();
+        assert!(whole.frame.v[2] > 0.99 && (whole.hi[1] - whole.lo[1] - 68.0).abs() < 0.1);
+        assert!(!cover([90.0, 60.0, 34.0], m).blow([0.0, -60.0, 0.0], [0.0, -1.0, 0.0], [0.0, 1.0, 0.0], 70.0, false, &Settings::default()).knocked);
+    }
+
+    /// The side facing `f` is gone.
+    fn clear_from(c: &Cover, f: V3) -> bool {
+        c.collision().is_some_and(|s| ray_all(&s, scale(f, 100.0), scale(f, -1.0), 90.0).is_empty())
     }
 
     #[test]

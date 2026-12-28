@@ -1101,7 +1101,7 @@ fn crater(soup: &Soup, lines: &Lines, h: &Hole, mut poly: Vec<V2>, deep: f32, ba
 }
 
 /// One patch of a panel to take out: a convex outline over four shared corners.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Patch {
     /// Its corners, counter-clockwise, as numbers into the corner list.
     pub corners: [u32; 4],

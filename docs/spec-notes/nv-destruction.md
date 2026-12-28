@@ -45,10 +45,15 @@ Everything below is [documented] by those files unless tagged otherwise.
   that; shacks, ramps and shelves sheet by sheet and board by board. A part with nothing under
   it falls; with enough of it down the rest comes down, a vehicle with its frame.
 - Deathclaws, and people with a sledge or a power fist, break through to their target.
+- Crates come apart into slats and wooden barrels into staves. Metal barrels dent, take holes
+  and are knocked over. Boards and sheets that fell are holed and break again.
+- Graffiti, posters and flat signs fall with the metal they are on, and what rests on
+  something that goes falls with it.
 
 Counts the README's toughness table gives, at toughness 1 (our tests hold to them): a door
 barricade's board, 9 mm 16 and .50 3 rounds, sledgehammer 1; a bus panel, sledgehammer 4 and
-super sledge 2; a shack's wall sheet, sledgehammer 2 and super sledge 1.
+super sledge 2; a shack's wall sheet, sledgehammer 2 and super sledge 1; a metal barrel torn apart, super
+sledge 6 (4 at toughness 0.5, 10 at 2).
 
 ## 2. The settings file
 

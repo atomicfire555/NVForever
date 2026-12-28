@@ -4543,6 +4543,9 @@ struct PhysView<'a> {
     /// What the player's grab holds (`crate::grab`): the player's own rays pass it, as
     /// they pass the player (#6943).
     held: Option<Key>,
+    /// Boards and sheets broken off cover: the physics' rays pass them, a shot's and a
+    /// swing's do not (`crate::cover::Struck::loose`).
+    loose: std::sync::Arc<Vec<crate::cover::LooseBox>>,
 }
 
 impl PhysView<'_> {
@@ -4568,8 +4571,9 @@ fn excludes_player(ignore: &[ActorId]) -> bool {
     ignore.is_empty() || ignore.contains(&PLAYER)
 }
 
-impl CombatWorld for PhysView<'_> {
-    fn ray(&self, from: V3, to: V3, ignore: &[ActorId]) -> Option<WorldHit> {
+impl PhysView<'_> {
+    /// What the physics has on the way.
+    fn solid_ray(&self, from: V3, to: V3, ignore: &[ActorId]) -> Option<WorldHit> {
         let d = vec::sub(to, from);
         let len = vec::len(d);
         if len < 1e-4 {
@@ -4646,6 +4650,14 @@ impl CombatWorld for PhysView<'_> {
                 _ => None,
             },
         })
+    }
+}
+
+impl CombatWorld for PhysView<'_> {
+    fn ray(&self, from: V3, to: V3, ignore: &[ActorId]) -> Option<WorldHit> {
+        let hit = self.solid_ray(from, to, ignore);
+        let Some(l) = crate::cover::loose_ray(&self.loose, from, to).filter(|l| hit.as_ref().is_none_or(|h| l.distance < h.distance)) else { return hit };
+        Some(l)
     }
 
     fn cover_ray(&self, from: V3, to: V3) -> Option<WorldHit> {
@@ -4801,7 +4813,7 @@ fn view<'p>(phys: &'p mut PhysState, script: Option<&ScriptState>, sim: Option<&
     let player = phys.player.as_ref().map(|c| c.key());
     let npcs = phys.npcs.values().map(|b| b.ch.key()).collect();
     let held = phys.world.held_key();
-    PhysView { physics: std::cell::RefCell::new(&mut phys.world), player, npcs, actors, actor_block_radii: &phys.actor_block_radii, corpses, ghosts, protected: Vec::new(), passes: layers::shot_ignores(), only: std::cell::Cell::new(None), held }
+    PhysView { physics: std::cell::RefCell::new(&mut phys.world), player, npcs, actors, actor_block_radii: &phys.actor_block_radii, corpses, ghosts, protected: Vec::new(), passes: layers::shot_ignores(), only: std::cell::Cell::new(None), held, loose: std::sync::Arc::default() }
 }
 
 fn coop_blocks_hit(script: Option<&ScriptState>, by: Option<FormId>, target: FormId) -> bool {
@@ -7671,6 +7683,7 @@ fn melee(
             // A blow's rays (VATS mode's straight one, the fan, the reach across the ground
             // and the look ahead for an impact) stop on the Transparent layer (#2340).
             let mut world = view(&mut phys, script.as_deref(), Some(&sim)).for_melee();
+            world.loose = c.cover.loose.clone();
             world.protect(script.as_deref(), FormId::PLAYER_REF);
             let real_time = vats.as_deref().is_some_and(|v| v.real_time_active());
             let straight = vats_mark.and_then(|(target, point, close, lands)| {
@@ -8971,6 +8984,7 @@ fn fly(
     let mut pre_explode: Vec<(usize, FormId, FormId)> = Vec::new();
     {
         let mut world = view(&mut phys, script.as_deref(), Some(&sim));
+        world.loose = c.cover.loose.clone();
         let hold = c.tracer_hold;
         let suppress_tracer = kill_cam.as_deref().is_some_and(crate::kill_cam::KillCam::no_tracer) && hold.is_none();
         for f in &mut c.flying {
@@ -9157,7 +9171,7 @@ fn fly(
                         let d = vec::sub(point, from);
                         let dir = if vec::len(d) > 1e-3 { vec::scale(d, 1.0 / vec::len(d)) } else { [0.0; 3] };
                         let since = c.time - f.p.age;
-                        let round = if c.cover.on && object.is_some() { Round::of(f) } else { None };
+                        let round = if c.cover.on && (object.is_some() || (actor.is_none() && c.cover.loose_at(point).is_some())) { Round::of(f) } else { None };
                         c.pending.push(Pending { due: c.time + delay, actor, part, object, point, dir, normal, material, projectiles: f.projectiles_per_shot, force: f.force, by: f.by, rref: f.rref.take(), since, speed_mult: f.speed_mult, flown: launch_worth(&f.p), power: f.p.power, round });
                         if let Some(weapon) = lands {
                             let struck = actor.map(|a| if a == PLAYER { FormId::PLAYER_REF } else { FormId(a as u32) });
@@ -9823,11 +9837,11 @@ fn fly(
         let Some(actor) = p.actor else {
             stats.world_hits += 1;
             debug!("combat: shot lands at ({:.0}, {:.0}, {:.0}) on {}", p.point[0], p.point[1], p.point[2], p.object.map_or("no object".to_string(), |o| format!("{:08X}", o as u32)));
+            if let Some(round) = p.round.take() {
+                c.cover.shot(p.object.map(|o| o as u32), p.point, p.normal, p.dir, (id, p.by.ammo.or(shot_ammo)), (&w, p.projectiles), round);
+            }
             if let Some(obj) = p.object {
                 let r = FormId(obj as u32);
-                if let Some(round) = p.round.take() {
-                    c.cover.shot(r.0, p.point, p.normal, p.dir, (id, p.by.ammo.or(shot_ammo)), (&w, p.projectiles), round);
-                }
                 // A co-op guest's shot on a placed object goes to the host, whose world
                 // runs the object's hit blocks and takes its damage as this player's
                 // ([`remote_hits`]; Sunny's bottles count for the host's quest

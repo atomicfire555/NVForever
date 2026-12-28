@@ -756,8 +756,9 @@ impl PhysWorld {
     /// [`PhysWorld::spawn_debris_box`] for a part broken off cover (`nvf_play::cover`): with
     /// the turn it stands in (row-major 3×3), a spin (radians a second about the world's
     /// axes) and its material's weight, kg per cubic metre. A thin one is swept, so it does
-    /// not fall through the ground.
-    pub fn spawn_debris_part(&mut self, pos: [f32; 3], rotation: &[f32; 9], half_extents: [f32; 3], linvel: [f32; 3], angvel: [f32; 3], density: f32) -> Option<u64> {
+    /// not fall through the ground. `round`: a drum about its own y instead of a box.
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_debris_part(&mut self, pos: [f32; 3], rotation: &[f32; 9], half_extents: [f32; 3], linvel: [f32; 3], angvel: [f32; 3], density: f32, round: bool) -> Option<u64> {
         let finite = pos.iter().chain(&half_extents).chain(&linvel).chain(&angvel).all(|v| v.is_finite());
         if !finite || half_extents.iter().any(|v| *v <= 0.0) || !(density.is_finite() && density > 0.0) {
             return None;
@@ -765,7 +766,7 @@ impl PhysWorld {
         let k = self.k;
         let pose = Pose::from_parts(vec3(pos) * k, convert::rotation(rotation).ok()?);
         let body = self.insert_body(RigidBodyBuilder::dynamic().pose(pose).linvel(vec3(linvel) * k).angvel(vec3(angvel)).ccd_enabled(true));
-        let shape = SharedShape::cuboid(half_extents[0] * k, half_extents[1] * k, half_extents[2] * k);
+        let shape = if round { SharedShape::cylinder(half_extents[1] * k, half_extents[0].max(half_extents[2]) * k) } else { SharedShape::cuboid(half_extents[0] * k, half_extents[1] * k, half_extents[2] * k) };
         self.w.insert_collider(ColliderBuilder::new(shape).density(density).restitution(0.1).friction(0.7), Some(body));
         let id = self.next_debris_id;
         self.next_debris_id = self.next_debris_id.wrapping_add(1).max(1);

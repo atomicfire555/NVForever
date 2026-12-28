@@ -9,12 +9,14 @@
 //! - [`built`]: the sheets and boards a thing is put together of.
 //! - [`kinds`]: what breaks, and as what.
 //! - [`cover`]: one object, what is left of it and what a hit does; `plates`: the same for
-//!   one of many parts, each with its health, that hold each other up.
+//!   one of many parts, each with its health, that hold each other up; [`loose`]: a part
+//!   that fell, struck again.
 
 pub mod built;
 pub mod cover;
 pub mod geom;
 pub mod kinds;
+pub mod loose;
 pub(crate) mod plates;
 pub mod settings;
 pub mod tables;
