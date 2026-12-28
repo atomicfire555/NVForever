@@ -128,7 +128,7 @@ impl Config {
         let num = |key: &str, default: f32, (low, high): (f32, f32)| find(key).unwrap_or(default).clamp(low, high);
         let on = |key: &str| find(key).is_none_or(|v| v != 0.0);
         let chance = |key: &str, default: f32| match find(key) {
-            Some(v) if v == 1.0 => 1.0,
+            Some(1.0) => 1.0,
             v => (v.unwrap_or(default) / 100.0).clamp(0.0, 1.0),
         };
         Config {

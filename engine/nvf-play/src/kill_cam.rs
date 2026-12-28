@@ -843,7 +843,7 @@ fn projectile_pose(show: &mut Show, combat: Option<&crate::combat::Combat>) -> O
 }
 
 /// Watch started VATS marks, start and run the kill camera.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn update(
     (real, virt): (Res<Time<Real>>, Res<Time<Virtual>>),
     state: Res<State<PlayState>>,

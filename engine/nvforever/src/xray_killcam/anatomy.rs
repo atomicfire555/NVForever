@@ -97,6 +97,7 @@ impl Shapes {
     }
 
     /// A ball of `radii` in the frame `turn`, pushed in and out by `shape` (1: not at all).
+    #[allow(clippy::too_many_arguments)]
     fn blob(&mut self, node: usize, middle: Vec3, radii: Vec3, turn: Mat3, detail: usize, colour: [f32; 4], shape: impl Fn(Vec3) -> f32) {
         let (up, round) = (detail, detail * 2);
         let rings = (0..=up)
@@ -482,7 +483,7 @@ pub(crate) mod tests {
             let v = mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap().as_float3().unwrap();
             let middle = v.iter().map(|p| Vec3::from_array(*p)).sum::<Vec3>() / v.len() as f32;
             let index: Vec<usize> = mesh.indices().unwrap().iter().collect();
-            let out = index.chunks_exact(3).map(|t| [t[0], t[1], t[2]].map(|i| Vec3::from_array(v[i]) - middle)).map(|[a, b, c]| a.dot((b - a).cross(c - a))).sum::<f32>();
+            let out = index.as_chunks::<3>().0.iter().map(|t| [t[0], t[1], t[2]].map(|i| Vec3::from_array(v[i]) - middle)).map(|[a, b, c]| a.dot((b - a).cross(c - a))).sum::<f32>();
             assert!(out > 0.0, "{out}");
         }
     }

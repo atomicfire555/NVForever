@@ -289,6 +289,7 @@ ClearJIPSavedData	JIP	-	0x26AA	scriptVars:0/1/int; linkedRefs:0/1/int; auxVars:0
 ClearMediaLocationControllerOverride	JohnnyGuitar	-	0x3227	-
 ClearMessageQueue	JIP	-	0x2872	-
 ClearModelAltTextures	JIP	-	0x28BA	form:form/form
+ClearModNVSEVars	JIP	-	-	keepArrays:array_var/array?
 ClearRaceEyes	ITR	-	-	Caucasian:None/unknown
 ClearRadioQueue	ITR	-	-	-
 ClearRefStamps	vheyes-nvse	-	-	-
