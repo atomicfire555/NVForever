@@ -1130,7 +1130,7 @@ End
         let schema = Schema::load_dir(root().join("schemas/fnv")).unwrap();
         let table = FunctionTable::load(&fp).unwrap();
         let fjson: Value = serde_json::from_str(&std::fs::read_to_string(&fp).unwrap()).unwrap();
-        let source = "scn OwnedConnections\nstring_var ownedSourceSelection\nBegin GameMode\nif 0\nNvfDiagnosticOwnedMissing\nSv_Length \"owned\"\nDisableAllActors\nActorHasEffect\nendif\nEnd\n";
+        let source = "scn OwnedConnections\nstring_var ownedSourceSelection\nBegin GameMode\nif 0\nNvfDiagnosticOwnedMissing\nSv_Length \"owned\"\nSetSkyParam\nActorHasEffect\nendif\nEnd\n";
         let header = record(b"TES4", 1, 0, &[sub(b"HEDR", [1.34f32.to_le_bytes(), 0i32.to_le_bytes(), 0x800u32.to_le_bytes()].concat())]);
         let bytes = [header, group(*b"SCPT", &script(0x800, &[0x1D, 0, 0, 0], &[], Some(source)))].concat();
         let plugins = vec![Plugin::parse(&bytes, "OwnedDiagnostic.esm".into()).unwrap()];
@@ -1151,7 +1151,7 @@ End
         let named = functions.iter().find(|f| f.name.eq_ignore_ascii_case("Sv_Length")).unwrap();
         assert_eq!(named.status, fnv_game::connections::Status::Vm);
         let status = |n: &str| functions.iter().find(|f| f.name.eq_ignore_ascii_case(n)).map(|f| (f.status, f.reason.clone()));
-        assert_eq!(status("DisableAllActors"), Some((fnv_game::connections::Status::Unhandled, None)));
+        assert_eq!(status("SetSkyParam"), Some((fnv_game::connections::Status::Unhandled, None)));
         assert_eq!(status("ActorHasEffect"), Some((fnv_game::connections::Status::Registered, Some("extender: nvse_lutana".into()))));
         assert!(fnv_game::connections::check(&data, &std::collections::BTreeSet::from(["other.esp".into()])).unwrap().is_empty());
     }

@@ -246,13 +246,13 @@ mod tests {
         // A stubbed console name keeps its reason.
         assert!(matches!(name_status(&table, "ToggleWireframe"), (Status::Stub, Some(_))));
         // A catalogue name no registry handles.
-        assert!(table.unnumbered.contains_key("disableallactors"));
-        assert_eq!(name_status(&table, "DisableAllActors"), (Status::Unhandled, None));
+        assert!(table.unnumbered.contains_key("setskyparam"));
+        assert_eq!(name_status(&table, "SetSkyParam"), (Status::Unhandled, None));
         // The game's own, answered by name: in the machine, in the host.
         for n in ["Sin", "Log", "GetIsFormType", "SetDefaultOpen", "GetVATSLeftAreaFree"] {
             assert_eq!(name_status(&table, n), (Status::Registered, Some("by name".into())), "{n}");
         }
-        assert_eq!(name_status(&table, "ToggleDemigodMode"), (Status::Unhandled, None));
+        assert_eq!(name_status(&table, "EssentialDeathReload"), (Status::Unhandled, None));
         // A numbered catalogue name no registry handles.
         assert!(table.by_name("CenterOnCell").is_some());
         assert_eq!(name_status(&table, "CenterOnCell"), (Status::Unhandled, None));

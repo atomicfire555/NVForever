@@ -404,6 +404,8 @@ pub fn registry() -> &'static [(u16, &'static str, Kind)] {
             (0x1169, "GetTimeDead", Impl(actor::get_time_dead)),
             (0x11FE, "GetLastHitCritical", Impl(actor::get_last_hit_critical)),
             (0x11B1, "GetIsObjectType", Impl(actor::get_is_object_type)),
+            (0x1099, "CanHaveFlames", NoOp("a leftover from Oblivion: nothing here carries its flames [documented: the condition's name and number, xEdit; hypothesis: that it reads 0]")),
+            (0x109A, "HasFlames", NoOp("a leftover from Oblivion: nothing here carries its flames [documented: the condition's name and number, xEdit; hypothesis: that it reads 0]")),
             (0x1028, "GetVampire", NoOp("a leftover from Oblivion that never returns anything but 0 [documented: GECK wiki GetVampire]")),
             (0x1083, "GetPCIsSex", Impl(actor::get_pc_is_sex)),
             (0x1084, "GetPCInFaction", Impl(actor::get_pc_in_faction)),

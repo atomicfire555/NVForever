@@ -281,4 +281,14 @@ fn functions_without_a_number_are_called_by_name() {
     assert!(!g.toggles.god_mode, "ammunition and the rest go on");
     q(&mut g, "ToggleDemigodMode");
     assert_eq!(hurt(&mut g), 10.0);
+
+    q(&mut g, "CompB.SetDisposition player 10\nCompB.FriendDispositionBoost");
+    assert_eq!(ask(&mut g, "CompB.GetDisposition player"), XVal::Num(FRIEND_DISPOSITION));
+    q(&mut g, "CompB.SetDisposition player 80\nCompB.FriendDispositionBoost");
+    assert_eq!(ask(&mut g, "CompB.GetDisposition player"), XVal::Num(80.0));
+
+    let XVal::Ref(made) = ask(&mut g, "CompA.PlaceAtMeHealthPercent ActorTestNpc 0.25 1") else { panic!("nobody placed") };
+    let (hurt, whole) = (FormId(made), FormId(REF_A));
+    let health = |g: &mut Game, r| crate::functions::actor::actor_value(g, r, crate::combat::HEALTH).unwrap();
+    assert_eq!(health(&mut g, hurt), health(&mut g, whole) * 0.25);
 }

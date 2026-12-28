@@ -195,6 +195,12 @@ pub(super) fn route(lname: &str) -> Stage {
     r
 }
 
+/// Whether the script machine itself takes the function `lname` (lower case), known to the
+/// catalogue or not (`ATan2`).
+pub(crate) fn has(lname: &str) -> bool {
+    route(lname) != 0
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::{format_at, formatted_at, out_params, ArgValue, Host, RunOpts, Value, Vm};

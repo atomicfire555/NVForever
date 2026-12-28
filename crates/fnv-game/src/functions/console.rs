@@ -719,16 +719,8 @@ fn set_mfg(m: &mut std::collections::BTreeMap<u8, f32>, id: u8, v: f32) {
     }
 }
 
-/// `KillAllActors [killer]` (`killall`): every actor of the loaded area dies (the cells
-/// around the player outdoors, the player's cell indoors), the player never; an essential
-/// one is knocked out instead; the killer given (a reference) takes the kill as its own
-/// [documented: GECK wiki KillAllActors, the catalogue's summary and notes: "Kills every
-/// actor in the loaded area", "Essential actors are put into their usual temporary
-/// unconscious state rather than being killed"; hypothesis: the dead and the disabled are
-/// left alone]. Each death is `Game::kill`'s, as KillActor's.
-/// Shared loaded-area kill pass used by both console `killall` and source-compiled
-/// `KillAllActors` / `KillAll` calls [documented: GECK wiki KillAllActors].
-pub(crate) fn kill_all_actors_in_loaded(g: &mut Game, killer: Option<FormId>) -> (usize, usize) {
+/// The actors standing in the loaded cells now, the dead and the player left out.
+pub(crate) fn loaded_actors(g: &Game) -> std::collections::BTreeSet<FormId> {
     let placed = g.world.placed;
     let is_actor = |r: &FormId| placed.get(*r).is_some_and(|p| matches!(&p.sig, b"ACHR" | b"ACRE"));
     let mut actors: std::collections::BTreeSet<FormId> = std::collections::BTreeSet::new();
@@ -739,6 +731,20 @@ pub(crate) fn kill_all_actors_in_loaded(g: &mut Game, killer: Option<FormId>) ->
     actors.extend(g.created_actors());
     let loaded = g.loaded_cells.clone();
     actors.retain(|&r| r != FormId::PLAYER_REF && g.cell_of(r).is_some_and(|c| loaded.contains(&c)) && g.present(r) && !g.is_dead(r));
+    actors
+}
+
+/// `KillAllActors [killer]` (`killall`): every actor of the loaded area dies (the cells
+/// around the player outdoors, the player's cell indoors), the player never; an essential
+/// one is knocked out instead; the killer given (a reference) takes the kill as its own
+/// [documented: GECK wiki KillAllActors, the catalogue's summary and notes: "Kills every
+/// actor in the loaded area", "Essential actors are put into their usual temporary
+/// unconscious state rather than being killed"; hypothesis: the dead and the disabled are
+/// left alone]. Each death is `Game::kill`'s, as KillActor's.
+/// Shared loaded-area kill pass used by both console `killall` and source-compiled
+/// `KillAllActors` / `KillAll` calls [documented: GECK wiki KillAllActors].
+pub(crate) fn kill_all_actors_in_loaded(g: &mut Game, killer: Option<FormId>) -> (usize, usize) {
+    let actors = loaded_actors(g);
     let (mut killed, mut knocked) = (0, 0);
     for r in actors {
         if super::actor::essential(g, r) {
@@ -1193,7 +1199,7 @@ unhandled other vanilla functions: {other:?}");
             .into_iter()
             .filter(|name| super::super::lookup_name(name).is_some())
             .count();
-        assert_eq!((console.len(), other.len()), (33, 70 - implemented), "docs/design/console.md, What the console does not handle, sorts them");
+        assert_eq!((console.len(), other.len()), (33, 61 - implemented), "docs/design/console.md, What the console does not handle, sorts them");
         // `killall` reaches KillAllActors by its alias.
         assert_eq!(lookup_word(&t, "killall").map(|r| r.0).as_deref(), Some("KillAllActors"));
         assert_eq!(lookup_word(&t, "cam").map(|r| r.0).as_deref(), Some("CloseAllMenus"));

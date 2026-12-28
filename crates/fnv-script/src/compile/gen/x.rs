@@ -605,7 +605,10 @@ impl Gen<'_> {
                 None => return self.xerr("unresolved_name", t.to_string()),
             },
         };
-        self.diag("unknown_function", false, name.to_string());
+        // One the script machine has though no page names it (`ATan2`) runs all the same.
+        if !crate::vm::has_function(&name.to_ascii_lowercase()) {
+            self.diag("unknown_function", false, name.to_string());
+        }
         let f = XFn { func: FuncId::Name(name.to_string()), params: None, opcode: None, aware: false };
         let args = self.xargs(p, &f)?;
         Some(XExpr::Call { call: XCall { on, func: f.func, args } })

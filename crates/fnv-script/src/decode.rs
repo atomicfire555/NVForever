@@ -625,6 +625,25 @@ fn x_function_params(rest: &[u8], declared_vars: Option<&[crate::unit::VarDecl]>
     Some(out)
 }
 
+/// The extender's `Label n` and `GoTo n` in a mod's compiled bytes: calls with the number as
+/// their one argument [documented: GECK wiki Label, Goto; the numbers: command_opcodes.json].
+/// They steer the script, so they are the statements the source compiler makes of them. One
+/// whose number is a variable stays a call.
+fn extender_jump(c: &Ctx<'_>, call: &Call) -> Option<Stmt> {
+    const LABEL: u16 = 0x149E;
+    const GOTO: u16 = 0x149F;
+    if c.from_source || call.on.is_some() || !matches!(call.opcode, LABEL | GOTO) {
+        return None;
+    }
+    let n = match call.args[..] {
+        [] => 0,
+        [Arg::Int(n)] => n,
+        [Arg::Float(n)] if n.fract() == 0.0 => n as i32,
+        _ => return None,
+    };
+    Some(if call.opcode == LABEL { Stmt::Label { n } } else { Stmt::GoTo { n } })
+}
+
 fn piece(c: &mut Ctx<'_>, f: &Flat<'_>) -> Piece {
     let raw = |c: &mut Ctx<'_>, why: &str| {
         c.report.raw_statements += 1;
@@ -646,6 +665,9 @@ fn piece(c: &mut Ctx<'_>, f: &Flat<'_>) -> Piece {
         let m = c.mark();
         let classic = call(c, f.on, f.opcode, f.body);
         if c.from_source || keeps_classic(c, classic.opcode) || !classic.args.iter().any(|a| matches!(a, Arg::Raw(_))) {
+            if let Some(jump) = extender_jump(c, &classic) {
+                return Piece::Stmt(jump);
+            }
             return Piece::Stmt(Stmt::Call { call: classic });
         }
         // The classic reading left bytes raw: try the extender's argument block or inline

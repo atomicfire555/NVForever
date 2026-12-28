@@ -1,49 +1,138 @@
 //! Functions of the original that no script of the masters calls, so the catalogue has no
 //! number for them: mods' scripts reach them by name.
 
-use super::{actor, Ctx};
+use super::{actor, Args, Ctx};
 use crate::actor_values::{SKILLS, SPECIALS};
 use crate::game::{event, Game};
 use crate::trace::EventKind;
-use fnv_script::vm::{Value, XVal};
+use fnv_script::vm::{ArgValue, Value, XVal};
 use fnv_sim::FormId;
 
-const NAMES: [&str; 5] = ["DuplicateAllItems", "DuplicateNPCStats", "ModFactionRank", "ToggleDemigodMode", "TDM"];
+const NAMES: [&str; 13] = [
+    "DuplicateAllItems",
+    "DuplicateNPCStats",
+    "ModFactionRank",
+    "ToggleDemigodMode",
+    "TDM",
+    "DisableAllActors",
+    "DisAA",
+    "FriendDispositionBoost",
+    "PlaceAtMeHealthPercent",
+    "PlayMagicEffectVisuals",
+    "PME",
+    "StopMagicEffectVisuals",
+    "SME",
+];
+
+/// Commands that do nothing in the original either: Cast is a leftover ("does nothing when
+/// executed"), ModPCSkill "changes nothing there", ForceTakeCover is "unused in New Vegas"
+/// and ResetFallDamageTimer "broken" [documented: the GECK wiki's pages of those names].
+const NOTHING: [&str; 4] = ["Cast", "ModPCSkill", "ForceTakeCover", "ResetFallDamageTimer"];
 
 pub(crate) fn handles_source(name: &str) -> bool {
-    NAMES.iter().any(|n| n.eq_ignore_ascii_case(name))
+    NAMES.iter().chain(&NOTHING).any(|n| n.eq_ignore_ascii_case(name))
 }
 
 /// One of [`NAMES`] called from a script. An explicit empty or unknown receiver fails
 /// rather than falling back to `ctx.self_ref`.
 pub(crate) fn call_source(g: &mut Game, ctx: &Ctx, receiver: Option<Value>, name: &str, values: &[XVal]) -> Option<Result<XVal, String>> {
-    let name = NAMES.iter().find(|n| n.eq_ignore_ascii_case(name))?;
+    let name = NAMES.iter().chain(&NOTHING).find(|n| n.eq_ignore_ascii_case(name))?;
     Some((|| {
+        if NOTHING.contains(name) {
+            return Ok(XVal::Num(0.0));
+        }
         if matches!(*name, "ToggleDemigodMode" | "TDM") {
             g.toggles.demigod_mode = !g.toggles.demigod_mode;
             return Ok(XVal::Num(f64::from(u8::from(g.toggles.demigod_mode))));
         }
+        if matches!(*name, "DisableAllActors" | "DisAA") {
+            for r in super::console::loaded_actors(g) {
+                super::refs::disable_ref(g, r, false)?;
+            }
+            return Ok(XVal::Num(0.0));
+        }
         let r = match receiver {
             Some(value) => value.as_form().map(FormId).filter(|r| r.0 != 0).ok_or("invalid calling reference")?,
+            // As PlayMagicShaderVisuals: the player without one.
+            None if matches!(*name, "PlayMagicEffectVisuals" | "PME" | "StopMagicEffectVisuals" | "SME") => ctx.self_ref.unwrap_or(FormId::PLAYER_REF),
             None => ctx.self_ref.ok_or_else(|| format!("{name} requires a calling reference"))?,
         };
         let form = |i: usize| match values.get(i) {
             Some(XVal::Ref(f)) if *f != 0 => Ok(FormId(*f)),
             _ => Err(format!("{name}: argument {} is not a form", i + 1)),
         };
+        let number = |i: usize| match values.get(i) {
+            Some(XVal::Num(n)) if n.is_finite() => Ok(*n),
+            _ => Err(format!("{name}: argument {} is not a number", i + 1)),
+        };
         match *name {
-            "ModFactionRank" => {
-                let by = match values.get(1) {
-                    Some(XVal::Num(n)) if n.is_finite() => *n as i32,
-                    _ => return Err("ModFactionRank: argument 2 is not a number".into()),
-                };
-                mod_faction_rank(g, r, form(0)?, by);
+            "ModFactionRank" => mod_faction_rank(g, r, form(0)?, number(1)? as i32),
+            "FriendDispositionBoost" => befriend(g, r),
+            "PlaceAtMeHealthPercent" => {
+                let count = values.get(2).map_or(Ok(1.0), |_| number(2))?;
+                let made = place_at_health(g, r, form(0)?, number(1)?, count.clamp(1.0, 100.0) as i32)?;
+                return Ok(XVal::Ref(made.map_or(0, |m| m.0)));
+            }
+            "PlayMagicEffectVisuals" | "PME" => {
+                // The effect's own shader, as PlayMagicShaderVisuals plays one; its art object
+                // and light are not drawn [design].
+                if let Some(shader) = shader_of(g, form(0)?) {
+                    let args = [form_arg(shader), ArgValue::Value(Value::Num(number(1).unwrap_or(0.0)))];
+                    super::misc::play_magic_shader_visuals(g, &on_ref(ctx, r), &Args(&args))?;
+                }
+            }
+            "StopMagicEffectVisuals" | "SME" => {
+                if let Some(shader) = shader_of(g, form(0)?) {
+                    super::misc::stop_magic_shader_visuals(g, &on_ref(ctx, r), &Args(&[form_arg(shader)]))?;
+                }
             }
             "DuplicateAllItems" => duplicate_all_items(g, r, form(0)?)?,
             _ => duplicate_npc_stats(g, r, form(0)?)?,
         }
         Ok(XVal::Num(0.0))
     })())
+}
+
+fn form_arg(f: FormId) -> ArgValue {
+    ArgValue::Value(Value::Ref(f.0))
+}
+
+/// The call's own context with `r` as its calling reference.
+fn on_ref(ctx: &Ctx, r: FormId) -> Ctx {
+    Ctx { on: Some(r), ..ctx.clone() }
+}
+
+fn shader_of(g: &Game, effect: FormId) -> Option<FormId> {
+    g.data.magic_effects.get(&effect).and_then(|e| e.shader)
+}
+
+/// `actor.FriendDispositionBoost`: its disposition towards the player reaches friend level
+/// [documented: GECK wiki FriendDispositionBoost]; one already there keeps its own.
+fn befriend(g: &mut Game, r: FormId) {
+    if actor::disposition(g, r, FormId::PLAYER_REF) < actor::FRIEND_DISPOSITION {
+        g.extra.entry(r).or_default().dispositions.insert(FormId::PLAYER_REF, actor::FRIEND_DISPOSITION);
+    }
+}
+
+/// `ref.PlaceAtMeHealthPercent form health [count]`: PlaceAtMe with the actors hurt down to
+/// that share of their Health [documented: GECK wiki PlaceAtMeHealthPercent, "a given
+/// fraction of full health"]. An item is placed whole and the distance and direction are not
+/// read [design]. Returns the last reference.
+fn place_at_health(g: &mut Game, at: FormId, base: FormId, health: f64, count: i32) -> Result<Option<FormId>, String> {
+    let ctx = Ctx { unit: std::sync::Arc::from("PlaceAtMeHealthPercent"), opcode: 0, on: Some(at), self_ref: None, action_ref: None, quest: None, inst: None, in_condition: false };
+    let mut last = None;
+    for _ in 0..count {
+        let made = super::objects::place_at_me(g, &ctx, &Args(&[form_arg(base), ArgValue::Value(Value::Num(1.0))]))?;
+        last = made.as_form().map(FormId).filter(|r| r.0 != 0);
+        let Some(r) = last.filter(|_| g.data.actors.contains_key(&base) || g.world.forms.leveled(base).is_some()) else { continue };
+        let full = actor::actor_value(g, r, crate::combat::HEALTH).unwrap_or(0.0);
+        let loss = full * (1.0 - health.clamp(0.0, 1.0));
+        if loss > 0.0 {
+            let args = [ArgValue::Enum(crate::combat::HEALTH), ArgValue::Value(Value::Num(loss))];
+            actor::damage_actor_value(g, &on_ref(&ctx, r), &Args(&args))?;
+        }
+    }
+    Ok(last)
 }
 
 /// `actor.ModFactionRank faction by`: the actor's rank there changes by `by`. Somebody

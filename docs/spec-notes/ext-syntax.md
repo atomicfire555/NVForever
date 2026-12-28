@@ -247,7 +247,8 @@ act strictly on the innermost loop [observed: Fallout: New Vegas 1.4.0.525 + xNV
 inner `break` and inner `continue`): `PROBE|w4c_b2_07_nested_break_continue|brk=3,cont=6`;
 no DLL or source consulted].
 
-**Label / GoTo** (FOSE1): `Label n` marks a place, `GoTo n` jumps back to it; `n` is
+**Label / GoTo** (FOSE1; in a mod's bytes the calls 0x149E and 0x149F with one number,
+read as the same statements): `Label n` marks a place, `GoTo n` jumps back to it; `n` is
 0–255 (256 labels; other values do not work); the label must come before the GoTo. The
 pages call it outdated next to while/foreach [documented: Label; Goto]. Forward GoTo to an
 unvisited label falls through cleanly without jumping (observed below); GoTo to a label in

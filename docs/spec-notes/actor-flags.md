@@ -162,8 +162,9 @@ numeric policy can be implemented. `DuplicateNPCStats` likewise requires class, 
 and recalculated stats, with Auto-calc stats on the documentation's "target actor"
 [documented:
 [DuplicateNPCStats](https://geckwiki.com/index.php?title=DuplicateNPCStats), catalogue entry].
-It has no implementation; the target's identity and recalculation inputs need a probe.
-Copying a class alone would not satisfy that contract.
+This fork copies the other's level, attributes and skills as they stand and leaves the class
+(`functions::by_name`) [hypothesis]; the target's identity and recalculation inputs still need
+a probe.
 
 NVForever's existing SetClass policy is retained: the calling reference's base receives
 the class override, ahead of its Traits template; references sharing that base see the

@@ -445,3 +445,11 @@ fn deep_unary_chain_and_nested_calls_stay_raw_past_max_nesting() {
     let (_, r) = run(&gamemode(&stmt(0x1539, &inner)));
     assert!(r.issues.iter().any(|i| i.kind == "nvse_unread" && i.detail.contains("MAX_NESTING")), "{:?}", r.issues);
 }
+
+/// `Label 1` and `GoTo 1` in bytes: calls with one plain number, read as the statements.
+#[test]
+fn label_and_goto_calls_are_the_scripts_jumps() {
+    let one = [1, 0, b'n', 1, 0, 0, 0];
+    let p = body(&gamemode(&cat(&[&stmt(0x149E, &one), &stmt(0x149F, &one)])));
+    assert_eq!(p, [Stmt::Label { n: 1 }, Stmt::GoTo { n: 1 }]);
+}

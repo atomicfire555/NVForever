@@ -17,6 +17,7 @@ mod itr;
 mod jip;
 mod quat;
 mod route;
+pub(crate) use route::has as has_function;
 pub use jip::{JipStores, PluginSupport, JIP_NAMES, JIP_VERSION};
 
 /// The version NVForever reports for a supported extender plugin, matched case-insensitively.

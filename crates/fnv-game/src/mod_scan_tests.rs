@@ -116,11 +116,11 @@ fn a_script_that_falls_back_counts_only_when_its_bytes_lose_something() {
 #[test]
 fn a_known_command_nothing_answers_is_found_before_it_runs() {
     // A catalogue name no registry handles (connections.rs' own test names it).
-    let data = build(&[scpt(0x0100_0901, "Calls", vec![], "DisableAllActors")], &[]);
+    let data = build(&[scpt(0x0100_0901, "Calls", vec![], "SetSkyParam")], &[]);
     let r = report_of(&data);
     let found = texts(&r, Cause::NvForever);
     assert_eq!(found.len(), 1, "{r:?}");
-    assert!(found[0].to_lowercase().contains("disableallactors"), "{found:?}");
+    assert!(found[0].to_lowercase().contains("setskyparam"), "{found:?}");
 }
 
 #[test]

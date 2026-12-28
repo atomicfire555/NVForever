@@ -2118,7 +2118,7 @@ pub fn get_disposition(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, Strin
 }
 
 /// `actor`'s disposition towards `target`, as GetDisposition reads it.
-fn disposition(g: &mut Game, actor: FormId, target: FormId) -> f64 {
+pub(super) fn disposition(g: &mut Game, actor: FormId, target: FormId) -> f64 {
     if let Some(v) = g.extra.get(&actor).and_then(|x| x.dispositions.get(&target)) {
         return *v;
     }
