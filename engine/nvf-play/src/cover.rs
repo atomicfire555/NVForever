@@ -265,7 +265,7 @@ pub struct CoverPlugin;
 
 impl Plugin for CoverPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<CoverState>().configure_sets(Update, BreakCover.after(crate::combat::CombatSteps)).add_systems(
+        app.init_resource::<CoverState>().configure_sets(Update, BreakCover.after(crate::combat::CombatSteps).before(crate::falls::hurt)).add_systems(
             Update,
             (settings, break_cover, look_over)
                 .chain()
