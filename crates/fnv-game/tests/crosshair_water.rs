@@ -324,7 +324,7 @@ fn activator_water_sounds_and_base_items_read_the_calling_references_base() {
     let forms = FormStore::build(&lo, &schema);
     let refs = RefTable::build(&lo, &schema);
     let data = GameData::build(&lo, &schema, FunctionTable::load(&path).unwrap(), &json, &refs);
-    let mut g = Game::new(&data, World::new(&forms, &refs, SimConfig::default()), GameConfig { strict: true, ..Default::default() });
+    let mut g = fnv_extender::new_game(&data, World::new(&forms, &refs, SimConfig::default()), GameConfig { strict: true, ..Default::default() });
     let w = |g: &mut Game, body: &str| query(g, &format!("SetFunctionValue ({body})"));
     // The argument, as before.
     assert_eq!(w(&mut g, "GetActivatorWaterType OwnedPump"), XVal::Ref(0xF01));
