@@ -322,13 +322,15 @@ fn faithful_keeps_its_composed_text() {
     // are made linear by the power 2.2 (`emissive_rule.z` 2),
     // and for #10052, whose only change to the composed text is `nif_material.wesl`'s `stacked_blend`, a particle
     // system's blended squares (`emissive_rule.z` below 0) kept from the single sheet's factor, and that factor in a view
-    // without the copy of the frame), with the four sets of definitions
+    // without the copy of the frame,
+    // and for the merge of main 3a08a09e64 into the Vegas Shaders port, which brings the port's changes and #9699's and
+    // #10052's together), with the four sets of definitions
     // below. Sorting removes cache traversal order. Every mismatch is said at once, with the
     // value the base gives, so a moved base is pinned again in one run.
     let mut wrong = Vec::new();
     for (ao, shadows, baseline) in [
-        (false, false, 0x6398_10dc_fb96_e7c3u64), (true, false, 0x4ff8_3016_7a95_12f7),
-        (false, true, 0x2e80_a487_b8d6_cacf), (true, true, 0x6ce3_c90b_fb47_17d3),
+        (false, false, 0xbe33_eafc_4483_a198u64), (true, false, 0xbb81_870b_7a3c_3a44),
+        (false, true, 0x8491_1b8a_e772_fb4e), (true, true, 0x87a2_f967_e1c9_9ada),
     ] {
         let mut defs = vec!["NVF_RTGI_VOLUME"];
         if ao { defs.push("NVF_AMBIENT_OCCLUSION"); }
