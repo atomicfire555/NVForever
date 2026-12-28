@@ -135,6 +135,9 @@ const DLLS: &[(&str, Dll)] = &[
     ("nvhr", Dll::OriginalOnly),
     ("nvac", Dll::OriginalOnly),
     ("mlf", Dll::OriginalOnly),
+    // "fixing various engine bugs and improving performance for the Frontier" [observed: the
+    // description Windows shows in the file's properties]: faults of the original program.
+    ("frontier_tweaks", Dll::OriginalOnly),
     ("onetweak", Dll::OriginalOnly),
     ("crashlogger", Dll::OriginalOnly),
     ("engineoptimizations", Dll::OriginalOnly),

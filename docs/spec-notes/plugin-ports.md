@@ -39,6 +39,13 @@ catalogue under the origin `PlayerPhysics` and count who else moves the player
 with Tab (docs/design/console.md). Book Menu Restored: the engine has the book menu. Vanilla Plus
 Terrain and Town RT16 change the original's renderer.
 
-**Not done.** X-Ray Killcam (`XRayKillcamNVSE`): its picture of the body's inside needs art and a
-camera of its own. NVWorkshop: a building system the size of a game mode, and it needs Fallout 4's
-files. `frontier_tweaks` and `TheFrontier`: nothing about what they do is published.
+**The Frontier** (`TheFrontier.dll`, `frontier_tweaks.dll`). No page tells what the two do.
+
+- `TheFrontier`: its commands `AddFrontierAchievement` and `GetIsFrontierSteamVersion` [observed: the
+  mod's scripts call them] answer 0 [hypothesis, by their names]; there is no Steam achievement to
+  give. The rest of it is not built: what is known of it can only be read out of the DLL, and that
+  is no source here (LEGAL.md, "Other mods' public files").
+- `frontier_tweaks`: the file's description, as Windows shows it, says that it fixes bugs of the
+  original program and makes it faster. Nothing to build.
+
+**Not here.** NVWorkshop: its owner works on it elsewhere.

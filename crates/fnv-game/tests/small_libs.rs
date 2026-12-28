@@ -1887,3 +1887,14 @@ fn player_physics_interactions_are_counted_and_let_go() {
     g.small.real_seconds += 31.0;
     assert!(!held(&g));
 }
+
+/// The Frontier's own two commands (docs/spec-notes/plugin-ports.md): with its achievement's
+/// number or without, and never the Steam version.
+#[test]
+fn the_frontier_s_two_commands_are_answered() {
+    let f = fixture();
+    let mut g = game(&f);
+    assert_eq!(q(&mut g, "SetFunctionValue (GetIsFrontierSteamVersion)"), n(0.0));
+    q(&mut g, "AddFrontierAchievement");
+    q(&mut g, "AddFrontierAchievement 3");
+}

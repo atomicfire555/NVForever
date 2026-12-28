@@ -903,6 +903,9 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             yes(true)
         }
         "ppendinteraction" => yes(g.small.interactions.end()),
+        // ---- The Frontier's own two commands ----
+        // [observed: their names, which its scripts call; the rest hypothesis, by the names]. Not the Steam version, so there is no Steam achievement to give.
+        "addfrontierachievement" | "getisfrontiersteamversion" => zero,
         // ---- New Vegas Reloaded settings shims ----
         // `NVRGetSetting`, `NVRSetSetting`, and `NVRSetSettingS` names and their
         // `section key [value]` arguments are [observed: read from `SCTX` (script

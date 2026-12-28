@@ -3854,6 +3854,8 @@
   {"name": "NVRSetSettingS", "page": null, "origin": "NVR", "returns": {"type": "int", "name": null}, "params": [{"name": "section", "type": "string", "kind": "string"}, {"name": "key", "type": "string", "kind": "string"}, {"name": "value", "type": "string", "kind": "string"}], "categories": ["Functions (NVR)"], "family": "extender"},
   {"name": "PPScriptLayerReady", "page": null, "origin": "PlayerPhysics", "returns": {"type": "void", "name": null}, "categories": ["Functions (Player Physics)"], "family": "extender"},
   {"name": "PPBeginInteraction", "page": null, "origin": "PlayerPhysics", "returns": {"type": "void", "name": null}, "categories": ["Functions (Player Physics)"], "family": "extender"},
-  {"name": "PPEndInteraction", "page": null, "origin": "PlayerPhysics", "returns": {"type": "void", "name": null}, "categories": ["Functions (Player Physics)"], "family": "extender"}
+  {"name": "PPEndInteraction", "page": null, "origin": "PlayerPhysics", "returns": {"type": "void", "name": null}, "categories": ["Functions (Player Physics)"], "family": "extender"},
+  {"name": "AddFrontierAchievement", "page": null, "origin": "TheFrontier", "returns": {"type": "void", "name": null}, "params": [{"name": "Achievement", "type": "int", "kind": "int", "optional": true}], "categories": ["Functions (The Frontier)"], "family": "extender"},
+  {"name": "GetIsFrontierSteamVersion", "page": null, "origin": "TheFrontier", "returns": {"type": "int", "name": null}, "categories": ["Functions (The Frontier)"], "family": "extender"}
  ]
 }

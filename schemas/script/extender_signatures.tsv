@@ -21,6 +21,7 @@ AddConditionFormThree	One111	-	-	FormThreeEntity:ref/reference; First:int/int; S
 AddConditionFormTwo	One111	-	-	FormTwoEntity:ref/reference; First:int/int; Condition:int/int?
 AddDestructionStage	JIP	-	0x26F3	object:ref/reference; index:int/int; healthPercent:int/int; damageStage:int/int
 AddDialogueTopicEntry	ITR	-	-	prompt:String/string; syntheticId:Integer/int
+AddFrontierAchievement	TheFrontier	-	-	Achievement:int/int?
 AddItemAlt	JIP	-	0x2606	item:form/form; quantity:int/int; condition:float/float?; equipItem:0/1/int?; noMessage:0/1/int?
 AddItemHealthPercentOwner	NVSE	-	0x1505	Item:ObjectID/form; Count:int/int; HealthPercent:float/float; Owner:NPC/Faction/form; Rank:int/int
 AddItemOwnership	NVSE	-	0x1504	Item:ObjectID/form; Count:int/int; Owner:NPC/Faction/form; Rank:int/int
@@ -1071,6 +1072,7 @@ GetInventoryObject	FOSE1	-	0x144F	index:int/int
 GetInventoryWeight	LU	-	0x22C1	playable:bool/int?
 GetInvRefsForItem	NVSE	-	0x15BA	Type:baseform/form
 GetIsActivationPromptShown	ShowOff	-	-	-
+GetIsFrontierSteamVersion	TheFrontier	-	-	-
 GetIsImmobile	JIP	-	0x26D8	object:baseform/form?
 GetIsItem	JIP	-	0x262D	baseForm:ref/reference?
 GetIsLAA	JIP	-	0x2892	-

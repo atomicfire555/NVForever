@@ -22,6 +22,7 @@ addconditionformtwo	nvse_one111	partial	Adds GetVampire==1 to session list. MESG
 adddestructionstage	nvse_jip6	partial	Adds a stage to the session DEST copy, returning its index (-1 past the end or non-finite) and renumbering DSTD indices, creating health-0 data for a form without any. No form-type or existence check on arg 0, so any form id gains destruction data. Session-only, not saved.
 adddialoguetopicentry	nvse_itr2	partial	Stores custom entries for the dialogue menu and fires the build event where scripts add them but the engine menu never shows the entries and never reports a selection.
 addformlisttoformlist	script	partial	Inserts members from another list. Temporary list clones lack inherited members.
+addfrontierachievement	nvse_small	implemented	Accepted and does nothing: there is no Steam version of the engine whose achievement it could give.
 additemalt	nvse_jip	partial	Adds items with percentage condition and optional equipping but ignores noMessage.
 additemhealthpercentowner	nvse_other	partial	Adds items owned at the given health percent (0-1). The owner-rank argument is not kept. Owner and condition are saved with the inventory stack.
 additemownership	nvse_other	partial	Adds items owned at full health. The owner-rank argument is not kept. Owner is saved with the inventory stack.
@@ -1235,6 +1236,7 @@ getinvrefsforitem	nvse_data	partial	Returns at most one temporary inventory refe
 getinvweight	script	partial	Returns total carried weight and ignores the playable-only filter.
 getisactivationpromptshown	nvse_showoff5	implemented	engine activation-prompt state with no menu open. Headless falls back to any crosshair ref
 getisautomatic	script	implemented	Reads the effective automatic fire flag including overrides.
+getisfrontiersteamversion	nvse_small	implemented	Answers 0: this is not The Frontier's Steam version.
 getisimmobile	nvse_jip3	implemented	Returns 1 when the actor base's Immobile flag is set (CREA only. NPC bases read 0), otherwise 0.
 getisitem	nvse_gaps	implemented	Returns 1 for form types an inventory can hold (the item types, plus CCRD, CHIP, CMNY and IMOD) and 0 otherwise.
 getislaa	nvse_gaps	intentional	Returns 1 because the 64-bit engine does not require the original large-address patch.
