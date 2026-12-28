@@ -1315,7 +1315,7 @@ impl<'t, 'h> Vm<'t, 'h> {
     fn call(&mut self, c: &Call) -> Result<XVal, VmError> {
         self.step()?;
         if self.table.get(c.opcode).is_none() {
-            if let Some(name) = self.table.classic_extender(c.opcode) {
+            if let Some(name) = self.table.by_name_call(c) {
                 return self.call_classic_extender(name.to_owned(), c);
             }
             let e = VmError::UnknownOpcode(c.opcode);

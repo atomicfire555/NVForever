@@ -147,6 +147,12 @@ pub fn dialogue_subtitles() -> bool {
     DIALOGUE_SUBTITLES.load(Ordering::Relaxed)
 }
 
+/// Whether a conversation's lines are shown: Talk subtitles, or a script that asks for them
+/// (`fnv_game::functions::toggles::Toggles::talk_subtitles`).
+pub fn shows_talk(g: &fnv_game::Game) -> bool {
+    dialogue_subtitles() || g.toggles.talk_subtitles
+}
+
 /// Whether overheard subtitles are on (the `general-subtitles` row).
 pub fn general_subtitles() -> bool {
     GENERAL_SUBTITLES.load(Ordering::Relaxed)

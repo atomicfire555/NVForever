@@ -126,7 +126,7 @@ pub fn log_unread(units: &[Compiled], table: &FunctionTable) {
     );
     for c in unread.iter().take(LINES) {
         let d = fnv_script::decode_unit(&c.unit, table);
-        let first = d.report.issues.iter().find(|i| matches!(i.kind, "nvse_unread" | "raw_statement" | "raw_token" | "raw_params" | "native_decode_deferred" | "unknown_opcode"));
+        let first = d.report.issues.iter().find(|i| matches!(i.kind, "nvse_unread" | "raw_statement" | "raw_token" | "raw_params" | "native_decode_deferred" | "unknown_opcode" | "misplaced_scriptname" | "end_without_begin" | "loop_without_while" | "nested_too_deep"));
         let why = first.map(|i| format!("statement {}: {} {}", i.statement, i.kind, i.detail)).unwrap_or_else(|| "no reason recorded".into());
         let from = if c.unit.source.is_some() { "has source" } else { "no source" };
         tracing::warn!("script build: unread pieces: {} ({from}, {} piece(s)): {why}", c.key(), c.raw);

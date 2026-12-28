@@ -354,6 +354,40 @@ fn a_let_without_an_assignment_is_refused() {
 }
 
 #[test]
+fn a_call_length_that_counts_itself_reads_the_same() {
+    // `let iA := rRef.GetActorValue Health` and a lone `let rRef.AddItem …`, as released
+    // plugins hold them: the token's length is two more than its parameters.
+    let own = |on: u16, opcode: u16, params: &[u8]| {
+        let mut b = x(on, opcode, params);
+        b[5..7].copy_from_slice(&u16le(params.len() as u16 + 2));
+        b
+    };
+    let health = cat(&[&u16le(1), &u16le(0x10)]);
+    for call in [x(1, 0x100E, &health), own(1, 0x100E, &health)] {
+        let e = cat(&[&v(1, 1), &call, &[0x00]]);
+        let got = XExpr::Call { call: XCall { on: Some(Box::new(XExpr::Ref { r: RefIndex(1) })), func: FuncId::Opcode(0x100E), args: vec![XExpr::Enum { code: 0x10 }] } };
+        assert_eq!(body(&gamemode(&stmt(0x1539, &args(&[&e])))), vec![Stmt::Let { expr: assign(XAssign::Set, var(1), got) }]);
+    }
+    // AddItem ref 2, 3 of them; nothing assigned: the call runs.
+    let add = cat(&[&u16le(2), &[b'r', 2, 0], &[b'n', 3, 0, 0, 0]]);
+    let b = body(&gamemode(&stmt(0x1539, &args(&[&own(1, 0x1002, &add)]))));
+    assert!(matches!(&b[..], [Stmt::Eval { expr: XExpr::Call { call } }] if call.func == FuncId::Opcode(0x1002) && call.args.len() == 2), "{b:?}");
+    // Two calls in one expression keep their own ends.
+    let both = cat(&[&v(1, 1), &own(1, 0x100E, &health), &own(1, 0x100E, &health), &[0x0E, 0x00]]);
+    assert_eq!(body(&gamemode(&stmt(0x1539, &args(&[&both])))).len(), 1);
+}
+
+#[test]
+fn a_variable_of_another_script_is_reached_through_its_reference() {
+    // `let Quest.var := 1`: the token's second field is the reference list entry.
+    let mut far = v(1, 6);
+    far[2..4].copy_from_slice(&u16le(1));
+    let b = body(&gamemode(&stmt(0x1539, &args(&[&cat(&[&far, &byte(1), &[0x00]])]))));
+    let want = XExpr::Var { var: VarRef { on: Some(RefIndex(1)), var: VarSlot::Local { index: 6, letter: VarLetter::Float } }, form: false };
+    assert_eq!(b, vec![Stmt::Let { expr: assign(XAssign::Set, want, num(1)) }]);
+}
+
+#[test]
 fn every_recorded_operator_byte_has_one_meaning_and_operands_are_not_operators() {
     for b in *b"VBRSXF" {
         assert!(xnvse::operator(b).is_none(), "{}", b as char);

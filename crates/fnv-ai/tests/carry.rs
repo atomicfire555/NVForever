@@ -2386,6 +2386,22 @@ fn always_run_packages_run() {
     assert!(dist(s.feet(R_RUN), START) > 3.0 * dist(s.feet(R_RADIUS), START));
 }
 
+/// SetForceRun: an actor whose package walks runs it, and walks again once it is off.
+#[test]
+fn a_forced_run_runs_a_walking_package() {
+    let f = fixture();
+    let trip = |force: bool| {
+        let mut s = sim(&f, &[R_TRAVEL]);
+        s.game.extra.entry(FormId(R_TRAVEL)).or_default().force_run = force;
+        s.run(1.0);
+        let runs = s.events(R_TRAVEL).iter().any(|e| matches!(e, AiEvent::Trip { running: true, .. }));
+        (runs, dist(s.feet(R_TRAVEL), START))
+    };
+    let (walk, run) = (trip(false), trip(true));
+    assert!(!walk.0 && run.0, "{walk:?} {run:?}");
+    assert!(run.1 > 2.0 * walk.1, "{walk:?} {run:?}");
+}
+
 /// A person running its package outside combat with a two-handed weapon drawn runs at
 /// 1 − fMove2HBigPenalty of its run, as a fighter does (#7377); a one-handed weapon, the
 /// weapon holstered, or a fight (the combat AI's pace) leave its run alone.

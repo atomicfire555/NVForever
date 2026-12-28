@@ -195,3 +195,24 @@ fn discarded_lambda_bookkeeping_is_rolled_back_before_a_retained_lambda() {
     }).expect("retained lambda");
     assert_eq!(index, 0, "discarding another lambda must not consume its identity");
 }
+
+#[test]
+fn a_surplus_argument_after_a_comma_is_dropped_with_it() {
+    let (compiled, host) = run("player.IsAnimPlayingEx 2, 3, 0, 7 == 0 || 0");
+    assert_eq!(host.vars[&1], Value::Num(1.0));
+    assert_eq!(host.calls[0].2, vec![XVal::Num(2.0), XVal::Num(3.0), XVal::Num(0.0)]);
+    assert_eq!(semantic_diags(&compiled).iter().map(|d| d.kind).collect::<Vec<_>>(), ["surplus_arguments"]);
+}
+
+#[test]
+fn a_let_of_a_lone_call_runs_in_a_plugins_source_and_nowhere_else() {
+    let table = table();
+    let source = "Begin GameMode\nlet player.IsAnimPlayingEx 2 3 0\nEnd";
+    let seed = fnv_script::compile::Seed { variables: &[], refs: &[], unknown_calls: true };
+    let compiled = fnv_script::compile::compile(source, &table, &Names, Some(seed));
+    assert!(compiled.errors().next().is_none(), "{:?}", compiled.diags);
+    let program = decode(&compiled.bytes, &table).program;
+    assert!(matches!(&program.blocks[0].body[..], [Stmt::Eval { expr: fnv_script::ir::XExpr::Call { .. } }]));
+    let strict = compile_mod_runtime(source, &table, &Names);
+    assert_eq!(strict.errors().map(|d| d.kind).collect::<Vec<_>>(), ["let_without_assignment"]);
+}

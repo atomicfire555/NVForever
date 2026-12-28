@@ -27,6 +27,7 @@ getcolllayer
 getcollprop
 getedid
 getfactionreaction
+getforcerun
 gethash
 getisformtype
 getlinvelalt
@@ -71,10 +72,14 @@ setcolllayer
 setcollprop
 setcritdam
 setdefaultopen
+setforcerun
 setmaxaniso
 setpcexpelled
 setrefmodel
+setrigidbodymass
 setshowquestitems
+showcomputersinterface
+showhackingminigame
 shownamemenu
 sin
 skipanim

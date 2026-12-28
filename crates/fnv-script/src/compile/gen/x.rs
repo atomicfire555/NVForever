@@ -990,7 +990,9 @@ impl Gen<'_> {
             let postfix_call = p.peek().is_some_and(|t| t.kind == XKind::Word && t.text.starts_with('.'));
             // A minus after a complete call already belongs to the enclosing
             // expression, even when the lexer marks an adjacent signed number.
-            !postfix_call && starts_operand(p.peek())
+            // `Fn a, 0` with a one-parameter `Fn`: the comma belongs to the operand after it.
+            let next = if p.peek().is_some_and(|t| t.kind == XKind::Comma) { p.peek2() } else { p.peek() };
+            !postfix_call && starts_operand(next)
         };
         if !starts(p) { return Some(()); }
         let from = p.i;
@@ -1000,6 +1002,9 @@ impl Gen<'_> {
             while starts(p) {
                 let was = std::mem::replace(&mut g.in_args, true);
                 let was_any = std::mem::replace(&mut g.in_arg_any, true);
+                if p.peek().is_some_and(|t| t.kind == XKind::Comma) {
+                    p.next();
+                }
                 let operand = g.xexpr(p, ARG);
                 g.in_args = was;
                 g.in_arg_any = was_any;

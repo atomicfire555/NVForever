@@ -64,6 +64,9 @@ pub struct Toggles {
     /// ToggleDemigodMode: the player takes no Health or limb damage, and shots still use
     /// ammunition ([`Game::immortal_mode`]).
     pub demigod_mode: bool,
+    /// ShowDialogSubtitles 1 (The Frontier): the conversation's lines are shown even with Talk
+    /// subtitles off, until 0.
+    pub talk_subtitles: bool,
     /// Toggles asked since the engine last looked, in order, for it to switch and report.
     pub asked: Vec<Toggle>,
 }

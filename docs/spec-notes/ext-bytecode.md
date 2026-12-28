@@ -72,6 +72,24 @@ A binary postfix (reverse Polish) stream, unlike the base game's ASCII expressio
 | 0x58 `X` | function call | u16 calling reference (0 none), u16 opcode, u16 parameter bytes, parameters | [observed: cases 06, 10, 12, 13, 16, 20] |
 | 0x46 `F` | lambda | u32 length, then a complete compiled script (§4) | [observed: cases 18, 19] |
 
+**A variable token's second field** is 0 for the script's own variable. In a released plugin
+(Nova Arizona, INFO 0x034F9A and PACK 0x03506D) it is 1 in units whose reference list has
+that entry: `let` statements of the form `V 01 0100 0600 B 0 00` [observed: the engine's log
+of a player's load order, 2026-12-28]. It is the entry through which another script's variable
+is reached (`Quest.var`), as `r` + u16 is in the base game's own statements [hypothesis: the
+only field left for it, and the value fits].
+
+**A call's length.** Two released plugins hold call tokens whose length runs two bytes past
+their parameters: a classic block of 10 bytes that ends the statement (The Frontier, SCPT
+0x94B92E) and one of 5 bytes before a closing `:=` (Loot Assist, SCPT 0x00222B) [observed: the
+same log, "token 0x58 cut short"]. So there the length counts itself, as an argument's does
+[hypothesis]. The decoder tries the length as it stands, then two less; each reading must use
+its bytes exactly.
+
+**A `let` with no assignment.** The first of these statements holds the call alone, and the
+line it was compiled from is one that NVForever's compiler refused as `let` without an
+assignment, so the editor took it [observed: the same log]. The call runs [hypothesis].
+
 The variable token's type byte: **01 number, 02 string, 03 array, 04 ref** [observed:
 cases 12 (string), 10 and 13 (array), 11 (ref), the int cases]. Floats: not covered.
 
@@ -242,8 +260,8 @@ only what §1-§5 record:
 - an argument block as a count byte, then per argument a u16 length counting itself and
   a postfix expression [hypothesis: `01` is that count, §1];
 - the tokens `V` `B` `R` `S` `X` `F` and the operator bytes of §3; a `V` token's second
-  field is read only as 0 [observed: §3's recorded `V` cases all hold `0x0000`]; its type
-  byte 4 marks a `ref`;
+  field is the reference another script's variable is reached through, 0 for the unit's own
+  (§3); its type byte 4 marks a `ref`;
 - a call token's parameters as an argument block, a classic block, or a classic block
   whose parameters can be `FF FF` + u16 length (counting itself [hypothesis]) + an
   expression (§5); each reading must use the bytes exactly, and functions of the
@@ -254,7 +272,7 @@ only what §1-§5 record:
 - a lambda's embedded script, its variables the enclosing script's [hypothesis].
 
 Anything else (an unrecorded operator or token byte, a length that does not fit, a
-`let` without an assignment) keeps the piece raw with an `nvse_unread` issue naming the
+`let` that neither assigns nor calls) keeps the piece raw with an `nvse_unread` issue naming the
 byte and offset. A unit whose bytes use these forms and that has source still runs from
 its source (`c.nvse > 0` in `compile_picked`); the reading serves units without
 source and those whose source does not compile. At load the engine logs every unit

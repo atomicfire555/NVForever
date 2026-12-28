@@ -2956,6 +2956,7 @@ ShowBarberMenuEx	JohnnyGuitar	-	0x31ED	flag:int/int; FormList:baseform/form
 ShowBarterMenuBlacklist	ITR	-	-	blacklist:AnyForm/form; barterFlag:Integer/int?
 ShowBarterMenuWhitelist	ITR	-	-	whitelist:AnyForm/form; barterFlag:Integer/int?
 ShowBookMenu	BookMenu	-	-	showTakeButton:0/1/int; book:baseform/form
+ShowDialogSubtitles	TheFrontier	-	-	Show:int/int?
 ShowingOffDisable	ShowOff	-	0x3C99	value:int/int?
 ShowingOffEnable	ShowOff	-	0x3C9A	value:int/int?
 ShowLevelUpMenu	NVSE	-	0x161E	-

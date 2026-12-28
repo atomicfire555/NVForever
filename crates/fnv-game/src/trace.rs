@@ -10,6 +10,8 @@ use serde::Serialize;
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum EventKind {
     QuestStarted { quest: FormId },
+    /// A script asked for a terminal's screen (`crate::terminal::Terminals::asked`).
+    TerminalAsked { reference: FormId },
     QuestStopped { quest: FormId },
     QuestCompleted { quest: FormId },
     QuestFailed { quest: FormId },

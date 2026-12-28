@@ -902,7 +902,9 @@ parsing an argument.
 [design] Engine design choice, not a claim about the original runtime (see the
 `[hypothesis]` below). In mod-source mode only, a bounded-arity call at the current whole
 expression's root applies the existing surplus policy: parse and discard extra
-operands, emit `surplus_arguments`, then leave enclosing operators in place.
+operands, emit `surplus_arguments`, then leave enclosing operators in place. A comma before
+such an operand goes with it (`Fn a, 0` with a one-parameter `Fn`: Loot Assist's SCPT 0x00222B,
+line 267, holds such a line with compiled bytes [observed: the engine's log, 2026-12-28]).
 Parsing a discarded operand retains no references, locals, lambda identities or
 incidental diagnostics. An unreadable operand remains a syntax error. The next
 argument of an enclosing call and existing parenthesized/braced/indexed expression

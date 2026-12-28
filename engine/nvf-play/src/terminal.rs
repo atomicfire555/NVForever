@@ -866,6 +866,10 @@ fn open(
     let Some(asked) = requests.read().last().copied() else { return };
     if *state.get() != PlayState::Playing || screen.0.is_some() || paused.0 {
         info!("terminal: request for {:08X} ignored, the player is not in the world", asked.reference);
+        // A script's ask past the lock ends with it.
+        if let Some(rt) = script.as_mut().and_then(|s| s.rt.as_mut()) {
+            rt.game.terminals.asked = None;
+        }
         return;
     }
     let Some(rt) = script.as_mut().and_then(|s| s.rt.as_mut()) else {

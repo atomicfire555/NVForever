@@ -17,7 +17,10 @@ same fault? [design]
 | Not counted | DLLs whose work NVForever does itself, and DLLs that only repair, speed up or watch over the original program |
 
 A fault that is the mod's own is not shown at all: a missing master, a file nobody has, a word in a
-script that the author's own compiler took for no command either.
+script that the author's own compiler took for no command either, a script the plugin holds without
+a compiled form and that does not compile here, a Script Runner line the original's compiler refuses
+too (a text left open, which a `;` inside it brings about; a record's name with no command), and a
+UIO line that names no menu file.
 
 ## 2. Where it looks
 
@@ -35,6 +38,9 @@ Nothing is run or loaded for the scan. The engine meets every gap while it loads
   names is judged by the bytes the author's compiler made of the same script: an opcode no table has
   there means that compiler knew a command NVForever does not (certain); bytes that do not read in
   full mean it may have (can't tell); bytes that read whole mean it knew none either (the mod's own).
+  A script whose text does not compile here runs from those bytes, as in the original; it counts as
+  running in part only when some of them cannot be read or call a number no table names. The log says
+  which for each ("all sources that do not compile").
 - **Conditions** of dialogue lines, terminals, message boxes, animations and perks whose function has
   no answer here: the line or choice then shows at the wrong time or never.
 - **Script Runner files** that did not run. Certain when the command they stopped at belongs to a DLL

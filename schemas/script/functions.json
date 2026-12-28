@@ -3856,6 +3856,7 @@
   {"name": "PPBeginInteraction", "page": null, "origin": "PlayerPhysics", "returns": {"type": "void", "name": null}, "categories": ["Functions (Player Physics)"], "family": "extender"},
   {"name": "PPEndInteraction", "page": null, "origin": "PlayerPhysics", "returns": {"type": "void", "name": null}, "categories": ["Functions (Player Physics)"], "family": "extender"},
   {"name": "AddFrontierAchievement", "page": null, "origin": "TheFrontier", "returns": {"type": "void", "name": null}, "params": [{"name": "Achievement", "type": "int", "kind": "int", "optional": true}], "categories": ["Functions (The Frontier)"], "family": "extender"},
-  {"name": "GetIsFrontierSteamVersion", "page": null, "origin": "TheFrontier", "returns": {"type": "int", "name": null}, "categories": ["Functions (The Frontier)"], "family": "extender"}
+  {"name": "GetIsFrontierSteamVersion", "page": null, "origin": "TheFrontier", "returns": {"type": "int", "name": null}, "categories": ["Functions (The Frontier)"], "family": "extender"},
+  {"name": "ShowDialogSubtitles", "page": null, "origin": "TheFrontier", "returns": {"type": "void", "name": null}, "params": [{"name": "Show", "type": "int", "kind": "int", "optional": true}], "categories": ["Functions (The Frontier)"], "family": "extender"}
  ]
 }

@@ -562,6 +562,10 @@ pub struct RefExtra {
     /// sneak on or off"].
     #[serde(skip_serializing_if = "std::ops::Not::not", default)]
     pub force_sneak: bool,
+    /// SetForceRun's forced running [documented: GECK wiki SetForceRun, "Turns forced running
+    /// on or off for the calling actor"].
+    #[serde(skip_serializing_if = "std::ops::Not::not", default)]
+    pub force_run: bool,
     /// Faction rank changes: a rank, or −1 for "removed".
     #[serde(skip_serializing_if = "BTreeMap::is_empty", default)]
     pub factions: BTreeMap<FormId, i8>,
@@ -4668,7 +4672,7 @@ pub const MAX_UDF_DEPTH: usize = 30;
 /// The ends of [`Game::run_function`]'s errors for a function that cannot run at all.
 const NOT_A_FUNCTION: &str = " is not a function script";
 const NO_FUNCTION_BLOCK: &str = " has no Function block";
-const NO_COMPILED_UNIT: &str = " has no compiled unit";
+pub(crate) const NO_COMPILED_UNIT: &str = " has no compiled unit";
 const UNRESOLVED_NAME: &str = " is an unresolved name";
 const NEEDS_A_FUNCTION: &str = "Call needs a function script or a lambda";
 

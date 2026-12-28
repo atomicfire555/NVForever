@@ -114,6 +114,40 @@ fn a_script_that_falls_back_counts_only_when_its_bytes_lose_something() {
 }
 
 #[test]
+fn a_script_that_runs_whole_from_its_bytes_is_no_gap() {
+    // SetForceRun (0x10D1) and GetForceRun have a number in the catalogue alone and run by
+    // name; the source names a quest that is not there.
+    let known = BytesRead::of(&fnv_script::decode(&script(&[(0, None, st(0x10D1, &[]))]), &FunctionTable::builtin().unwrap()).program, 0, false, &FunctionTable::builtin().unwrap());
+    assert!(!known.lost(), "{known:?}");
+    // TriggerHUDShudder's number is known too, and nothing answers it: found, though from the bytes.
+    let sky = crate::command_opcodes::opcode_of("TriggerHUDShudder").unwrap() as u16;
+    let data = build(&[scpt(0x0100_0901, "Whole", st(sky, &[]), "set NoSuchQuest.x to 1"), scpt(0x0100_0902, "Runs", st(0x10D1, &[]), "set NoSuchQuest.x to 1")], &[]);
+    let found = texts(&report_of(&data), Cause::NvForever);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].starts_with("Mod.esp: 1 script uses a command") && found[0].contains("TriggerHUDShudder"), "{found:?}");
+}
+
+#[test]
+fn a_handler_whose_script_was_never_compiled_is_the_mods() {
+    // The record holds its text and no compiled form; NVForever cannot compile it either.
+    let bare = |id: u32| {
+        let fields = [sub(b"EDID", z("Handler")), sub(b"SCHR", vec![0; 20]), sub(b"SCTX", b"scn Handler\nbegin Function {}\nset NoSuchQuest.x to 1\nend\n".to_vec())];
+        record(b"SCPT", 0, id, &fields)
+    };
+    let refused = Event {
+        frame: 0,
+        kind: EventKind::ScriptError { unit: "event handler for X registered by Mod.esp|SCPT 1".into(), error: format!("cannot register: Handler{}", crate::game::NO_COMPILED_UNIT) },
+    };
+    for (scripts, findings) in [(vec![bare(0x0100_0901)], 0), (vec![], 1)] {
+        let data = build(&scripts, &[]);
+        let mut s = Scan::new([]);
+        s.set_loaded(loaded(&data, &ours));
+        s.events([&refused], &ours);
+        assert_eq!(s.report(None).findings.len(), findings, "{:?} {:?}", data.source_units, s.report(None));
+    }
+}
+
+#[test]
 fn a_known_command_nothing_answers_is_found_before_it_runs() {
     // A catalogue name no registry handles (connections.rs' own test names it).
     let data = build(&[scpt(0x0100_0901, "Calls", vec![], "SetSkyParam")], &[]);
@@ -155,7 +189,10 @@ fn a_script_file_is_ours_when_its_dll_is_not_loaded() {
     s.runner(&[
         run("ln_ClimbThing.txt", Err("line 14: not a call: CTBegin secret 1")),
         run("gl_other.txt", Err("line 2: not a call: vSurvivor")),
-        run("gr_odd.txt", Err("line 3: mismatched quotes: Print \"secret")),
+        run("gr_odd.txt", Err("line 3: syntax: unexpected secret")),
+        // The original's compiler refuses these two as well.
+        run("gr_quotes.txt", Err("line 3: mismatched quotes: Print \"secret")),
+        run("gl_name.txt", Err("line 2: name without a command: SomeNpc")),
         run("ln_map.txt", Err("Realtime Pip-Boy Map's override is withheld (reason)")),
         run("gr_later.txt", Err("line 1: syntax: unexpected )")),
         run("gr_fine.txt", Ok(())),
@@ -169,7 +206,7 @@ fn a_script_file_is_ours_when_its_dll_is_not_loaded() {
     assert!(ours.iter().any(|t| t.contains("ln_map.txt: NVForever leaves")));
     let unsure = texts(&r, Cause::Unsure);
     assert_eq!(unsure.len(), 2, "{unsure:?}");
-    assert!(unsure.iter().any(|t| t.contains("Line 2 uses vSurvivor")) && unsure.iter().any(|t| t.contains("line 3 (mismatched quotes)")));
+    assert!(unsure.iter().any(|t| t.contains("Line 2 uses vSurvivor")) && unsure.iter().any(|t| t.contains("line 3 (syntax)")));
     // Never the script's text.
     assert!(r.findings.iter().all(|f| !f.text.contains("secret")));
 }
@@ -221,7 +258,9 @@ fn a_menu_piece_counts_once_its_menu_has_been_open() {
     for entry in fnv_ui::uio::Lists::parse("uio\\public\\thing.txt", list).entries {
         uio.decisions.push(fnv_ui::uio::Decision { entry, enabled: true, applied: 0, reason: "target missing".into() });
     }
-    uio.warnings.push("uio\\public\\odd.txt: line 1: malformed include/target".into());
+    uio.warnings.push("uio\\public\\odd.txt: line 1: malformed include/target: \"odd.xml::\"".into());
+    // No menu file on the line: there is nothing it could add, in the original either.
+    uio.warnings.push("uio\\public\\slip.txt: line 1: malformed include/target: \"HUDMainMenu\\\\Odd\"".into());
     let dialog = fnv_ui::value::menu_class_number("DialogMenu").unwrap();
     let mut s = Scan::default();
     assert_eq!(s.report(Some(&uio)).findings.len(), 1, "only the list that could not be read");

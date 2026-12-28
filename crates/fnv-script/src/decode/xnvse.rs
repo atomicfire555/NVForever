@@ -153,14 +153,14 @@ fn expression(c: &mut Ctx<'_>, b: &[u8], base: usize, arrow_ok: bool) -> Result<
                 let ty = r.u8().ok_or_else(|| short(&r))?;
                 let on = r.u16().ok_or_else(|| short(&r))?;
                 let index = r.u16().ok_or_else(|| short(&r))?;
-                if on != 0 {
-                    // The note saw this word as 0 only; what else it can hold is unknown.
-                    return err(at, format!("variable token with 0x{on:04X} in its second field (only 0 is recorded)"));
-                }
                 if !(1..=4).contains(&ty) {
                     return err(at, format!("variable token of type {ty} (1-4 are recorded)"));
                 }
-                let var = VarRef { on: None, var: VarSlot::Local { index, letter: c.letter(index) } };
+                // Another script's variable (`Quest.var`): the second field is the reference
+                // list entry it is reached through, and its type is not in this unit's list
+                // (§3).
+                let (on, letter) = if on == 0 { (None, c.letter(index)) } else { (Some(RefIndex(on)), VarLetter::Float) };
+                let var = VarRef { on, var: VarSlot::Local { index, letter } };
                 push_node(&mut stack, at, XExpr::Var { var, form: ty == 4 }, 1)?;
             }
             T_BYTE => {
@@ -179,18 +179,47 @@ fn expression(c: &mut Ctx<'_>, b: &[u8], base: usize, arrow_ok: bool) -> Result<
             T_CALL => {
                 let on = r.u16().ok_or_else(|| short(&r))?;
                 let opcode = r.u16().ok_or_else(|| short(&r))?;
-                let n = r.u16().ok_or_else(|| short(&r))?;
-                let start = base + r.i;
-                let blob = r.take(n as usize).ok_or_else(|| short(&r))?;
+                let n = r.u16().ok_or_else(|| short(&r))? as usize;
+                let (from, start) = (r.i, base + r.i);
                 let on = (on != 0).then(|| Box::new(XExpr::Ref { r: RefIndex(on) }));
                 let saved = c.depth;
-                c.depth += 1;
-                let previous = std::mem::replace(&mut c.peak, c.depth);
-                let call = inner_call(c, on, opcode, blob, start);
-                let height = c.peak - saved;
-                c.peak = previous.max(c.peak);
-                c.depth = saved;
-                push_node(&mut stack, at, call?, height)?;
+                // The length is the parameters' own [observed: §3] or, in released plugins,
+                // two more, counting itself (§3 "A call's length"). Each reading must use
+                // its bytes exactly, so at most one stands.
+                let mut why = None;
+                let mut read = None;
+                for n in [Some(n), n.checked_sub(2)].into_iter().flatten() {
+                    if why.is_some() {
+                        let Some(left) = c.second_readings.checked_sub(1) else { break };
+                        c.second_readings = left;
+                    }
+                    r.i = from;
+                    let Some(blob) = r.take(n) else {
+                        why.get_or_insert_with(|| short(&r));
+                        continue;
+                    };
+                    let mark = c.mark();
+                    c.depth = saved + 1;
+                    let previous = std::mem::replace(&mut c.peak, c.depth);
+                    let call = inner_call(c, on.clone(), opcode, blob, start);
+                    let height = c.peak - saved;
+                    c.peak = previous.max(c.peak);
+                    c.depth = saved;
+                    match call {
+                        Ok(call) => {
+                            read = Some((call, height));
+                            break;
+                        }
+                        Err(e) => {
+                            c.rewind(&mark);
+                            why.get_or_insert(e);
+                        }
+                    }
+                }
+                let Some((call, height)) = read else {
+                    return Err(why.unwrap_or_else(|| short(&r)));
+                };
+                push_node(&mut stack, at, call, height)?;
             }
             T_LAMBDA => {
                 let n = r.u32().ok_or_else(|| short(&r))?;
@@ -426,6 +455,8 @@ pub(super) fn statement(c: &mut Ctx<'_>, opcode: u16, body: &[u8]) -> Option<Res
         op::OVERRIDE_BEGIN | op::OVERRIDE_END => return empty(Piece::Nop),
         op::LET => args_block(c, body, 0, false).and_then(|p| plain(p, 0)).and_then(|mut a| match (a.len(), a.pop()) {
             (1, Some(e @ XExpr::Assign { .. })) => Ok(Piece::Stmt(Stmt::Let { expr: e })),
+            // `let Ref.AddItem X 1`: the editor writes a lone call as it is (§1), so it runs.
+            (1, Some(e @ XExpr::Call { .. })) => Ok(Piece::Stmt(Stmt::Eval { expr: e })),
             (n, _) => err(0, format!("let with {n} argument(s), not one assignment")),
         }),
         op::WHILE | op::FOREACH => {

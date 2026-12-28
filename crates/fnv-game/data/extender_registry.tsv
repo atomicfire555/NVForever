@@ -3414,6 +3414,7 @@ showbarbermenuex	nvse_jg10	partial	Opens the barber race menu and stores the fla
 showbartermenublacklist	nvse_itr2	partial	Opens the barter menu (flag read as discount is [hypothesis]), but barter_filter is never read by the engine menu, so the blacklist has no effect
 showbartermenuwhitelist	nvse_itr2	partial	Opens the barter menu (flag read as discount is [hypothesis]), but barter_filter is never read by the engine menu, so the whitelist has no effect
 showbookmenu	nvse_small	implemented	Opens BookMenu 1026 for a BOOK subject/base/reference with showTake (Take only for a live placed ref not marked Can't be Taken), tested. Returns 1/0 and defaults showTake by design instead of void
+showdialogsubtitles	nvse_small	implemented	A conversation's lines are shown even with Talk subtitles off, until it is called with 0; guessed from its name.
 showingoffdisable	nvse_unlisted2	stub	Shared fallback returns 0 without reading arguments or changing state.
 showingoffenable	nvse_unlisted2	stub	Shared fallback returns 0 without reading arguments or changing state.
 showlevelupmenu	nvse_rest	implemented	Opens the level-up menu for the player's current level without advancing the player's level.

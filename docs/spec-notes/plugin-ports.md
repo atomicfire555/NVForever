@@ -66,7 +66,8 @@ Terrain and Town RT16 change the original's renderer.
     [design]; snow is silent.
 - `TheFrontier`: its commands `AddFrontierAchievement` and `GetIsFrontierSteamVersion` [observed: the
   mod's scripts call them] answer 0 [hypothesis, by their names]; there is no Steam achievement to
-  give. What else the DLL may do is not known here, and it is no source (LEGAL.md, "Other mods'
+  give. `ShowDialogSubtitles` [observed: one script calls it] shows a conversation's lines even with
+  Talk subtitles off, until it is called with 0 [hypothesis, by its name]. What else the DLL may do is not known here, and it is no source (LEGAL.md, "Other mods'
   public files").
 - `frontier_tweaks`: the file's description, as Windows shows it, says that it fixes bugs of the
   original program and makes it faster. Nothing to build.

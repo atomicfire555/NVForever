@@ -524,6 +524,12 @@ impl FunctionTable {
         self.ext_name(opcode)
     }
 
+    /// The name an extender's call by number runs under: one whose parameters the decoder
+    /// reads in the classic form, or any that has none to read.
+    pub(crate) fn by_name_call(&self, c: &crate::ir::Call) -> Option<&str> {
+        self.classic_extender(c.opcode).or_else(|| c.args.is_empty().then(|| self.ext_name(c.opcode)).flatten())
+    }
+
     pub(crate) fn classic_param_enc(&self, opcode: u16, position: usize) -> ParamEnc {
         self.classic_ext_params.get(&opcode).and_then(|params| params.get(position)).cloned()
             .unwrap_or_else(|| self.param_enc(opcode, position))

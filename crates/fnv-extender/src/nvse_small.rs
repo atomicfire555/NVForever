@@ -906,6 +906,13 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         // ---- The Frontier's own two commands ----
         // [observed: their names, which its scripts call; the rest hypothesis, by the names]. Not the Steam version, so there is no Steam achievement to give.
         "addfrontierachievement" | "getisfrontiersteamversion" => zero,
+        // [observed: the name, which one script of its calls; the rest hypothesis, by the name]:
+        // on (also with no argument), a conversation's lines are shown whatever the player's
+        // Talk subtitles say; off, the player's own choice holds again.
+        "showdialogsubtitles" => {
+            g.toggles.talk_subtitles = num(args, 0, 1.0) != 0.0;
+            zero
+        }
         // ---- New Vegas Reloaded settings shims ----
         // `NVRGetSetting`, `NVRSetSetting`, and `NVRSetSettingS` names and their
         // `section key [value]` arguments are [observed: read from `SCTX` (script

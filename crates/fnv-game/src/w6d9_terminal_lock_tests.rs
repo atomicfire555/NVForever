@@ -151,6 +151,21 @@ fn auto_unlock_records_opened_ref_without_marking_hacked_or_awarding_xp() {
     assert_eq!(terminal::still_locked(&mut g, FormId(TERM_REF), FormId(TERM)), Some(Difficulty::Easy));
     assert_eq!(g.player.xp, xp_before);
 
+    // ShowComputersInterface goes past the lock once and leaves it; ShowHackingMiniGame opens
+    // the game whatever the skill. A reference that is no terminal opens nothing.
+    let call = |g: &mut Game, name: &str, on: u32| {
+        g.run_query(&format!("Begin Function {{}}\n{name}\nEnd"), RunCtx { self_ref: Some(FormId(on)), ..RunCtx::default() }).unwrap();
+    };
+    call(&mut g, "ShowComputersInterface", REFUSED_REF);
+    assert!(g.events.iter().any(|e| matches!(e.kind, crate::trace::EventKind::TerminalAsked { reference: FormId(REFUSED_REF) })));
+    assert_eq!(terminal::opening(&mut g, FormId(REFUSED_REF), FormId(TERM), 0.0), Some(Opening::Menu));
+    assert!(matches!(terminal::opening(&mut g, FormId(REFUSED_REF), FormId(TERM), 0.0), Some(Opening::Refused(_))), "once");
+    call(&mut g, "showhackingminigame", REFUSED_REF);
+    assert!(matches!(terminal::opening(&mut g, FormId(REFUSED_REF), FormId(TERM), 0.0), Some(Opening::Hack { difficulty: Difficulty::Easy, .. })));
+    call(&mut g, "ShowComputersInterface", 0x14);
+    assert_eq!(g.terminals.asked, None);
+    assert!(!g.terminals.opened.contains(&FormId(REFUSED_REF)));
+
     // After acquiring the password note, TERM_REF must no longer show Use Password, while an
     // unopened sibling reference and the previously refused reference still show Use Password.
     g.file_note(FormId(NOTE));
@@ -158,4 +173,26 @@ fn auto_unlock_records_opened_ref_without_marking_hacked_or_awarding_xp() {
     assert_eq!(terminal::still_locked(&mut g, FormId(TERM_REF), FormId(TERM)), None);
     assert!(terminal::opens_by_password(&mut g, FormId(SIBLING_REF), FormId(TERM)));
     assert!(terminal::opens_by_password(&mut g, FormId(REFUSED_REF), FormId(TERM)));
+}
+
+#[test]
+fn forced_running_and_a_bodys_mass_are_kept_and_asked_for() {
+    use crate::ext_state::nvse_jip13::{PhysBody, PhysRequest, PhysView};
+    let (data, forms, placed) = make_game();
+    let mut g = Game::new(&data, World::new(&forms, &placed, SimConfig::default()), GameConfig::default());
+    let r = FormId(TERM_REF);
+    let run = |g: &mut Game, body: &str| g.run_query(&format!("Begin Function {{}}\n{body}\nEnd"), RunCtx { self_ref: Some(r), ..RunCtx::default() }).unwrap();
+    assert!(!g.runs_walks_of(r, None));
+    run(&mut g, "SetForceRun 1");
+    assert!(g.runs_walks_of(r, None));
+    assert_eq!(run(&mut g, "SetFunctionValue (GetForceRun)"), XVal::Num(1.0));
+    run(&mut g, "SetForceRun 0");
+    assert_eq!(run(&mut g, "SetFunctionValue (GetForceRun)"), XVal::Num(0.0));
+    // Its moving bodies alone; 100 is past shifting.
+    g.set_phys_view(r, Some(PhysView { bodies: vec![PhysBody::default(), PhysBody { dynamic: true, ..PhysBody::default() }], ..PhysView::default() }));
+    run(&mut g, "SetRigidBodyMass 12.5");
+    run(&mut g, "SetRigidBodyMass 100");
+    let asked = &g.other.jip13.requests;
+    assert_eq!(asked[0], PhysRequest::Property { r, body: 1, property: 7, value: 12.5 });
+    assert!(matches!(asked[1], PhysRequest::Property { body: 1, property: 7, value, .. } if value > 1.0e5) && asked.len() == 2, "{asked:?}");
 }

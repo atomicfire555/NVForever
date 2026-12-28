@@ -203,7 +203,8 @@ pub struct BytesRead {
     pub empty: bool,
     /// Pieces the decoder could not read.
     pub unread: usize,
-    /// It calls opcodes the function table does not have: from its bytes those calls do nothing.
+    /// It calls opcodes no command here has the number of (neither the function table nor the
+    /// catalogue's extender numbers): from its bytes those calls do nothing.
     pub unnumbered: bool,
     /// Of those, ones no table here has a name for: a plugin NVForever knows nothing of.
     pub unnamed: bool,
@@ -212,7 +213,7 @@ pub struct BytesRead {
 impl BytesRead {
     pub(crate) fn of(program: &Program, raw: usize, empty: bool, table: &FunctionTable) -> BytesRead {
         let strange: Vec<u16> = callees(program)
-            .map(|(calls, _)| calls.into_keys().filter_map(|c| if let Callee::Opcode(op) = c { Some(op) } else { None }).filter(|op| table.get(*op).is_none()).collect())
+            .map(|(calls, _)| calls.into_keys().filter_map(|c| if let Callee::Opcode(op) = c { Some(op) } else { None }).filter(|op| table.get(*op).is_none() && table.ext_name(*op).is_none()).collect())
             .unwrap_or_default();
         BytesRead { empty, unread: raw, unnumbered: !strange.is_empty(), unnamed: strange.iter().any(|op| crate::command_opcodes::opcode_names(u32::from(*op)).is_empty()) }
     }
@@ -220,6 +221,18 @@ impl BytesRead {
     /// Some of it does not run from the bytes.
     fn lost(&self) -> bool {
         self.unread > 0 || self.unnumbered
+    }
+}
+
+/// How it runs without its source, for the log.
+impl std::fmt::Display for BytesRead {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match (self.empty, self.unread, self.unnumbered) {
+            (true, ..) => write!(f, "the plugin holds no compiled form of it"),
+            (_, 0, false) => write!(f, "runs whole from its compiled form"),
+            (_, 0, true) => write!(f, "runs from its compiled form but for commands of unknown numbers"),
+            (_, n, _) => write!(f, "runs from its compiled form but for {n} pieces"),
+        }
     }
 }
 
@@ -293,6 +306,9 @@ pub struct Loaded {
     /// Records whose conditions use a function nothing here answers: (file, what kind of
     /// record, function, certain) and how many.
     conditions: BTreeMap<(String, &'static str, String, Cause), usize>,
+    /// Files with a script that NVForever cannot compile and whose record holds no compiled
+    /// form: the original has nothing of it to run either. In lower case.
+    uncompiled: BTreeSet<String>,
 }
 
 /// Whether a condition's function has an answer here, and its name. The order is
@@ -321,15 +337,21 @@ fn condition(data: &GameData, function: u16) -> Result<(), (String, Cause)> {
 /// thread of its own.
 pub fn loaded(data: &GameData, ours: &(dyn Fn(&str) -> bool + Sync)) -> Loaded {
     let mut out = Loaded::default();
-    let mut from_source: BTreeSet<&str> = BTreeSet::new();
+    // The scripts whose calls are looked at below: those that run from their source, and those
+    // that run whole from their bytes instead.
+    let mut looked: BTreeSet<&str> = BTreeSet::new();
     for u in data.source_units.iter().filter(|u| !ours(&u.plugin)) {
         if u.error.is_some() {
             if u.bytes.lost() {
                 out.partial.entry(u.plugin.to_ascii_lowercase()).or_insert_with(|| (u.plugin.clone(), 0)).1 += 1;
+            } else if u.bytes.empty {
+                out.uncompiled.insert(u.plugin.to_ascii_lowercase());
+            } else {
+                looked.insert(&u.key);
             }
             continue;
         }
-        from_source.insert(&u.key);
+        looked.insert(&u.key);
         for name in &u.unknown_functions {
             if let Some(cause) = unknown_name(name, &u.bytes) {
                 add_gap(&mut out.gaps, &u.plugin, name, cause, &u.key);
@@ -337,11 +359,14 @@ pub fn loaded(data: &GameData, ours: &(dyn Fn(&str) -> bool + Sync)) -> Loaded {
         }
     }
     // The rest call only what the table numbers; what of that is not built shows when it runs.
-    for c in data.units.iter().filter(|c| from_source.contains(c.shared_key().as_ref())) {
+    for c in data.units.iter().filter(|c| looked.contains(c.shared_key().as_ref())) {
         let Ok((calls, _)) = callees(&c.program) else { continue };
         for call in calls.into_keys() {
             let (name, status) = match call {
-                Callee::Opcode(op) => (data.table.get(op).map(|f| f.name.clone()).unwrap_or_else(|| format!("number 0x{op:04X}")), opcode_status(&data.table, op).0),
+                Callee::Opcode(op) => match (data.table.get(op), data.table.ext_name(op)) {
+                    (None, Some(n)) => (n.to_string(), name_status(&data.table, n).0),
+                    (f, _) => (f.map(|f| f.name.clone()).unwrap_or_else(|| format!("number 0x{op:04X}")), opcode_status(&data.table, op).0),
+                },
                 Callee::Name(n) => {
                     let status = name_status(&data.table, &n).0;
                     (n, status)
@@ -399,6 +424,8 @@ enum Skipped {
     NotACall(String, String),
     /// The compiler refused it: the line, and what in a word or two.
     Refused(String, String),
+    /// The original's compiler refuses the line too: the mod's own slip.
+    Slip,
     /// It stopped while it ran, or could not be read.
     Stopped,
 }
@@ -411,6 +438,11 @@ fn skipped(error: &str) -> Skipped {
     }
     let Some((line, rest)) = error.strip_prefix("line ").and_then(|e| e.split_once(": ")) else { return Skipped::Stopped };
     let (kind, detail) = rest.split_once(": ").unwrap_or((rest, ""));
+    // "Mismatched quotes", which a `;` inside a text brings about too, since it starts a comment
+    // [observed: ext-bytecode.md §7]; and a line that is a record's name and nothing more.
+    if matches!(kind, "mismatched quotes" | "name without a command") {
+        return Skipped::Slip;
+    }
     if kind == "not a call" {
         let name: String = detail.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
         if !name.is_empty() {
@@ -435,6 +467,8 @@ pub struct Scan {
     denied: BTreeMap<(String, String), (String, String, String)>,
     /// Scripts that stopped early, by file.
     stopped: BTreeMap<String, (String, BTreeSet<String>)>,
+    /// Handlers refused because the script they name has no compiled form, by file.
+    uncompiled: BTreeMap<String, (String, BTreeSet<String>)>,
     /// Commands that went on with a default for an argument they could not read, by file.
     unread_args: BTreeMap<String, (String, BTreeSet<String>)>,
     /// The frames each menu has been seen open, by its class number.
@@ -526,6 +560,9 @@ impl Scan {
                 EventKind::ArgUnread { name, .. } => {
                     self.unread_args.entry(file.to_ascii_lowercase()).or_insert_with(|| (file, BTreeSet::new())).1.insert(name.clone());
                 }
+                EventKind::ScriptError { error, .. } if error.ends_with(crate::game::NO_COMPILED_UNIT) => {
+                    self.uncompiled.entry(file.to_ascii_lowercase()).or_insert_with(|| (file, BTreeSet::new())).1.insert(unit.clone());
+                }
                 _ => {
                     self.stopped.entry(file.to_ascii_lowercase()).or_insert_with(|| (file, BTreeSet::new())).1.insert(unit.clone());
                 }
@@ -545,7 +582,7 @@ impl Scan {
                 Dll::Missing => add(&dll_path(d), Cause::NvForever, "Its DLL isn't loaded, and NVForever has nothing in its place, so what it does is missing.".into()),
             }
         }
-        for (path, s) in self.runner.values() {
+        for (path, s) in self.runner.values().filter(|(_, s)| *s != Skipped::Slip) {
             let (cause, text) = self.runner_words(path, s);
             add(&runner_path(path), cause, text);
         }
@@ -568,7 +605,14 @@ impl Scan {
         for p in &self.unreadable {
             add(p, Cause::Unsure, "NVForever couldn't read this plugin, so nothing in it is loaded. The file may be damaged.".into());
         }
-        for (file, units) in self.stopped.values() {
+        // One that names a script the plugin holds uncompiled is the mod's own; otherwise it
+        // counts as any script that stopped.
+        let known = |file: &str| self.loaded.as_ref().is_some_and(|l| l.uncompiled.contains(&file.to_ascii_lowercase()));
+        let mut stopped = self.stopped.clone();
+        for (key, (file, units)) in self.uncompiled.iter().filter(|(_, (file, _))| !known(file)) {
+            stopped.entry(key.clone()).or_insert_with(|| (file.clone(), BTreeSet::new())).1.extend(units.iter().cloned());
+        }
+        for (file, units) in stopped.values() {
             add(file, Cause::Unsure, format!("{} stopped with an error.", capital(&count(units.len(), "script", "scripts"))));
         }
         for (file, names) in self.unread_args.values() {
@@ -614,7 +658,7 @@ impl Scan {
             (Skipped::NotACall(..), Some(d)) => (Cause::NvForever, format!("This script file didn't run, because it needs {d}, which isn't loaded.")),
             (Skipped::NotACall(line, name), None) => (Cause::Unsure, format!("This script file didn't run. Line {line} uses {name}, which NVForever doesn't know. It may belong to a mod that isn't installed.")),
             (Skipped::Refused(line, kind), _) => (Cause::Unsure, format!("This script file didn't run. NVForever couldn't read line {line} ({kind}).")),
-            (Skipped::Stopped, _) => (Cause::Unsure, "This script file stopped with an error.".into()),
+            (Skipped::Stopped | Skipped::Slip, _) => (Cause::Unsure, "This script file stopped with an error.".into()),
         }
     }
 
@@ -635,7 +679,10 @@ impl Scan {
             // "<list>: line <n>: <what>", what may quote the list: the line alone is said.
             let mut parts = w.splitn(3, ": ");
             if let (Some(list), Some(line), Some(what)) = (parts.next(), parts.next(), parts.next()) {
-                if what.starts_with("malformed") {
+                // A line that names no menu file adds nothing in the original either [documented:
+                // UIO's list format, menu-xml.md].
+                let names_a_file = !what.starts_with("malformed include/target") || what.to_ascii_lowercase().contains(".xml");
+                if what.starts_with("malformed") && names_a_file {
                     add(list, Cause::Unsure, format!("NVForever couldn't read {line} of its menu list, so that addition is missing."));
                 }
             }

@@ -228,7 +228,9 @@ SameRaceAsPC and GetPCIsClass (#9047) by three.
 This fork's `functions::by_name` takes thirteen off (`DuplicateAllItems`, `DuplicateNPCStats`,
 `ModFactionRank`, `ToggleDemigodMode`, `DisableAllActors`, `FriendDispositionBoost`,
 `PlaceAtMeHealthPercent`, `Play`/`StopMagicEffectVisuals`, and `Cast`, `ModPCSkill`,
-`ForceTakeCover` and `ResetFallDamageTimer`, which do nothing in the original either).
+`ForceTakeCover` and `ResetFallDamageTimer`, which do nothing in the original either), and five
+more since (`SetForceRun`, `GetForceRun`, `SetRigidBodyMass`, `ShowComputersInterface`,
+`ShowHackingMiniGame`).
 Earlier partial results remain recorded in PR #2772. Native
 encoding remains unmeasured: [player source commands](../spec-notes/player-source-commands.md). Thirteen that Fallout 3's scripts call came
 off the list on 2026-11-03 (`functions::fo3`, Tale of Two Wastelands), and fourteen more

@@ -1895,6 +1895,10 @@ fn the_frontier_s_two_commands_are_answered() {
     let f = fixture();
     let mut g = game(&f);
     assert_eq!(q(&mut g, "SetFunctionValue (GetIsFrontierSteamVersion)"), n(0.0));
+    for (call, on) in [("ShowDialogSubtitles 1", true), ("ShowDialogSubtitles 0", false), ("ShowDialogSubtitles", true)] {
+        q(&mut g, call);
+        assert_eq!(g.toggles.talk_subtitles, on, "{call}");
+    }
     q(&mut g, "AddFrontierAchievement");
     q(&mut g, "AddFrontierAchievement 3");
 }

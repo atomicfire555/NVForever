@@ -47,6 +47,9 @@ pub struct Terminals {
     /// Terminals opened at their menu this session: the Show Use Password tweak's prompt
     /// stops once one has been opened with its note [design: docs/design/tweaks.md]. Not saved.
     pub opened: std::collections::BTreeSet<FormId>,
+    /// The terminal a script asked to be shown (ShowComputersInterface, ShowHackingMiniGame)
+    /// and at which screen, until it opens ([`opening`]). Not saved.
+    pub asked: Option<(FormId, Asked)>,
     /// Session-only `SetPasswordNote` overrides by `TERM` base form (`None`: cleared).
     /// Carried across same-run loads via `Game::take_session` / `put_session`, not saved
     /// [observed: Fallout: New Vegas 1.4.0.525 + xNVSE 6.4.9 + JIP LN 57.30, 2026-11-24,
@@ -56,6 +59,13 @@ pub struct Terminals {
     /// baseline/mutated reload `000151DA`, fresh-process with/without `.nvse` `00000000`;
     /// zero DLL/PDB/source consulted].
     pub password_notes: BTreeMap<FormId, Option<FormId>>,
+}
+
+/// The screen a script asks a terminal to open at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Asked {
+    Menu,
+    Hacking,
 }
 
 /// What activating a terminal does.
@@ -153,7 +163,18 @@ pub fn opens_by_password(g: &mut Game, reference: FormId, base: FormId) -> bool 
 /// What activating the terminal reference `reference` of base `base` does, for a player
 /// of Science skill `sci` ([`science`]).
 pub fn opening(g: &mut Game, reference: FormId, base: FormId, sci: f32) -> Option<Opening> {
-    g.data.terminals.get(&base)?;
+    let code = g.data.terminals.get(&base)?.difficulty;
+    // A script's own ask goes past the lock, once; the terminal stays as locked as it was
+    // [documented: GECK wiki ShowComputersInterface, "a locked terminal skips the hacking
+    // minigame"; hypothesis: that it stays locked].
+    match g.terminals.asked.take_if(|(r, _)| *r == reference) {
+        Some((_, Asked::Menu)) => return Some(Opening::Menu),
+        Some((_, Asked::Hacking)) => {
+            let difficulty = Difficulty::from_code(code);
+            return Some(Opening::Hack { difficulty, words: hacking::word_count(sci, difficulty, &Settings::default()) });
+        }
+        None => {}
+    }
     let Some(difficulty) = still_locked(g, reference, base) else {
         g.terminals.opened.insert(reference);
         return Some(Opening::Menu);

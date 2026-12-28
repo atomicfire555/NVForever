@@ -3202,7 +3202,7 @@ impl Ai {
     #[allow(clippy::too_many_arguments)]
     fn follow_speed(&self, game: &Game, actor: FormId, package: FormId, away: f32, keep: f32, lead_away: f32, target_pace: Option<f32>) -> (f32, bool) {
         let behind = (away - keep).max(lead_away - keep);
-        let running = game.package_def(&package).is_some_and(|d| d.has(flags::ALWAYS_RUN)) || behind > FOLLOW_RUN_BEHIND;
+        let running = game.runs_walks_of(actor, Some(package)) || behind > FOLLOW_RUN_BEHIND;
         let speed = match target_pace {
             Some(v) if !running => keep_step_speed(v, away, keep, self.pace(game, actor, false), self.pace(game, actor, true)),
             _ => self.pace(game, actor, running) * catch_up(behind),
@@ -3438,7 +3438,7 @@ impl Ai {
     /// ([`Ai::follow_no_way`], #7047).
     #[allow(clippy::too_many_arguments)]
     fn approach(&mut self, game: &mut Game, nav: &NavGraph, actor: FormId, package: FormId, talk: &Talk, target: Place, walk: GreetWalk) {
-        let running = game.package_def(&package).is_some_and(|d| d.has(flags::ALWAYS_RUN));
+        let running = game.runs_walks_of(actor, Some(package));
         let params = self.path_params(game, actor);
         let speed = self.pace(game, actor, running);
         let own = Ai::walk_pace_of(game, actor, running, speed);
@@ -4229,7 +4229,7 @@ impl Ai {
         // A sandbox with Always Run runs between its spots, as the package's other walks
         // do (`Ai::plan`): Freeside's chased rat (VFSChasedRatEscapingPackage, Sandbox,
         // Always Run) walked at 56 units/s with the child running after it (#4487).
-        let running = self.agents[&actor].package.and_then(|p| game.package_def(&p)).is_some_and(|d| d.has(flags::ALWAYS_RUN));
+        let running = game.runs_walks_of(actor, self.agents[&actor].package);
         // Its walk at the package's pace (`Ai::pace`): Always Sneak's fMoveSneakMult and
         // the drawn walk share, as the package's other walks (#5543).
         let speed = self.pace(game, actor, running);
@@ -4582,7 +4582,7 @@ impl Ai {
         // Pretend In Combat: it goes as in a fight, running [our choice; documented: the
         // actor "move[s] from cover point to cover point", Combat Package Flags, which
         // is not built].
-        let running = game.package_def(&package).is_some_and(|d| d.has(flags::ALWAYS_RUN) || d.has(flags::PRETEND_IN_COMBAT));
+        let running = game.runs_walks_of(actor, Some(package)) || game.package_def(&package).is_some_and(|d| d.has(flags::PRETEND_IN_COMBAT));
         let params = self.path_params(game, actor);
         let speed = self.pace(game, actor, running);
         let own = Ai::walk_pace_of(game, actor, running, speed);

@@ -3769,7 +3769,8 @@ pub(crate) fn run_scripts(
                         .take(LISTED)
                         .map(|(u, e)| {
                             let name = if e.detail.len() <= 64 && !e.detail.contains(char::is_whitespace) { e.detail.as_str() } else { "" };
-                            format!("{} line {} {} {name}", u.key, e.line, e.kind).trim_end().to_string()
+                            let said = format!("{} line {} {} {name}", u.key, e.line, e.kind);
+                            format!("{} ({})", said.trim_end(), u.bytes)
                         })
                         .collect();
                     if !all.is_empty() {

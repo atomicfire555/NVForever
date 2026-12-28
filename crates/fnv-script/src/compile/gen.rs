@@ -1492,12 +1492,18 @@ impl<'a> Gen<'a> {
             }
             Kw::Let(toks) => {
                 let Some(e) = self.xwhole(toks) else { return };
-                if !matches!(e, crate::ir::XExpr::Assign { .. }) {
+                // `let Ref.AddItem X 1`: the editor writes a lone call as it is, so in a
+                // plugin's own source it runs as `eval` does (ext-bytecode.md §1).
+                let lone_call = self.unknown_calls && !self.runtime && matches!(e, crate::ir::XExpr::Call { .. });
+                if !lone_call && !matches!(e, crate::ir::XExpr::Assign { .. }) {
                     self.diag("let_without_assignment", true, "");
                     return;
                 }
+                if lone_call {
+                    self.diag("let_of_a_lone_call", false, "");
+                }
                 let json = serde_json::to_vec(&e).unwrap_or_default();
-                self.emit(None, op::X_LET, &json);
+                self.emit(None, if lone_call { op::X_EVAL } else { op::X_LET }, &json);
             }
             Kw::ElseIf(c) => self.marker(op::ELSEIF, Some(c)),
             Kw::Else => self.marker(op::ELSE, None),
@@ -1567,7 +1573,11 @@ impl<'a> Gen<'a> {
                     }
                 }
                 if !matches!(e, crate::ir::XExpr::Call { .. }) {
-                    self.diag("not_a_call", true, self.text.clone());
+                    // A line that is a record's name and nothing more is told apart: no command
+                    // of a plugin NVForever lacks (`fnv_game::mod_scan`).
+                    let word = self.text.trim().to_string();
+                    let name = !word.contains(|c: char| !c.is_ascii_alphanumeric() && c != '_') && self.form(&word).is_some();
+                    self.diag(if name { "name_without_a_command" } else { "not_a_call" }, true, self.text.clone());
                     return;
                 }
                 let json = serde_json::to_vec(&e).unwrap_or_default();

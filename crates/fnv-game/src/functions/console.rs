@@ -1199,7 +1199,7 @@ unhandled other vanilla functions: {other:?}");
             .into_iter()
             .filter(|name| super::super::lookup_name(name).is_some())
             .count();
-        assert_eq!((console.len(), other.len()), (33, 61 - implemented), "docs/design/console.md, What the console does not handle, sorts them");
+        assert_eq!((console.len(), other.len()), (33, 56 - implemented), "docs/design/console.md, What the console does not handle, sorts them");
         // `killall` reaches KillAllActors by its alias.
         assert_eq!(lookup_word(&t, "killall").map(|r| r.0).as_deref(), Some("KillAllActors"));
         assert_eq!(lookup_word(&t, "cam").map(|r| r.0).as_deref(), Some("CloseAllMenus"));

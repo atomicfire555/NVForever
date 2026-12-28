@@ -228,6 +228,9 @@ impl LoopFrame {
     }
 }
 
+/// [`Ctx::second_readings`] of a whole unit.
+const SECOND_READINGS: u32 = 20_000;
+
 struct Ctx<'t> {
     table: &'t FunctionTable,
     from_source: bool,
@@ -238,6 +241,9 @@ struct Ctx<'t> {
     vars: &'t [crate::unit::VarDecl],
     /// Lambdas met so far in the unit, nested ones included.
     lambdas: u32,
+    /// How many call tokens may still be read a second way (`xnvse`, a call's length), so
+    /// that a unit nested on purpose cannot double the work at every level [design].
+    second_readings: u32,
     /// Current recursion depth across expressions, calls, and lambdas (`MAX_NESTING`).
     depth: usize,
     peak: usize,
@@ -788,23 +794,23 @@ impl Frame {
 /// Decode compiled script bytes. The extender's variable tokens carry no letter: with
 /// no variable list they read as float; [`decode_unit`] gives them the unit's.
 pub fn decode(bytes: &[u8], table: &FunctionTable) -> Decoded {
-    decode_bytes(bytes, table, false, None, &[], &mut 0, (0, &mut 0))
+    decode_bytes(bytes, table, false, None, &[], (&mut 0, &mut { SECOND_READINGS }), (0, &mut 0))
 }
 
 /// Decode a script unit, validating shipped `Begin Function` (`0x000D`) parameter and
 /// trailing local indices against the unit's `SLSD` declarations and resolving extender
 /// variable tokens using the unit's variable list.
 pub fn decode_unit(unit: &crate::unit::ScriptUnit, table: &FunctionTable) -> Decoded {
-    decode_bytes(&unit.bytes, table, false, Some(&unit.variables), &unit.variables, &mut 0, (0, &mut 0))
+    decode_bytes(&unit.bytes, table, false, Some(&unit.variables), &unit.variables, (&mut 0, &mut { SECOND_READINGS }), (0, &mut 0))
 }
 
 pub(crate) fn decode_source(bytes: &[u8], table: &FunctionTable) -> Decoded {
-    decode_bytes(bytes, table, true, None, &[], &mut 0, (0, &mut 0))
+    decode_bytes(bytes, table, true, None, &[], (&mut 0, &mut { SECOND_READINGS }), (0, &mut 0))
 }
 
 /// A lambda's embedded script, numbering its lambdas after the enclosing unit's.
 fn decode_in(bytes: &[u8], c: &mut Ctx<'_>) -> Decoded {
-    decode_bytes(bytes, c.table, false, c.declared_vars, c.vars, &mut c.lambdas, (c.depth, &mut c.peak))
+    decode_bytes(bytes, c.table, false, c.declared_vars, c.vars, (&mut c.lambdas, &mut c.second_readings), (c.depth, &mut c.peak))
 }
 
 fn decode_bytes(
@@ -813,11 +819,11 @@ fn decode_bytes(
     from_source: bool,
     declared_vars: Option<&[crate::unit::VarDecl]>,
     vars: &[crate::unit::VarDecl],
-    lambdas: &mut u32,
+    (lambdas, second_readings): (&mut u32, &mut u32),
     (depth, peak): (usize, &mut usize),
 ) -> Decoded {
     let flats = split(bytes);
-    let mut c = Ctx { table, from_source, declared_vars, report: Report::default(), stmt: 0, vars, lambdas: *lambdas, depth, peak: depth };
+    let mut c = Ctx { table, from_source, declared_vars, report: Report::default(), stmt: 0, vars, lambdas: *lambdas, second_readings: *second_readings, depth, peak: depth };
     let mut prog = Program::default();
     let mut block: Option<(Block, usize, u32, usize)> = None; // block, start stmt, stored len, byte offset after Begin
     let mut stack: Vec<Frame> = Vec::new();
@@ -1061,5 +1067,6 @@ fn decode_bytes(
     c.report.statements = flats.len();
     *peak = (*peak).max(c.peak);
     *lambdas = c.lambdas;
+    *second_readings = c.second_readings;
     Decoded { program: prog, report: c.report }
 }

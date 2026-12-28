@@ -3,12 +3,14 @@
 
 use super::{actor, Args, Ctx};
 use crate::actor_values::{SKILLS, SPECIALS};
+use crate::ext_state::nvse_jip13::PhysRequest;
 use crate::game::{event, Game};
+use crate::terminal::Asked;
 use crate::trace::EventKind;
 use fnv_script::vm::{ArgValue, Value, XVal};
 use fnv_sim::FormId;
 
-const NAMES: [&str; 13] = [
+const NAMES: [&str; 18] = [
     "DuplicateAllItems",
     "DuplicateNPCStats",
     "ModFactionRank",
@@ -22,6 +24,11 @@ const NAMES: [&str; 13] = [
     "PME",
     "StopMagicEffectVisuals",
     "SME",
+    "SetForceRun",
+    "GetForceRun",
+    "SetRigidBodyMass",
+    "ShowComputersInterface",
+    "ShowHackingMiniGame",
 ];
 
 /// Commands that do nothing in the original either: Cast is a leftover ("does nothing when
@@ -66,6 +73,13 @@ pub(crate) fn call_source(g: &mut Game, ctx: &Ctx, receiver: Option<Value>, name
             _ => Err(format!("{name}: argument {} is not a number", i + 1)),
         };
         match *name {
+            // [documented: GECK wiki SetForceRun, "Turns forced running on or off for the
+            // calling actor"; GetForceRun, 1 while it is on]: the walks of its packages are runs.
+            "SetForceRun" => g.extra.entry(r).or_default().force_run = number(0)? != 0.0,
+            "GetForceRun" => return Ok(XVal::Num(f64::from(u8::from(g.extra.get(&r).is_some_and(|e| e.force_run))))),
+            "SetRigidBodyMass" => set_rigid_body_mass(g, r, number(0)?),
+            "ShowComputersInterface" => show_terminal(g, r, Asked::Menu),
+            "ShowHackingMiniGame" => show_terminal(g, r, Asked::Hacking),
             "ModFactionRank" => mod_faction_rank(g, r, form(0)?, number(1)? as i32),
             "FriendDispositionBoost" => befriend(g, r),
             "PlaceAtMeHealthPercent" => {
@@ -91,6 +105,31 @@ pub(crate) fn call_source(g: &mut Game, ctx: &Ctx, receiver: Option<Value>, name
         }
         Ok(XVal::Num(0.0))
     })())
+}
+
+/// `Ref.SetRigidBodyMass mass`: how much an object moves when bumped or hit, 0 to 100, where
+/// 100 does not move at all [documented: GECK wiki SetRigidBodyMass]. Every moving body of its
+/// model takes the number as kilograms, 0 as the lightest and 100 as too heavy to shift
+/// [design]; gravity still acts on it.
+fn set_rigid_body_mass(g: &mut Game, r: FormId, mass: f64) {
+    const LIGHTEST: f32 = 0.01;
+    const UNMOVED: f32 = 1.0e6;
+    let value = if mass >= 100.0 { UNMOVED } else { (mass as f32).max(LIGHTEST) };
+    let bodies: Vec<usize> = g.view(r).map(|v| v.bodies.iter().enumerate().filter(|(_, b)| b.dynamic).map(|(i, _)| i).collect()).unwrap_or_default();
+    for body in bodies {
+        g.other.jip13.requests.push(PhysRequest::Property { r, body, property: 7, value });
+    }
+}
+
+/// ShowComputersInterface and ShowHackingMiniGame on a placed terminal: it opens at once, at
+/// its menu ("a locked terminal skips the hacking minigame") or at the hacking game
+/// [documented: the GECK wiki's pages of those names]. Its script's OnActivate does not run
+/// [hypothesis: nothing activates it]. Any other reference opens nothing.
+fn show_terminal(g: &mut Game, r: FormId, asked: Asked) {
+    if super::base_of(g, r).is_some_and(|b| g.data.terminals.contains_key(&b)) {
+        g.terminals.asked = Some((r, asked));
+        g.emit(EventKind::TerminalAsked { reference: r });
+    }
 }
 
 fn form_arg(f: FormId) -> ArgValue {

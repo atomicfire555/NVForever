@@ -397,6 +397,7 @@ pub fn effects_with_corner_clear(events: &[Event], skip: &BTreeSet<usize>, clear
                 };
                 out.push(ScriptEffect::Travel(Travel { world, interior, feet: *pos, heading_deg: ctx.player_heading_deg(), pitch_deg: ctx.player_pitch_deg() }));
             }
+            EventKind::TerminalAsked { reference } => out.push(ScriptEffect::OpenTerminal(reference.0)),
             EventKind::Activated { reference, by, outcome: Some(o) } => {
                 let Some(a) = activation_from_json(o) else { continue };
                 // Furniture's default activation, as by hand (`activate.rs`).
@@ -1152,6 +1153,11 @@ mod tests {
             assert_eq!(e, vec![ScriptEffect::OpenLockpick(DOOR.0)]);
             assert!(run(vec![EventKind::Activated { reference: DOOR, by: FormId(0x99), outcome: o }]).is_empty());
         }
+    }
+
+    #[test]
+    fn a_terminal_a_script_asks_for_opens() {
+        assert_eq!(run(vec![EventKind::TerminalAsked { reference: TERMINAL }]), vec![ScriptEffect::OpenTerminal(TERMINAL.0)]);
     }
 
     #[test]

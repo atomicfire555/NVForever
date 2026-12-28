@@ -467,6 +467,11 @@ impl Game<'_> {
         self.extra.get(&actor).and_then(|e| e.current_package).and_then(|p| self.package_def(&p)).is_some_and(|d| d.has(flag))
     }
 
+    /// Whether `actor` runs the walks of `package`: its Always Run flag, or SetForceRun.
+    pub fn runs_walks_of(&self, actor: FormId, package: Option<FormId>) -> bool {
+        self.extra.get(&actor).is_some_and(|e| e.force_run) || package.and_then(|p| self.package_def(&p)).is_some_and(|d| d.has(crate::package::flags::ALWAYS_RUN))
+    }
+
     /// Whether `actor`'s current package has it run with its weapon out: Always Run and
     /// Weapon Drawn, or Pretend In Combat, which does both here
     /// ([`Game::wants_weapon_out`]) [design, #9214].

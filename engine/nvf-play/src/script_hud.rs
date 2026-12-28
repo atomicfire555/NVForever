@@ -431,7 +431,7 @@ fn subtitles(hud: &ScriptHud, g: &fnv_game::Game<'_>, sim: &SimState, player: Op
     // The response being said in the conversation with the player: drawn by the dialogue
     // menu (`crate::dialogue_menu`), logged with the others; with Talk subtitles off the
     // menu leaves it out (`crate::dialogue::view_named`, #7519).
-    let talk = crate::voice::dialogue_subtitles();
+    let talk = crate::voice::shows_talk(g);
     let before = subs.len();
     subs.extend(crate::dialogue::subtitle(g, sim).map(|line| if talk { line } else { format!("{line} (not drawn: talk subtitles off)") }));
     let logged = subs.join("\n");

@@ -277,8 +277,11 @@ words (§8) are NVForever's own and are shown in the chosen language (`lang/READ
 - A successful hack gives the XP of the terminal's difficulty class
   (`iXPRewardHackComputer<class>`, the class by `iXPLevelHackComputer<class>`;
   `terminal::xp`, awarded in `terminal::hacked`; experience.md §2). A lockout gives none.
+- `ShowComputersInterface` on a placed terminal opens it at its menu, past the lock, and
+  `ShowHackingMiniGame` opens the hacking game [documented: the GECK wiki's pages of those
+  names]. The terminal stays as locked as it was, and its OnActivate does not run [hypothesis].
 - Not built: a terminal whose script has an OnActivate block (20 terminals have a
-  script) runs the block instead of opening; ShowHackingMiniGame; Lock / Unlock and
+  script) runs the block instead of opening; Lock / Unlock and
   GetLocked / GetLockLevel on terminals (they use the reference's lock data, which
   terminals do not have); the typing-out's sounds (the typing itself, §7); the Alternate Colors flag; saving which
   terminals were hacked.
