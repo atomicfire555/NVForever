@@ -15,8 +15,10 @@
 //! the counts those give (a door barricade's board: 16 rounds of 9 mm, 3 of .50; a bus's
 //! panel: 4 swings of a sledgehammer, 2 of a super sledge).
 
-use crate::geom::{self, add, dot, hash, scale, sub, unit, Depth, Frame, Hole, Patch, Probe, Soup, V2, V3};
-use crate::kinds::{Form, Kind, Make, Stuff};
+use crate::built::slabs;
+use crate::geom::{self, add, dot, hash, scale, sub, unit, Boxed, Depth, Frame, Hole, Patch, Probe, Soup, V2, V3};
+use crate::kinds::{self, Form, Kind, Make, Stuff};
+use crate::plates::Plates;
 use crate::settings::Settings;
 use crate::tables::Round;
 use std::sync::Arc;
@@ -26,17 +28,21 @@ pub const METRE: f32 = 70.0;
 const MM: f32 = 0.07;
 
 /// The side of a patch, game units [design: 11 cm, a hand's breadth].
-const PATCH: f32 = 8.0;
+pub(crate) const PATCH: f32 = 8.0;
 /// Patches of one side at most; a bigger side has bigger ones.
 const PATCHES: f32 = 3600.0;
 /// A patch's strength, of a board's 300: 9 mm rounds into one spot open it at the fourth
 /// ("a few into one spot open it").
-const PATCH_SHARE: f32 = 0.25;
+pub(crate) const PATCH_SHARE: f32 = 0.25;
 /// Holes and craters kept on one object at most.
 const HOLES: usize = 600;
 const CRATERS: usize = 80;
 /// Behind the first surface of a hollow side, how much goes with it.
 const SKIN: f32 = 9.0;
+/// How far over a sheet or a board of many, on both its faces, what is drawn of it may lie.
+const OVER: f32 = 3.0;
+/// Patches of all the parts of one put-together thing at most, about.
+const PATCHES_BUILT: f32 = 24_000.0;
 
 /// One flat side of an object.
 #[derive(Debug, Clone)]
@@ -48,7 +54,7 @@ pub struct Side {
     /// What there is under a patch: its highest and lowest surface along n.
     span: Vec<Option<(f32, f32)>>,
     /// Strength left, 1 to 0; a patch with nothing in it is at 0 from the start.
-    left: Vec<f32>,
+    pub(crate) left: Vec<f32>,
     /// Patches something was in at the start.
     whole: u32,
     /// Patches gone.
@@ -57,9 +63,10 @@ pub struct Side {
 }
 
 impl Side {
-    /// A grid over everything `soup` has in `frame`; `depth`: how much goes with a patch.
+    /// A grid over everything `soup` has in `frame`; `depth`: how much goes with a patch;
+    /// `over`: how far past its edge the outer patches reach.
     /// `None` when there is nothing.
-    fn new(soup: &Soup, frame: Frame, patch: f32, depth: Depth, seed: u32) -> Option<Side> {
+    fn new(soup: &Soup, frame: Frame, patch: f32, depth: Depth, seed: u32, over: f32) -> Option<Side> {
         let (mut lo, mut hi) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
         for t in &soup.tris {
             for &i in t {
@@ -83,10 +90,10 @@ impl Side {
                 let at = |k: usize, i: u32| {
                     // Past the edge there is nothing: the outer corners stand clear of it.
                     if i == 0 {
-                        return lo[k] - 2.0;
+                        return lo[k] - over;
                     }
                     if i == n[k] {
-                        return hi[k] + 2.0;
+                        return hi[k] + over;
                     }
                     lo[k] + step[k] * i as f32
                 };
@@ -116,12 +123,56 @@ impl Side {
         (side.whole > 0).then_some(side)
     }
 
-    fn count(&self) -> u32 {
+    pub(crate) fn count(&self) -> u32 {
         self.size[0] * self.size[1]
     }
 
+    /// Its rectangle in its frame.
+    pub(crate) fn rect(&self) -> (V2, V2) {
+        (self.corners[0], self.corners[self.corners.len() - 1])
+    }
+
+    /// All of it is gone.
+    pub(crate) fn all_gone(&self) -> bool {
+        self.gone >= self.whole
+    }
+
+    pub(crate) fn depth(&self) -> Depth {
+        self.depth
+    }
+
+    /// Which of `n` strips each way a patch lies in.
+    pub(crate) fn strip(&self, c: u32, n: [usize; 2]) -> [usize; 2] {
+        let at = [c % self.size[0], c / self.size[0]];
+        [0, 1].map(|k| (at[k] as usize * n[k] / self.size[k] as usize).min(n[k] - 1))
+    }
+
+    /// Straight edges between its strips: rivet lines, not cracks.
+    fn straighten(&mut self, n: [usize; 2]) {
+        let (lo, hi) = self.rect();
+        let size = self.size;
+        let corners = Arc::make_mut(&mut self.corners);
+        for k in 0..2 {
+            for b in 1..n[k] {
+                let i = (b * size[k] as usize).div_ceil(n[k]) as u32;
+                let at = lo[k] + (hi[k] - lo[k]) * i as f32 / size[k] as f32;
+                for o in 0..=size[1 - k] {
+                    let c = if k == 0 { o * (size[0] + 1) + i } else { i * (size[0] + 1) + o };
+                    corners[c as usize][k] = at;
+                }
+            }
+        }
+    }
+
+    /// It as one box in its frame, a little over what it is: one part among others.
+    fn boxed(&self) -> Option<Boxed> {
+        let Depth::Slab(a, b) = self.depth else { return None };
+        let (lo, hi) = self.rect();
+        Some((self.frame, [lo[0] - OVER, lo[1] - OVER, a - OVER], [hi[0] + OVER, hi[1] + OVER, b + OVER]))
+    }
+
     /// Something is there and stands.
-    fn stands(&self, c: u32) -> bool {
+    pub(crate) fn stands(&self, c: u32) -> bool {
         self.left[c as usize] > 0.0
     }
 
@@ -135,17 +186,17 @@ impl Side {
         self.gone as f32 / self.whole.max(1) as f32
     }
 
-    fn middle(&self, c: u32) -> V2 {
+    pub(crate) fn middle(&self, c: u32) -> V2 {
         let k = self.patch_corners(c).map(|k| self.corners[k as usize]);
         [k.iter().map(|p| p[0]).sum::<f32>() / 4.0, k.iter().map(|p| p[1]).sum::<f32>() / 4.0]
     }
 
     /// The middle of what a patch holds, in the object's space.
-    fn place(&self, c: u32) -> V3 {
+    pub(crate) fn place(&self, c: u32) -> V3 {
         let m = self.middle(c);
         let (a, b) = self.span[c as usize].unwrap_or((0.0, 0.0));
         let w = match self.depth {
-            Depth::Through => (a + b) / 2.0,
+            Depth::Through | Depth::Slab(..) => (a + b) / 2.0,
             Depth::Skin(_) => a,
         };
         self.frame.world([m[0], m[1], w])
@@ -158,14 +209,14 @@ impl Side {
     }
 
     /// The patches beside one, in the order of its sides.
-    fn beside(&self, c: u32) -> [Option<u32>; 4] {
+    pub(crate) fn beside(&self, c: u32) -> [Option<u32>; 4] {
         let (i, j) = (c % self.size[0], c / self.size[0]);
         let at = |i: u32, j: u32| (i < self.size[0] && j < self.size[1]).then(|| j * self.size[0] + i);
         [j.checked_sub(1).and_then(|j| at(i, j)), at(i + 1, j), at(i, j + 1), i.checked_sub(1).and_then(|i| at(i, j))]
     }
 
     /// The patch nearest to a place in the frame, among those that stand.
-    fn patch_at(&self, p: V2, within: f32) -> Option<u32> {
+    pub(crate) fn patch_at(&self, p: V2, within: f32) -> Option<u32> {
         (0..self.count())
             .filter(|&c| self.stands(c))
             .map(|c| {
@@ -178,7 +229,7 @@ impl Side {
     }
 
     /// Take `share` of a whole patch's strength from one; whether it went by it.
-    fn wear(&mut self, c: u32, share: f32) -> bool {
+    pub(crate) fn wear(&mut self, c: u32, share: f32) -> bool {
         if !self.stands(c) || share <= 0.0 {
             return false;
         }
@@ -194,6 +245,11 @@ impl Side {
 
     /// The gone patches as openings, a wall where one stands against what is left.
     fn openings(&self) -> Vec<Patch> {
+        if self.all_gone() && !matches!(self.depth, Depth::Skin(_)) {
+            // All of it: one patch over it all.
+            let (w, n) = (self.size[0], self.count() + self.size[0] + self.size[1] + 1);
+            return vec![Patch { corners: [0, w, n - 1, n - 1 - w], open: [false; 4] }];
+        }
         self.patches((0..self.count()).filter(|&c| self.open(c)), |b| self.stands(b))
     }
 
@@ -202,9 +258,13 @@ impl Side {
     }
 }
 
+/// Instead of a side's number: what is left of the whole thing between two places along it.
+pub const FRAME: usize = usize::MAX;
+
 /// A part that came off: patches of a side, no longer held.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Fallen {
+    /// The side it was of; [`FRAME`]: a stretch of a vehicle's frame.
     pub side: usize,
     pub patches: Vec<u32>,
     /// The box about it in its side's frame.
@@ -214,6 +274,10 @@ pub struct Fallen {
     /// units a second.
     pub push: V3,
     pub speed: f32,
+    /// It is metal (else wood).
+    pub metal: bool,
+    /// The frame `lo` and `hi` are in.
+    pub frame: Frame,
 }
 
 /// What something did.
@@ -227,7 +291,7 @@ pub struct Done {
 }
 
 impl Done {
-    fn with(mut self, o: Done) -> Done {
+    pub(crate) fn with(mut self, o: Done) -> Done {
         self.drawn |= o.drawn;
         self.open |= o.open;
         self.fallen.extend(o.fallen);
@@ -252,13 +316,60 @@ pub struct SideLook {
     pub patches: Vec<Patch>,
     pub depth: Depth,
     pub sheet: f32,
+    /// All of it goes: what lies wholly in this box goes with it in one.
+    pub boxed: Option<Boxed>,
+    /// Taken out before this is.
+    pub after: Arc<Vec<SideLook>>,
 }
 
 impl SideLook {
     /// Cut (or `keep`: take out) its patches.
     pub fn cut(&self, parts: &[Soup], keep: bool) -> Vec<Soup> {
-        geom::cut_patches(parts, &self.frame, &self.corners, &self.patches, self.depth, self.sheet, keep)
+        if !self.after.is_empty() {
+            let rest = without(&self.after, parts);
+            return self.own(&rest, keep);
+        }
+        self.own(parts, keep)
     }
+
+    fn own(&self, parts: &[Soup], keep: bool) -> Vec<Soup> {
+        let plain = |parts: &[Soup]| geom::cut_patches(parts, &self.frame, &self.corners, &self.patches, self.depth, self.sheet, keep);
+        let Some(b) = self.boxed.filter(|_| keep) else { return plain(parts) };
+        // A sheet in one. Where it is no part of its own in the drawn mesh it is cut out.
+        let (whole, all) = geom::take_boxed(parts, &[b], true);
+        if all[0] {
+            return whole;
+        }
+        let rest = plain(&geom::take_boxed(parts, &[b], false).0);
+        whole.into_iter().zip(rest).map(|(a, b)| joined(a, &b)).collect()
+    }
+}
+
+fn joined(mut a: Soup, b: &Soup) -> Soup {
+    let from = a.vertex_count() as u32;
+    a.verts.extend_from_slice(&b.verts);
+    a.tris.extend(b.tris.iter().map(|t| t.map(|i| i + from)));
+    a.tags.extend_from_slice(&b.tags);
+    a
+}
+
+/// Meshes with these sides' patches cut out, one after another.
+fn without(sides: &[SideLook], parts: &[Soup]) -> Vec<Soup> {
+    let boxes: Vec<Boxed> = sides.iter().filter_map(|s| s.boxed).collect();
+    let (mut out, all) = if boxes.is_empty() { (parts.to_vec(), Vec::new()) } else { geom::take_boxed(parts, &boxes, false) };
+    let mut taken = all.into_iter();
+    for s in sides {
+        let done = s.boxed.is_some() && taken.next() == Some(true);
+        if done || s.patches.is_empty() {
+            continue;
+        }
+        if let Depth::Slab(..) = s.depth {
+            geom::cut_out(&mut out, &s.frame, &s.corners, &s.patches, s.depth, s.sheet);
+        } else {
+            out = s.own(&out, false);
+        }
+    }
+    out
 }
 
 impl Look {
@@ -274,11 +385,7 @@ impl Look {
         if self.gone {
             return holed.iter().map(|p| Soup { stride: p.stride, layout: p.layout, ..Soup::default() }).collect();
         }
-        let mut parts: Option<Vec<Soup>> = None;
-        for s in self.sides.iter().filter(|s| !s.patches.is_empty()) {
-            parts = Some(s.cut(parts.as_deref().unwrap_or(holed), false));
-        }
-        parts.unwrap_or_else(|| holed.to_vec())
+        without(&self.sides, holed)
     }
 }
 
@@ -287,16 +394,21 @@ impl Look {
 pub struct Cover {
     pub make: Make,
     /// The reference's scale: game units to one of the object's own.
-    scale: f32,
+    pub(crate) scale: f32,
     /// The way down, in the object's space.
-    down: V3,
+    pub(crate) down: V3,
     pub sides: Vec<Side>,
     holes: Arc<Vec<Hole>>,
     craters: usize,
     pub gone: bool,
     /// The collision it was made with.
-    soup: Arc<Soup>,
-    seed: u32,
+    pub(crate) soup: Arc<Soup>,
+    pub(crate) seed: u32,
+    /// Its sheets, boards or panels, each with its own health; none for a plain wall or a
+    /// crate.
+    pub(crate) plates: Plates,
+    /// By side, the triangles of the collision that are its alone (a put-together thing).
+    tris: Vec<Vec<u32>>,
     /// Counts every change, for whoever draws it.
     pub changes: u32,
 }
@@ -361,8 +473,9 @@ impl Cover {
         let patch = PATCH / scale;
         let (frame, ext) = best_frame(&soup)?;
         let mut sides = Vec::new();
+        let (mut wood, mut tris) = (Vec::new(), Vec::new());
         match make.form {
-            Form::Panel => sides.push(Side::new(&soup, frame, patch, Depth::Through, seed)?),
+            Form::Panel => sides.push(Side::new(&soup, frame, patch, Depth::Through, seed, 2.0)?),
             Form::Shell => {
                 // Along its flattest way, its four sides and its top and bottom.
                 let upright = frame.n[2].abs() < 0.5;
@@ -371,8 +484,25 @@ impl Cover {
                 let skin = Depth::Skin((SKIN / scale).min(ext[2] * 0.3));
                 for (k, d) in [n, scale3(n), across, scale3(across), [0.0, 0.0, 1.0], [0.0, 0.0, -1.0]].into_iter().enumerate() {
                     let up = if d[2].abs() > 0.5 { n } else { [0.0, 0.0, 1.0] };
-                    if let Some(s) = Frame::facing(frame.origin, d, up).and_then(|f| Side::new(&soup, f, patch, skin, seed.wrapping_add(k as u32 * 7919))) {
+                    if let Some(s) = Frame::facing(frame.origin, d, up).and_then(|f| Side::new(&soup, f, patch, skin, seed.wrapping_add(k as u32 * 7919), 2.0)) {
                         sides.push(s);
+                    }
+                }
+                if sides.is_empty() {
+                    return None;
+                }
+            }
+            Form::Built => {
+                let parts = slabs(&soup, 1.0 / scale);
+                let area: f32 = parts.iter().map(|p| p.size[0] * p.size[1]).sum();
+                let patch = patch.max((area / PATCHES_BUILT).sqrt());
+                for (k, p) in parts.into_iter().enumerate() {
+                    let over = OVER / scale;
+                    let depth = Depth::Slab(-p.size[2] * 0.5 - over, p.size[2] * 0.5 + over);
+                    if let Some(s) = Side::new(&soup.only(&p.tris), p.frame, patch, depth, seed.wrapping_add(k as u32 * 7919), 0.6 / scale) {
+                        sides.push(s);
+                        wood.push(kinds::wooden(p.tag) || (make.stuff == Stuff::Wood && !kinds::metal(p.tag)));
+                        tris.push(p.tris);
                     }
                 }
                 if sides.is_empty() {
@@ -381,7 +511,16 @@ impl Cover {
             }
             Form::Lump => {}
         }
-        Some(Cover { make, scale, down, sides, holes: Arc::default(), craters: 0, gone: false, soup, seed, changes: 0 })
+        let mut c = Cover { make, scale, down, sides, holes: Arc::default(), craters: 0, gone: false, soup, seed, plates: Plates::default(), tris, changes: 0 };
+        if make.form == Form::Built || make.kind == Kind::Rv {
+            wood.resize(c.sides.len(), make.stuff == Stuff::Wood);
+            for s in &mut c.sides {
+                let (lo, hi) = s.rect();
+                s.straighten(crate::plates::divided(make.kind, [0, 1].map(|k| (hi[k] - lo[k]) * scale)));
+            }
+            c.plates = Plates::of(&c, &wood);
+        }
+        Some(c)
     }
 
     /// Its bullet holes and craters so far, the oldest first.
@@ -400,15 +539,24 @@ impl Cover {
     }
 
     pub fn look(&self, s: &Settings) -> Look {
+        Look { holes: self.holes.clone(), sides: self.opened_sides(s), gone: self.gone }
+    }
+
+    /// Its sides with something gone from them.
+    fn opened_sides(&self, s: &Settings) -> Vec<SideLook> {
         let sheet = self.sheet(s);
-        let sides = self.sides.iter().map(|x| SideLook { frame: x.frame, corners: x.corners.clone(), patches: x.openings(), depth: x.depth, sheet }).collect();
-        Look { holes: self.holes.clone(), sides, gone: self.gone }
+        self.sides
+            .iter()
+            .filter(|x| x.gone > 0)
+            .map(|x| SideLook { frame: x.frame, corners: x.corners.clone(), patches: x.openings(), depth: x.depth, sheet, boxed: x.boxed().filter(|_| x.all_gone()), after: Arc::default() })
+            .collect()
     }
 
     /// The edge a sheet with no back shows.
     fn sheet(&self, s: &Settings) -> f32 {
         match self.make.stuff {
             _ if !s.rims => 0.0,
+            _ if matches!(self.make.kind, Kind::Shack | Kind::Shelf) => s.shack_edge_cm.clamp(0.0, 20.0) * 0.7 / self.scale,
             Stuff::SheetMetal => s.edge_cm.clamp(0.0, 20.0) * 0.7 / self.scale,
             Stuff::ChainLink => 0.0,
             _ => 1.5 / self.scale,
@@ -417,9 +565,16 @@ impl Cover {
 
     /// The pieces of it that a fallen part is made of, to be taken out of the meshes.
     pub fn piece_look(&self, f: &Fallen, s: &Settings) -> SideLook {
+        if f.side == FRAME {
+            // As far as the thing goes across, and from here to there along it.
+            const FAR: f32 = 1e5;
+            let corners = vec![[f.lo[0], -FAR], [f.hi[0], -FAR], [f.hi[0], FAR], [f.lo[0], FAR]];
+            let after = Arc::new(self.opened_sides(s));
+            return SideLook { frame: f.frame, corners: Arc::new(corners), patches: vec![Patch { corners: [0, 1, 2, 3], open: [false; 4] }], depth: Depth::Through, sheet: 0.0, boxed: None, after };
+        }
         let side = &self.sides[f.side];
         let of: std::collections::HashSet<u32> = f.patches.iter().copied().collect();
-        SideLook { frame: side.frame, corners: side.corners.clone(), patches: side.patches(f.patches.iter().copied(), |b| !of.contains(&b)), depth: side.depth, sheet: self.sheet(s) }
+        SideLook { frame: side.frame, corners: side.corners.clone(), patches: side.patches(f.patches.iter().copied(), |b| !of.contains(&b)), depth: side.depth, sheet: self.sheet(s), boxed: side.boxed().filter(|_| of.len() as u32 == side.whole), after: Arc::default() }
     }
 
     /// Its collision as it stands now; `None` while it is as it was, empty when nothing is
@@ -431,8 +586,17 @@ impl Cover {
         if self.sides.iter().all(|s| s.gone == 0) {
             return None;
         }
-        let mut parts = vec![(*self.soup).clone()];
-        for s in self.sides.iter().filter(|s| s.gone > 0) {
+        // A sheet or a board all gone takes its own triangles along; the others are cut.
+        let mut left = vec![true; self.soup.tris.len()];
+        for t in self.sides.iter().zip(&self.tris).filter(|(s, _)| s.all_gone()).flat_map(|(_, t)| t) {
+            left[*t as usize] = false;
+        }
+        let mut parts = vec![if self.tris.is_empty() { (*self.soup).clone() } else { self.soup.only(&(0..left.len() as u32).filter(|&t| left[t as usize]).collect::<Vec<_>>()) }];
+        for s in self.sides.iter().filter(|s| s.gone > 0 && (self.tris.is_empty() || !s.all_gone())) {
+            if let Depth::Slab(..) = s.depth {
+                geom::cut_out(&mut parts, &s.frame, &s.corners, &s.openings(), s.depth, 0.0);
+                continue;
+            }
             // Round the opening the solid is closed with walls of its own.
             parts = geom::cut_patches(&parts, &s.frame, &s.corners, &s.openings(), s.depth, 0.0, false);
         }
@@ -443,17 +607,28 @@ impl Cover {
 
     /// The side a surface at `at` with this normal (either way: a round inside a hollow
     /// thing meets a side from behind) belongs to: the nearest that lies along it.
-    fn side_of(&self, at: V3, normal: V3) -> Option<usize> {
+    pub(crate) fn side_of(&self, at: V3, normal: V3) -> Option<usize> {
         let one = self.sides.len() == 1;
+        let far = 3.0 * PATCH / self.scale;
         (0..self.sides.len())
             .filter_map(|i| {
                 let s = &self.sides[i];
-                if !one && dot(s.frame.n, normal).abs() <= 0.3 {
+                let l = s.frame.local(at);
+                // A board or a post among others is met on its narrow sides too.
+                let along = dot(s.frame.n, normal).abs() > 0.3;
+                let inside = matches!(s.depth, Depth::Slab(a, b) if l[2] >= a && l[2] <= b);
+                if !one && !along && !inside {
                     return None;
                 }
-                let l = s.frame.local(at);
-                let c = s.patch_at([l[0], l[1]], 3.0 * PATCH / self.scale)?;
-                Some((i, (l[2] - s.span[c as usize]?.0).abs()))
+                let (lo, hi) = s.rect();
+                if (0..2).any(|k| l[k] < lo[k] - far || l[k] > hi[k] + far) {
+                    return None;
+                }
+                let past = (0..2).map(|k| (lo[k] - l[k]).max(l[k] - hi[k]).max(0.0)).sum::<f32>();
+                let c = s.patch_at([l[0], l[1]], far)?;
+                let (a, b) = s.span[c as usize]?;
+                // A part of many is met on either face.
+                Some((i, if let Depth::Slab(..) = s.depth { (l[2] - a).max(b - l[2]).abs() + past + if along { 0.0 } else { 2.0 / self.scale } } else { (l[2] - a).abs() }))
             })
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|x| x.0)
@@ -467,6 +642,8 @@ impl Cover {
         // Two surfaces nearer than this are one wall's.
         let gap = match self.make.form {
             Form::Panel => 48.0,
+            // One sheet or board, not the next behind it.
+            Form::Built => 16.0,
             Form::Shell if solid => f32::INFINITY,
             Form::Shell => 12.0,
             Form::Lump => f32::INFINITY,
@@ -489,6 +666,12 @@ impl Cover {
         (out, thick)
     }
 
+    /// What it is where something meets it: a shack's sheets are metal and its boards wood.
+    pub fn make_at(&self, at: V3, normal: V3) -> Make {
+        let side = if self.make.form == Form::Built { unit(normal).and_then(|n| self.side_of(at, n)) } else { None };
+        side.map_or(self.make, |i| Make { stuff: if self.plates.wood(i) { Stuff::Wood } else { Stuff::SheetMetal }, ..self.make })
+    }
+
     /// How deep a round goes and what is left of it: `None` when it stops. `thick`: how much
     /// of the object lies on its line, game units. The share of its energy it keeps.
     pub fn goes_through(make: &Make, r: &Round, thick: f32) -> Option<f32> {
@@ -502,7 +685,7 @@ impl Cover {
             (Stuff::ChainLink, _) => return Some(1.0),
             (Stuff::Wood, Form::Lump) => (5, 45.0, 60.0),
             (Stuff::Wood, _) => (3, 12.0 + 9.0 * r.class as f32, 50.0),
-            (Stuff::SheetMetal, Form::Panel) => (1, 40.0, 8.0),
+            (Stuff::SheetMetal, Form::Panel | Form::Built) => (1, 40.0, 8.0),
             (Stuff::SheetMetal, _) => (3, 6000.0, 2.0),
             (Stuff::Concrete | Stuff::Rock, _) => return None,
         };
@@ -530,7 +713,7 @@ impl Cover {
         }
         let Some(i) = self.side_of(at, n) else { return Done::default() };
         let tough = self.make.tough;
-        let metal = self.make.stuff == Stuff::SheetMetal;
+        let metal = if self.plates.is_empty() { self.make.stuff == Stuff::SheetMetal } else { !self.plates.wood(i) };
         let k = self.scale;
         let side = &self.sides[i];
         let l = side.frame.local(at);
@@ -539,7 +722,7 @@ impl Cover {
         // [design]; splinters make wood's ragged.
         let radius = (r.width_mm * MM * 0.9).clamp(0.4, 2.2) * if metal || !s.ragged { 1.0 } else { 1.25 };
         let mut done = Done::default();
-        let frame = Frame { origin: at, ..side.frame };
+        let frame = if dot(side.frame.n, n).abs() > 0.5 { Frame { origin: at, ..side.frame } } else { Frame::facing(at, n, side.frame.v).unwrap_or(side.frame) };
         let deep = (!through && !metal).then_some(1.6 / k);
         if let Some(hole) = self.add_hole(frame, radius / k, deep, if metal || !s.ragged { 0.35 } else { 1.0 }, s) {
             done.drawn = hole;
@@ -547,13 +730,15 @@ impl Cover {
         // "a round's damage to a board, per square root of its energy … per pellet"
         // [documented]; metal takes a share of it.
         let mul = match self.make.kind {
-            Kind::Rv | Kind::Car => s.rv_round_mul,
+            Kind::Rv | Kind::Car if metal => s.rv_round_mul,
             Kind::Barrel if metal => s.metal_round_mul,
             _ if metal => s.sheet_round_mul,
             _ => 1.0,
         };
         let damage = s.round_damage * r.energy_j.max(0.0).sqrt() * mul / tough;
-        let share = damage / (s.board_health.max(1.0) * PATCH_SHARE);
+        let deck = !self.plates.is_empty() && self.on_deck(i, hit, s);
+        let damage = if deck { 0.0 } else { damage };
+        let share = damage / (if self.plates.is_empty() { s.board_health.max(1.0) } else { self.plates.whole_health(i, hit, s) } * PATCH_SHARE);
         let reach = (s.splinter * radius * 2.0 + PATCH * 0.75) / k;
         let side = &mut self.sides[i];
         let c = side.middle(hit);
@@ -569,6 +754,7 @@ impl Cover {
             }
         }
         done.open = open;
+        let open = open | self.plates.hit(i, hit, damage, s);
         let out = self.settle(open, dir, s, false);
         self.mark(done.with(out))
     }
@@ -579,9 +765,33 @@ impl Cover {
             return None;
         }
         let seed = self.seed.wrapping_add(self.holes.len() as u32 * 104_729);
-        let hole = Hole { frame, radius, ragged, seed, deep, sheet: if s.rims { self.sheet(s) * 0.4 } else { 0.0 }, reach: 22.0 / self.scale };
+        let hole = Hole { frame, radius, ragged, seed, deep, sheet: if s.rims { self.sheet(s) * 0.4 } else { 0.0 }, reach: if self.make.form == Form::Built { 9.0 } else { 22.0 } / self.scale, dent: false };
         Arc::make_mut(&mut self.holes).push(hole);
         Some(true)
+    }
+
+    /// Metal pushed in round a place on side `i`, `deep` game units at its middle: "a swing
+    /// at a shack's sheet or an RV's panel dents it inward where it lands, deeper with each
+    /// swing" [documented: settings file].
+    pub(crate) fn dent(&mut self, i: usize, at: V3, dir: V3, radius: f32, deep: f32, s: &Settings) -> bool {
+        if !s.metal_dents || self.holes.len() >= HOLES || deep < 0.2 {
+            return false;
+        }
+        let mut frame = Frame { origin: at, ..self.sides[i].frame };
+        // Away from where it came from, whichever face that is.
+        if dot(frame.n, dir) > 0.0 {
+            let Some(f) = Frame::facing(at, scale(frame.n, -1.0), frame.v) else { return false };
+            frame = f;
+        }
+        // The same spot gives way only so far.
+        let sunk: f32 = self.holes.iter().filter(|h| h.dent && geom::len(sub(h.frame.origin, at)) < radius / self.scale * 0.6).filter_map(|h| h.deep).sum();
+        let deep = (deep / self.scale).min(radius * 0.7 / self.scale - sunk);
+        if deep * self.scale < 0.2 {
+            return false;
+        }
+        let seed = self.seed.wrapping_add(self.holes.len() as u32 * 104_729);
+        Arc::make_mut(&mut self.holes).push(Hole { frame, radius: radius / self.scale, ragged: 0.0, seed, deep: Some(deep), sheet: 0.0, reach: 9.0 / self.scale, dent: true });
+        true
     }
 
     /// A round on something solid. "Concrete barriers and rocks take chips from rifles and
@@ -631,6 +841,9 @@ impl Cover {
             return if damage >= 60.0 || soft { self.crater(at, n, bite * 0.45 / self.make.tough.sqrt(), 0.4, s) } else { Done::default() };
         }
         let Some(i) = self.side_of(at, n) else { return Done::default() };
+        if !self.plates.is_empty() {
+            return self.blow_plates(i, at, dir, damage, bite, s);
+        }
         // Wood goes where it is struck; metal takes swings: "a bus panel, sledgehammer 4,
         // super sledge 2; a shack's wall sheet 2 and 1" [documented].
         let health = match (self.make.kind, self.make.stuff) {
@@ -640,12 +853,22 @@ impl Cover {
         };
         let share = s.melee_damage * damage / (health.max(1.0) * self.make.tough);
         let l = self.sides[i].frame.local(at);
-        self.bite(i, [l[0], l[1]], bite / self.scale, share, dir, s)
+        let done = self.bite(i, [l[0], l[1]], bite / self.scale, share, dir, s);
+        if !done.open && self.make.stuff == Stuff::SheetMetal && self.dent(i, at, dir, bite * 1.2, 1.5 + damage * 0.04, s) {
+            return self.mark(Done { drawn: true, ..done });
+        }
+        done
     }
 
     /// Wear the patches within `radius` of a place on a side, and half as much those just
     /// outside.
-    fn bite(&mut self, i: usize, p: V2, radius: f32, share: f32, dir: V3, s: &Settings) -> Done {
+    pub(crate) fn bite(&mut self, i: usize, p: V2, radius: f32, share: f32, dir: V3, s: &Settings) -> Done {
+        let open = self.wear_about(i, p, radius, share);
+        let out = self.settle(open, dir, s, false);
+        self.mark(Done { drawn: open, open, ..Done::default() }.with(out))
+    }
+
+    pub(crate) fn wear_about(&mut self, i: usize, p: V2, radius: f32, share: f32) -> bool {
         let side = &mut self.sides[i];
         let hit = side.patch_at(p, 3.0 * PATCH / self.scale);
         let mut open = false;
@@ -658,8 +881,7 @@ impl Cover {
                 open |= side.wear(c, (share * 0.5).min(0.7));
             }
         }
-        let out = self.settle(open, dir, s, false);
-        self.mark(Done { drawn: open, open, ..Done::default() }.with(out))
+        open
     }
 
     /// An explosion of `charge` kg of TNT and `radius` game units at `at` (its own space).
@@ -682,6 +904,9 @@ impl Cover {
             }
             return self.crater(near, n, (24.0 * c * (1.0 - 0.6 * m / (1.1 * c))).clamp(1.5, 70.0), 0.55, s);
         }
+        if !self.plates.is_empty() {
+            return self.blast_plates(at, away, charge, s);
+        }
         let wood = self.make.stuff == Stuff::Wood;
         // Wood goes within a share of the game's own radius; and everything by the charge
         // over the square of the distance [documented].
@@ -689,10 +914,10 @@ impl Cover {
         let (power, health) = match (self.make.kind, self.make.stuff) {
             (_, Stuff::Wood) => (s.wood_blast_damage * s.wood_blast_reach.max(0.1).powi(2), s.board_health),
             (Kind::Barrel, _) => (s.metal_blast, s.rv_health),
-            (Kind::Shack, _) => (s.sheet_blast_damage, s.sheet_health),
             _ => (s.rv_blast_damage, s.rv_health),
         };
         let mut open = false;
+        let (mut hard, mut stood) = (0u32, 0u32);
         let seed = self.seed ^ self.changes.wrapping_mul(31);
         for (i, side) in self.sides.iter_mut().enumerate() {
             // A hollow thing's far sides are behind its near ones.
@@ -705,6 +930,8 @@ impl Cover {
                 let rough = 0.85 + 0.3 * hash(seed, i as u32, c);
                 let m = metres(d * rough);
                 let mut share = power * charge / (m * m) / (health.max(1.0) * tough);
+                stood += 1;
+                hard += u32::from(share >= s.wipe_pressure.max(1.0));
                 if d * rough <= sure {
                     share = 1.0;
                 } else if d * rough <= sure * 1.35 {
@@ -719,7 +946,10 @@ impl Cover {
                 open |= side.wear(c, share);
             }
         }
-        let wiped = self.make.form == Form::Shell && s.vehicle_wipe && self.gone_share() >= s.wipe_open;
+        // "a vehicle is wiped out by a blast that puts fWipePressure times its material's
+        // threshold over fWipeShare of it …, or once fWipeOpen of its skin is gone"
+        // [documented].
+        let wiped = self.make.form == Form::Shell && s.vehicle_wipe && (self.gone_share() >= s.wipe_open || (self.make.kind == Kind::Car && hard as f32 >= s.wipe_share.max(0.05) * stood.max(1) as f32));
         if wiped {
             self.gone = true;
         }
@@ -727,7 +957,7 @@ impl Cover {
         self.mark(Done { drawn: open, open: open || wiped, ..Done::default() }.with(out))
     }
 
-    fn mark(&mut self, d: Done) -> Done {
+    pub(crate) fn mark(&mut self, d: Done) -> Done {
         if d.drawn || d.open || !d.fallen.is_empty() {
             self.changes = self.changes.wrapping_add(1).max(1);
         }
@@ -744,7 +974,7 @@ impl Cover {
     }
 
     /// After patches went: what no longer holds comes off. `dir`: the way it is pushed.
-    fn settle(&mut self, opened: bool, dir: V3, s: &Settings, blast: bool) -> Done {
+    pub(crate) fn settle(&mut self, opened: bool, dir: V3, s: &Settings, blast: bool) -> Done {
         let mut done = Done::default();
         if !opened || self.gone {
             return done;
@@ -752,6 +982,9 @@ impl Cover {
         let push = unit(dir).unwrap_or(self.down);
         // Metres a second in the settings.
         let speed = s.blow_speed.max(0.0) * METRE * if blast { 1.0 } else { 0.35 };
+        if !self.plates.is_empty() {
+            return self.settle_plates(push, speed, s);
+        }
         match self.make.form {
             Form::Panel => {
                 // "a wooden or sheet-metal wall with this share of itself shot away is
@@ -785,8 +1018,10 @@ impl Cover {
     }
 
     /// Take patches off a side as one part; one of no size is only gone.
-    fn part(&mut self, i: usize, patches: Vec<u32>, push: V3, speed: f32) -> Option<Fallen> {
+    pub(crate) fn part(&mut self, i: usize, patches: Vec<u32>, push: V3, speed: f32) -> Option<Fallen> {
+        let metal = if self.plates.is_empty() { self.make.stuff == Stuff::SheetMetal } else { !self.plates.wood(i) };
         let side = &mut self.sides[i];
+        let frame = side.frame;
         let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
         for &c in &patches {
             for k in side.patch_corners(c) {
@@ -799,14 +1034,14 @@ impl Cover {
             if let Some((a, b)) = side.span[c as usize] {
                 hi[2] = hi[2].max(a);
                 lo[2] = lo[2].min(match side.depth {
-                    Depth::Through => b,
+                    Depth::Through | Depth::Slab(..) => b,
                     Depth::Skin(t) => a - t * 0.5,
                 });
             }
             side.wear(c, 2.0);
         }
         // One patch alone is splinters.
-        (patches.len() >= 2 && lo[0].is_finite() && lo[2].is_finite()).then_some(Fallen { side: i, patches, lo, hi, push, speed })
+        (patches.len() >= 2 && lo[0].is_finite() && lo[2].is_finite()).then_some(Fallen { side: i, patches, lo, hi, push, speed, metal, frame })
     }
 }
 

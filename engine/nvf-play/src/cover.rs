@@ -12,11 +12,15 @@
 //!   sheet metal, a vehicle, a crate, a barrel, concrete or rock (`nvf_cover::kinds`). Not
 //!   what moves, what the game itself destroys (DEST), doors, containers, beds or trees.
 //! - **What does it**: rounds of anybody ([`Struck::shot`]), explosions ([`Struck::blast`])
-//!   and the player's heavy melee ([`Struck::blow`]), taken down while `crate::combat`
-//!   works out the hits and dealt here right after ([`break_cover`]).
+//!   and heavy melee: the player's ([`Struck::blow`]), and that of deathclaws and people who
+//!   break through to their target ([`Struck::blow_by`], nvforever `cover_breakers.rs`),
+//!   taken down while `crate::combat` works out the hits and dealt here right after
+//!   ([`break_cover`]).
 //! - **What comes of it**: the cover's state ([`Thing`]), its collision cut open
 //!   (`PhysState::set_cut`: rounds, sight, V.A.T.S. and bodies all go by it), rounds that
-//!   fly on behind it (`Combat::go_on`) and the parts that fall ([`Piece`]). nvforever's
+//!   fly on behind it (`Combat::go_on`) and the parts that fall ([`Piece`]), which are heard
+//!   as they land, throw up dust and shake the view a little ([`landings`]). Loose things
+//!   that lay on it wake, and a shack comes down with the trailer under it. nvforever's
 //!   `cover_draw.rs` draws it.
 //! - **How long**: three game days after its place was last loaded; a loaded save has
 //!   everything whole again [documented: the mod's README].
@@ -26,9 +30,11 @@
 //! Log lines: `cover: on (…)`, `cover: off`; the first hit on each thing, and what it is or
 //! why it does not break; each opening and fall. `[Log] bHits=1`: every hit.
 
-use crate::combat::{Combat, Round as Shot};
+use crate::combat::{Combat, ImpactFx, Round as Shot};
 use crate::phys::{LoadCtx, PhysState};
 use crate::script::ScriptState;
+use crate::sfx::{PlaySound, Sfx};
+use crate::shake::ViewShake;
 use crate::sim::SimState;
 use crate::PlayWorld;
 use bevy::prelude::*;
@@ -39,9 +45,9 @@ use fnv_game::mod_files::ModFiles;
 use fnv_phys::{Filter, Owner};
 use fnv_sim::FormId;
 use nvf_assets::GameData;
-use nvf_cover::cover::{best_size, Cover, Done, Fallen, SideLook, METRE};
+use nvf_cover::cover::{best_size, Cover, Done, Fallen, SideLook, FRAME, METRE};
 use nvf_cover::geom::{self, Hole, Soup, V3};
-use nvf_cover::kinds::{make_of, Form, Kind, Make, Stuff};
+use nvf_cover::kinds::{make_of, Form, Kind, Make};
 use nvf_cover::settings::{asked_but_missing, Settings};
 use nvf_cover::tables::{charge_of, round_of_damage, Round, Tables};
 use std::collections::{HashMap, HashSet};
@@ -123,6 +129,13 @@ impl Struck {
         self.hits.push(Hit { object: object as u32, at: h.point, normal: h.normal, dir, what: What::Blow { damage: w.base_damage as f32, power } });
     }
 
+    /// A blow of somebody else's of `damage` lands on `object`.
+    pub fn blow_by(&mut self, object: u32, at: V3, normal: V3, dir: V3, damage: f32) {
+        if self.on {
+            self.hits.push(Hit { object, at, normal, dir, what: What::Blow { damage, power: false } });
+        }
+    }
+
     /// An explosion went off.
     pub(crate) fn blast(&mut self, id: FormId, at: V3, x: &ExplosionStats) {
         if self.on && x.damage > 0.0 && x.radius > 0.0 {
@@ -134,7 +147,7 @@ impl Struck {
 /// "Sledgehammers, power fists, super sledges and ballistic fists … Blades and fists don't"
 /// [documented: README]. By the weapon's kind, its damage and what its editor ID calls it
 /// [design: a fist is heavy from 30 damage on, a two-handed weapon from 15].
-fn heavy(w: &WeaponStats) -> bool {
+pub fn heavy(w: &WeaponStats) -> bool {
     const BLADES: [&str; 14] = ["blade", "sword", "katana", "machete", "knife", "spear", "axe", "chainsaw", "claw", "gladius", "cleaver", "razor", "lance", "shishkebab"];
     let name = w.edid.as_deref().unwrap_or_default().to_ascii_lowercase();
     let least = match w.anim_type.as_deref() {
@@ -216,6 +229,32 @@ pub struct Piece {
     /// The body's middle, in the object's space and in its side's directions.
     pub middle: V3,
     pub scale: f32,
+    /// Metal, else wood.
+    metal: bool,
+    /// Its weight about, kg.
+    weight: f32,
+    /// Where it was a frame ago, and the fastest it has been going down since it last
+    /// landed.
+    was: Option<V3>,
+    fastest: f32,
+}
+
+impl Piece {
+    /// Whether it landed in the `dt` seconds that brought it to `now`: it was falling and
+    /// is all but stopped; and how fast it came, game units a second.
+    fn lands(&mut self, now: V3, dt: f32) -> Option<f32> {
+        let was = self.was.replace(now)?;
+        if dt <= 0.0 {
+            return None;
+        }
+        let down = (was[2] - now[2]) / dt;
+        self.fastest = self.fastest.max(down);
+        // Slower than a drop from a hand's height is no landing [design].
+        if self.fastest > 110.0 && down < self.fastest * 0.35 {
+            return Some(std::mem::take(&mut self.fastest));
+        }
+        None
+    }
 }
 
 /// Breakable cover, while the mod is installed.
@@ -241,6 +280,14 @@ impl CoverState {
     pub fn settings(&self) -> Option<&Arc<Settings>> {
         self.settings.as_ref()
     }
+
+    /// Whether reference `r` is cover that breaks, and that a blow opens (nvforever's
+    /// `cover_breakers.rs`): not rock or concrete, which keep their core. It is looked at
+    /// the first time it is asked.
+    pub fn breaks(&mut self, phys: &PhysState, ctx: &LoadCtx, destructible: bool, r: u32) -> bool {
+        let Some(s) = self.settings.clone() else { return false };
+        find(self, phys, ctx, destructible, r, &s, false).is_some_and(|t| t.cover.make.form != Form::Lump)
+    }
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -252,7 +299,7 @@ impl CoverState {
         for (k, f) in fallen.iter().enumerate() {
             let look = cover.piece_look(f, &s);
             let middle = look.frame.world(geom::scale(geom::add(f.lo, f.hi), 0.5));
-            self.pieces.push(Piece { body: body + k as u64, reference: r, path: path.into(), look, holes: cover.holes().clone(), middle, scale: 1.0 });
+            self.pieces.push(Piece { body: body + k as u64, reference: r, path: path.into(), look, holes: cover.holes().clone(), middle, scale: 1.0, metal: f.metal, weight: 1.0, was: None, fastest: 0.0 });
         }
         let like = CollisionObject { node: None, node_block: 0, node_transform: Iso::IDENTITY, body_transform: Iso::IDENTITY, motion: Motion::Static, layer: 1, mass: 0.0, friction: 0.5, restitution: 0.0, shape: Arc::new(Shape::Sphere { radius: 1.0 }), shell: 0.0, material: None, wind: false };
         let place = Place { pos: [0.0; 3], rot: Iso::IDENTITY.rotation, scale: 1.0 };
@@ -265,9 +312,9 @@ pub struct CoverPlugin;
 
 impl Plugin for CoverPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<CoverState>().configure_sets(Update, BreakCover.after(crate::combat::CombatSteps).before(crate::falls::hurt)).add_systems(
+        app.init_resource::<CoverState>().add_message::<ImpactFx>().add_message::<PlaySound>().add_message::<ViewShake>().configure_sets(Update, BreakCover.after(crate::combat::CombatSteps).before(crate::falls::hurt)).add_systems(
             Update,
-            (settings, break_cover, look_over)
+            (settings, break_cover, landings, look_over)
                 .chain()
                 .in_set(BreakCover)
                 .in_set(crate::PlaySet::Activation)
@@ -436,6 +483,7 @@ fn told(m: &Make) -> String {
         Form::Panel => "a wall",
         Form::Shell => "hollow",
         Form::Lump => "solid",
+        Form::Built => "of sheets and boards",
     };
     format!("{:?} of {:?}, {how}, toughness {}", m.kind, m.stuff, m.tough)
 }
@@ -450,7 +498,7 @@ fn deal(t: &mut Thing, h: &Hit, s: &Settings, strength: impl Fn(&What) -> Option
     let Some(r) = strength(&h.what) else { return (Done::default(), None) };
     let solid = t.solid && !t.cut;
     let (out, thick) = t.cover.way(at, dir, solid);
-    let make = t.cover.make;
+    let make = t.cover.make_at(at, n);
     let kept = Cover::goes_through(&make, &r, thick * t.place.scale).filter(|_| s.rounds_go_on);
     let mut done = t.cover.round(at, n, dir, &r, kept.is_some(), s);
     let Some(kept) = kept else { return (done, None) };
@@ -550,6 +598,30 @@ fn deal_all(state: &mut CoverState, c: &mut Combat, phys: &mut PhysState, ctx: &
         }
     }
     state.revision += 1;
+    if s.rest_falls {
+        // A shack stands on its trailers.
+        let fallen: Vec<u32> = open.iter().copied().filter(|r| state.things.get(r).is_some_and(|t| t.cover.gone && t.cover.make.kind == Kind::Rv)).collect();
+        for r in fallen {
+            for up in on_top(phys, &state.things[&r], r) {
+                let Some(t) = find(state, phys, ctx, destructible(up), up, &s, false) else { continue };
+                if t.cover.make.kind == Kind::Shack {
+                    (t.day, t.hit) = (today, now);
+                    info!("cover: {up:08X} {}: what it stood on is gone", t.path);
+                    let done = t.cover.undermined(&s);
+                    note(&mut open, &mut fell, up, done);
+                } else if !t.cover.touched() {
+                    state.things.remove(&up);
+                }
+            }
+        }
+        for r in &open {
+            if let Some(t) = state.things.get(r) {
+                for loose in on_top(phys, t, *r) {
+                    phys.world.wake_ref(loose);
+                }
+            }
+        }
+    }
     for r in open {
         let Some(t) = state.things.get_mut(&r) else { continue };
         // "[Rules] bVehicleOpenings": without it a vehicle's openings are only seen.
@@ -609,7 +681,7 @@ fn near_blast(phys: &mut PhysState, b: &Blast, charge: f32, s: &Settings) -> Vec
     // As far as the weakest thing there is could still give way.
     let far = |damage: f32, health: f32| (damage * charge / (health.max(1.0) * 0.1)).max(0.0).sqrt() * METRE;
     let least = s.tough_all.min(1.0);
-    let reach = far(s.wood_blast_damage * s.wood_blast_reach.powi(2), s.board_health * least).max(far(s.rv_blast_damage, s.rv_health * least));
+    let reach = far(s.wood_blast_damage * s.wood_blast_reach.powi(2), s.board_health * least).max(far(s.rv_blast_damage, s.rv_health * least)).max(far(s.sheet_blast_damage, s.sheet_health * least));
     let reach = reach.min(b.radius * 1.5).max(b.radius).min(BLAST_MOST);
     let filter = Filter { no_terrain: true, no_dynamic: true, no_actors: true, ..Filter::default() };
     let at = Iso { translation: b.at, rotation: Iso::IDENTITY.rotation };
@@ -646,6 +718,29 @@ fn reached(phys: &mut PhysState, t: &Thing, r: u32, at: V3) -> bool {
     })
 }
 
+/// The references that touch a thing or lie on it.
+fn on_top(phys: &mut PhysState, t: &Thing, r: u32) -> Vec<u32> {
+    let Some((a, b)) = t.cover.whole().bounds() else { return Vec::new() };
+    let half: V3 = std::array::from_fn(|k| (b[k] - a[k]) * 0.5 * t.place.scale + 6.0);
+    let mid = geom::add(t.place.into_world(geom::scale(geom::add(a, b), 0.5)), [0.0, 0.0, 6.0]);
+    let at = Iso { translation: mid, rotation: t.place.rot };
+    let filter = Filter { no_terrain: true, no_actors: true, exclude: vec![fnv_phys::Key::Ref(r)], ..Filter::default() };
+    let mut out: Vec<u32> = phys
+        .world
+        .queries_no_hitvol()
+        .overlap(&Shape::Box { half_extents: half }, &at, &filter)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|o| match o {
+            Owner::Ref { form_id, .. } => Some(form_id),
+            _ => None,
+        })
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
 /// "explosions shove fallen pieces" [documented: settings file]: away from it, a metre or
 /// two a second for each root kilogram at a metre [design].
 fn shove(state: &CoverState, phys: &mut PhysState, at: V3, charge: f32) {
@@ -675,11 +770,73 @@ fn fall(state: &mut CoverState, phys: &mut PhysState, r: u32, f: &Fallen, s: &Se
     let push = t.place.dir_into(f.push);
     // It tips over the way it is pushed.
     let spin = geom::scale(geom::cross([0.0, 0.0, 1.0], push), 0.8);
-    let density = if matches!(t.cover.make.stuff, Stuff::SheetMetal) { 900.0 } else { 500.0 };
+    // A frame's stretch is mostly air.
+    let density = if f.side == FRAME { 120.0 } else if f.metal { 900.0 } else { 500.0 };
+    let weight = half.iter().map(|h| h * 2.0 / METRE).product::<f32>() * density;
     let Some(body) = phys.world.spawn_debris_part(t.place.into_world(middle), &rot, half, geom::scale(push, f.speed), spin, density) else { return };
     debug!("cover: {r:08X}: a part of {} patches falls", f.patches.len());
-    let piece = Piece { body, reference: r, path: t.path.clone(), look, holes: t.cover.holes().clone(), middle, scale: k };
+    let piece = Piece { body, reference: r, path: t.path.clone(), look, holes: t.cover.holes().clone(), middle, scale: k, metal: f.metal, weight, was: None, fastest: 0.0 };
     state.pieces.push(piece);
+}
+
+/// Landings heard in one frame at most.
+const LANDINGS_MOST: usize = 4;
+
+/// The parts that landed this frame: each sounds and throws up dust as a heavy blow of the
+/// weapon the settings name (`[Creatures] iWeapon`, the super sledge) would on what it is
+/// made of and on the ground there, from that weapon's own impact data set [design]; and
+/// "a falling piece shakes your view a little: more for heavier pieces and nearer ones,
+/// nothing far away" [documented: settings file].
+#[allow(clippy::too_many_arguments)]
+fn landings(mut state: ResMut<CoverState>, phys: Res<PhysState>, sfx: Option<Res<Sfx>>, time: Res<Time>, mut impacts: MessageWriter<ImpactFx>, mut sounds: MessageWriter<PlaySound>, mut shakes: MessageWriter<ViewShake>) {
+    if state.pieces.is_empty() {
+        return;
+    }
+    let Some(s) = state.settings.clone() else { return };
+    let dt = time.delta_secs();
+    let mut landed: Vec<(V3, f32, f32, bool)> = Vec::new();
+    for p in &mut state.pieces {
+        let Some((at, _)) = phys.world.debris_pose(p.body) else { continue };
+        if let Some(speed) = p.lands(at, dt) {
+            landed.push((at, speed, p.weight, p.metal));
+        }
+    }
+    if landed.is_empty() {
+        return;
+    }
+    landed.sort_by(|a, b| (b.1 * b.2).total_cmp(&(a.1 * a.2)));
+    let set = sfx.as_ref().and_then(|x| x.forms.weapons.get(&FormId(s.claw_weapon.0))).and_then(|w| w.impact_dataset);
+    if let (Some(x), Some(set)) = (sfx.as_deref(), set) {
+        for &(at, _, _, metal) in landed.iter().take(LANDINGS_MOST) {
+            for (n, material) in [if metal { "hollow_metal" } else { "wood" }, "dirt"].into_iter().enumerate() {
+                let Some(impact) = x.forms.impact_id(set, material) else { continue };
+                impacts.write(ImpactFx { impact, shooter: FormId(0), point: at, normal: [0.0, 0.0, 1.0], dir: [0.0, 0.0, -1.0], actor: None, no_spray: false, no_decal: true, splatter: false, shot: None, stump: None });
+                // Heard as what it is made of; of the ground only the dust.
+                if let (0, Some(i)) = (n, x.forms.impacts.get(&impact)) {
+                    for sound in i.sound_1.into_iter().chain(i.sound_2) {
+                        sounds.write(PlaySound { sound, at: Some(at) });
+                    }
+                }
+            }
+        }
+    }
+    if s.collapse_shake {
+        if let Some(you) = phys.player.as_ref().map(|p| p.feet) {
+            let strong = landed.iter().map(|&(at, speed, weight, _)| shake(geom::len(geom::sub(at, you)), speed, weight)).fold(0.0, f32::max);
+            if strong > 0.02 {
+                shakes.write(ViewShake { strong, secs: 0.2 + 0.3 * strong });
+            }
+        }
+    }
+}
+
+/// How strongly a part of `weight` kg that lands at `speed` shakes the view `away` units
+/// off: a sheet beside you a little, a frame's stretch about half of what a blast does,
+/// nothing past 15 m [design].
+fn shake(away: f32, speed: f32, weight: f32) -> f32 {
+    let near = (1.0 - away / (15.0 * METRE)).clamp(0.0, 1.0);
+    let blow = weight * (speed / METRE);
+    (0.03 * blow.max(0.0).sqrt()).min(0.5) * near
 }
 
 /// "how many pieces lie about at most; the farthest from you go first" [documented:
@@ -727,9 +884,12 @@ fn look_over(mut state: ResMut<CoverState>, mut phys: ResMut<PhysState>, d: Res<
     }
     let ctx = LoadCtx { d: &d, sim: &sim, data: data.as_deref() };
     for r in old {
-        state.things.remove(&r);
+        let was = state.things.remove(&r);
         phys.set_cut(&ctx, r, None);
-        info!("cover: {r:08X} is whole again");
+        // (Some were only looked at.)
+        if was.is_some_and(|t| t.cover.touched()) {
+            info!("cover: {r:08X} is whole again");
+        }
     }
     state.revision += 1;
 }
@@ -739,6 +899,7 @@ mod tests {
     use super::*;
     use crate::phys::tests::{cut_ctx, wall_state, WALL};
     use fnv_combat::projectile::WorldHit;
+    use nvf_cover::kinds::Stuff;
 
     fn wood(half: V3) -> CollisionObject {
         CollisionObject {
@@ -873,6 +1034,77 @@ mod tests {
         assert!(after[2] < before[2] - 5.0, "it falls: {before:?} {after:?}");
         thin_out(&mut state, &mut phys, 0);
         assert!(state.pieces.is_empty() && phys.world.debris_pose(body).is_none());
+    }
+
+    /// The same place with a made-up thing of many parts on it instead of the wall.
+    fn of_parts(kind: Kind, form: Form, boxes: &[(V3, V3, u32)]) -> (CoverState, Combat, PhysState) {
+        let (mut state, c, phys) = stand();
+        let (mut v, mut t, mut m) = (Vec::new(), Vec::new(), Vec::new());
+        for (at, half, code) in boxes {
+            let (bv, bt) = geom::box_mesh(*half);
+            let from = v.len() as u32;
+            v.extend(bv.iter().map(|p| geom::add(*at, *p)));
+            t.extend(bt.iter().map(|x| x.map(|i| i + from)));
+            m.extend(std::iter::repeat_n(*code, bt.len()));
+        }
+        let make = Make { kind, stuff: Stuff::SheetMetal, form, tough: 1.0 };
+        let thing = state.things.get_mut(&WALL).unwrap();
+        thing.cover = Cover::new(make, Arc::new(Soup::positions(&v, &t, m)), 1.0, thing.place.dir_out([0.0, 0.0, -1.0]), 1).unwrap();
+        (state, c, phys)
+    }
+
+    fn swing(state: &CoverState, c: &mut Combat, at: V3, normal: V3, damage: f32) {
+        let p = state.things[&WALL].place;
+        c.cover.blow_by(WALL, p.into_world(at), p.dir_into(normal), p.dir_into(geom::scale(normal, -1.0)), damage);
+    }
+
+    #[test]
+    fn a_shacks_sheet_falls_as_metal_and_lands_with_a_thud() {
+        let shack = [([0.0, 0.0, 2.0], [110.0, 90.0, 2.0], 9), ([-95.0, -78.0, 68.0], [4.0, 4.0, 64.0], 9), ([95.0, -78.0, 68.0], [4.0, 4.0, 64.0], 9), ([0.0, -84.0, 70.0], [100.0, 1.0, 60.0], 17)];
+        let (mut state, mut c, mut phys) = of_parts(Kind::Shack, Form::Built, &shack);
+        // One sheet is most of so small a shack: it comes down for that only by the share.
+        state.settings = Some(Arc::new(Settings { shack_collapse: 1.0, ..Settings::default() }));
+        swing(&state, &mut c, [0.0, -85.0, 70.0], [0.0, -1.0, 0.0], 70.0);
+        run(&mut state, &mut c, &mut phys);
+        assert_eq!(state.pieces.len(), 1);
+        assert!(state.pieces[0].metal && state.pieces[0].weight > 5.0);
+        // The ground a metre and a half below: it lands once, and lies there.
+        let body = state.pieces[0].body;
+        let from = phys.world.debris_pose(body).unwrap().0;
+        phys.world.add_static_box(0x78, [from[0], from[1], from[2] - 160.0], [2000.0, 2000.0, 10.0]);
+        let mut landed = Vec::new();
+        for _ in 0..400 {
+            phys.world.step();
+            let at = phys.world.debris_pose(body).unwrap().0;
+            landed.extend(state.pieces[0].lands(at, 1.0 / 60.0));
+        }
+        assert!((1..=3).contains(&landed.len()) && landed[0] > 150.0, "{landed:?}");
+    }
+
+    #[test]
+    fn a_vehicle_that_comes_down_leaves_its_frame_in_stretches() {
+        let (mut state, mut c, mut phys) = of_parts(Kind::Rv, Form::Shell, &[([0.0, 0.0, 65.0], [366.0, 61.0, 61.0], 17)]);
+        state.settings = Some(Arc::new(Settings { rv_collapse: 0.05, ..Settings::default() }));
+        for x in [-300.0, -180.0] {
+            for _ in 0..2 {
+                swing(&state, &mut c, [x, -61.0, 65.0], [0.0, -1.0, 0.0], 70.0);
+            }
+        }
+        run(&mut state, &mut c, &mut phys);
+        assert!(state.things[&WALL].cover.gone && phys.cut_refs() == [WALL]);
+        // Each falling part is a body with a look of its own; the frame's are cut out of what
+        // the panels leave.
+        let frames: Vec<&Piece> = state.pieces.iter().filter(|p| !p.look.after.is_empty()).collect();
+        assert_eq!(frames.len(), 3);
+        assert!(state.pieces.len() > 20 && frames.iter().all(|p| phys.world.debris_pose(p.body).is_some()));
+    }
+
+    #[test]
+    fn heavier_and_nearer_shakes_the_view_more_and_far_away_nothing_does() {
+        assert!(shake(100.0, 300.0, 200.0) > shake(100.0, 300.0, 20.0));
+        assert!(shake(100.0, 300.0, 200.0) > shake(600.0, 300.0, 200.0));
+        assert_eq!(shake(16.0 * METRE, 900.0, 5000.0), 0.0);
+        assert!(shake(0.0, 1e4, 1e6) <= 0.5);
     }
 
     #[test]

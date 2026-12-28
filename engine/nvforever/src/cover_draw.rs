@@ -518,6 +518,34 @@ mod tests {
         c.round([x, -4.0, z], [0.0, -1.0, 0.0], [0.0, 1.0, 0.0], &r, true, &Settings::default()).fallen
     }
 
+    /// A sheet that is dented bends as drawn, in every attribute, and one that fell is whole
+    /// in its piece.
+    #[test]
+    fn a_dent_bends_what_is_drawn_and_a_fallen_sheet_is_one_piece() {
+        let p = parts();
+        let (v, t) = box_mesh([100.0, 4.0, 60.0]);
+        let make = Make { kind: Kind::Shelf, stuff: Stuff::SheetMetal, form: Form::Built, tough: 1.0 };
+        let mut c = Cover::new(make, Arc::new(Soup::positions(&v, &t, vec![17; t.len()])), 1.0, [0.0, 0.0, -1.0], 5).unwrap();
+        let s = Settings::default();
+        let mut hit = |dmg: f32| c.blow([20.0, -4.0, 0.0], [0.0, -1.0, 0.0], [0.0, 1.0, 0.0], dmg, false, &s);
+        let d = hit(20.0);
+        assert!(d.drawn && !d.open);
+        let before = cut(&p, None, &c.look(&s), &[]);
+        let bent = before.holed[0].clone();
+        assert_eq!(bent.stride, p.soups[0].stride);
+        let deep = |m: &Soup, x: f32| ray_all(m, [x, -100.0, 0.0], [0.0, 1.0, 0.0], 200.0)[0] - 96.0;
+        assert!(deep(&bent, 20.0) > 1.5 && deep(&bent, -60.0).abs() < 0.01, "{}", deep(&bent, 20.0));
+        assert!(before.meshes[0].as_ref().is_some_and(|m| m.count_vertices() > p.soups[0].vertex_count()));
+        let fell = c.blow([20.0, -4.0, 0.0], [0.0, -1.0, 0.0], [0.0, 1.0, 0.0], 70.0, false, &s).fallen;
+        assert_eq!(fell.len(), 1);
+        let look = c.piece_look(&fell[0], &s);
+        let middle = look.frame.world([0, 1, 2].map(|k| (fell[0].lo[k] + fell[0].hi[k]) * 0.5));
+        let job = PieceJob { body: 1, look, holes: c.holes().clone(), middle, scale: 1.0 };
+        let made = cut(&p, Some((before.holed, before.holes)), &c.look(&s), &[job]);
+        assert_eq!(made.meshes[0].as_ref().map(Mesh::count_vertices), Some(1), "nothing of it is left standing");
+        assert!(made.pieces[0].2[0].1.count_vertices() >= p.soups[0].vertex_count());
+    }
+
     #[test]
     fn a_mesh_goes_into_the_objects_space_and_back_with_all_it_has() {
         let (mesh, place) = board();

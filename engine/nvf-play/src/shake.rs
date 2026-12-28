@@ -140,6 +140,15 @@ pub fn felt_radius(e: &ExplosionFx, combat: Option<&fnv_combat::CombatForms>, fx
     Some(x.radius)
 }
 
+/// Something other than an explosion shakes the view (cover that comes down,
+/// `crate::cover`): how strongly (0 to 1, as it is felt where the player stands), and for
+/// how long.
+#[derive(Message, Clone, Copy, Debug)]
+pub struct ViewShake {
+    pub strong: f32,
+    pub secs: f32,
+}
+
 /// The shakes under way: strength (0 to 1), seconds left, their whole length.
 #[derive(Resource, Default)]
 struct Shakes(Vec<(f32, f32, f32)>);
@@ -175,7 +184,7 @@ fn shake(
     combat: Option<Res<Combat>>,
     sfx: Option<Res<Sfx>>,
     player: Option<Res<Player>>,
-    mut booms: MessageReader<ExplosionFx>,
+    (mut booms, mut others): (MessageReader<ExplosionFx>, MessageReader<ViewShake>),
     mut shakes: ResMut<Shakes>,
     mut cams: Query<&mut Transform, With<PlayerCamera>>,
     mut push_logged: Local<bool>,
@@ -202,6 +211,9 @@ fn shake(
             start(&mut shakes.0, p.strong, p.secs);
         }
     }
+    for o in others.read() {
+        start(&mut shakes.0, o.strong.clamp(0.0, 1.0), o.secs.max(0.0));
+    }
     if *state.get() != crate::PlayState::Playing {
         return;
     }
@@ -223,7 +235,7 @@ pub struct ShakePlugin;
 
 impl Plugin for ShakePlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<ShakeScale>().init_resource::<GoreShake>().init_resource::<Shakes>().add_message::<ExplosionFx>().add_systems(
+        app.init_resource::<ShakeScale>().init_resource::<GoreShake>().init_resource::<Shakes>().add_message::<ExplosionFx>().add_message::<ViewShake>().add_systems(
             Update,
             shake.in_set(PlaySet::Physics).after(crate::control::place_camera).after(crate::script_camera::script_camera).after(crate::free_cam::fly).after(crate::dialogue_orbit::orbit),
         );

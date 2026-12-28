@@ -41,9 +41,14 @@ Everything below is [documented] by those files unless tagged otherwise.
 - Damage lasts while the place is loaded and three in-game days after. A loaded save has
   everything whole.
 
-Counts the README's toughness table gives, at toughness 1 (our tests hold to the ones whose
-part is built): a door barricade's board, 9 mm 16 and .50 3 rounds, sledgehammer 1; a bus
-panel, sledgehammer 4 and super sledge 2.
+- Trailers, buses and wrecks come apart panel by panel along their rivet lines and dent before
+  that; shacks, ramps and shelves sheet by sheet and board by board. A part with nothing under
+  it falls; with enough of it down the rest comes down, a vehicle with its frame.
+- Deathclaws, and people with a sledge or a power fist, break through to their target.
+
+Counts the README's toughness table gives, at toughness 1 (our tests hold to them): a door
+barricade's board, 9 mm 16 and .50 3 rounds, sledgehammer 1; a bus panel, sledgehammer 4 and
+super sledge 2; a shack's wall sheet, sledgehammer 2 and super sledge 1.
 
 ## 2. The settings file
 

@@ -4809,6 +4809,28 @@ fn a_fighter_goes_to_its_post_and_faces_its_target() {
 }
 
 #[test]
+fn a_way_through_broken_cover_is_taken_straight_and_off_the_navmesh() {
+    // PostKind::Breach (breakable-cover.md §6): the navmesh of cell C ends at 11000, so a
+    // post beyond it is one no walk by the navmesh gets to.
+    use fnv_game::combat_group::{Post, PostKind};
+    let f = fixture();
+    let mut s = sim(&f, &[R_SB_NOTHING]);
+    s.run(1.0);
+    fighting(&mut s, R_SB_NOTHING, [10450.0, 11600.0, 0.0]);
+    s.game.awareness.engage.insert(FormId(R_SB_NOTHING), (100.0, 200.0));
+    let from = s.feet(R_SB_NOTHING);
+    let post = [from[0], 11350.0, 0.0];
+    s.game.awareness.tactics.posts.insert(FormId(R_SB_NOTHING), Post { at: post, kind: PostKind::Breach, run: true });
+    s.run(0.5);
+    let ev = s.events(R_SB_NOTHING);
+    assert!(ev.iter().any(|e| matches!(e, AiEvent::Post { post: PostKind::Breach, .. })), "{ev:?}");
+    assert!(!ev.iter().any(|e| matches!(e, AiEvent::NoPost { .. })), "{ev:?}");
+    s.run(1.0);
+    let at = s.feet(R_SB_NOTHING);
+    assert!(at[1] > from[1] + 100.0 && (at[0] - from[0]).abs() < 5.0, "{from:?} {at:?}");
+}
+
+#[test]
 fn a_fighter_running_to_its_post_walks_once_it_raises_its_sights() {
     // Aiming down the sights slows it to a walk (alert.rs module notes), also on a run to
     // a post already under way.

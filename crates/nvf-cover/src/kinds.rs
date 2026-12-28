@@ -24,6 +24,8 @@ pub enum Form {
     Panel,
     /// Hollow, with flat-ish sides: each side opens on its own.
     Shell,
+    /// Put together out of sheets and boards ([`crate::built`]), each with its own health.
+    Built,
     /// Solid: it loses chunks and keeps its core.
     Lump,
 }
@@ -34,7 +36,10 @@ pub enum Kind {
     Barricade,
     Wood,
     SheetMetal,
+    /// A sheet-metal shack: its deck is the ground its parts stand on.
     Shack,
+    /// Shelves and ramps.
+    Shelf,
     Rv,
     Car,
     Barrel,
@@ -95,6 +100,19 @@ fn main_material(soup: &Soup) -> u32 {
     (0..32).max_by(|&a, &b| by[a].total_cmp(&by[b])).unwrap_or(0) as u32
 }
 
+pub(crate) fn wooden(m: u32) -> bool {
+    matches!(m % 32, code::WOOD | code::HEAVY_WOOD)
+}
+
+pub(crate) fn metal(m: u32) -> bool {
+    matches!(m % 32, code::METAL | code::HOLLOW_METAL | code::SHEET_METAL | code::BARREL | code::VEHICLE_BODY | code::VEHICLE_PART_SOLID | code::VEHICLE_PART_HOLLOW)
+}
+
+/// How long a mesh is in its own units, as [`crate::cover::best_size`] has it.
+fn own_long(soup: &Soup) -> f32 {
+    crate::cover::best_size(soup, 1.0).map_or(1.0, |s| s[0])
+}
+
 /// What an object is, or why it never breaks. `path`: its model's archive path in lower
 /// case; `size`: the extents of its collision in the world, in its best frame, the longest
 /// first ([`crate::cover::best_size`]).
@@ -105,7 +123,7 @@ pub fn make_of(path: &str, soup: &Soup, size: V3, s: &Settings) -> Result<Make, 
             Kind::Barricade => s.tough_barricades,
             Kind::Wood => s.tough_wood,
             Kind::SheetMetal => s.tough_sheet_metal,
-            Kind::Shack => s.tough_shacks,
+            Kind::Shack | Kind::Shelf => s.tough_shacks,
             Kind::Rv => s.tough_rvs,
             Kind::Car => s.tough_cars,
             Kind::Barrel => s.tough_barrels,
@@ -118,10 +136,19 @@ pub fn make_of(path: &str, soup: &Soup, size: V3, s: &Settings) -> Result<Make, 
     };
     // The lists first: they name things by their models.
     if any(path, &s.plank_models) {
-        return if s.planks { make(Kind::Barricade, Stuff::Wood, Form::Panel) } else { Err("switched off: [Planks] bPlanks") };
+        if !s.planks {
+            return Err("switched off: [Planks] bPlanks");
+        }
+        // By its boards, where its collision has them apart; else as one wall.
+        let boards = crate::built::slabs(soup, size[0] / own_long(soup).max(1e-3)).len();
+        return make(Kind::Barricade, Stuff::Wood, if boards >= 3 { Form::Built } else { Form::Panel });
     }
+    let shack = |kind: Kind| {
+        let stuff = if wooden(main_material(soup)) { Stuff::Wood } else { Stuff::SheetMetal };
+        if s.shacks { make(kind, stuff, Form::Built) } else { Err("switched off: [Shacks] bShacks") }
+    };
     if any(path, &s.shack_models) {
-        return Err("shacks are not built yet");
+        return shack(Kind::Shack);
     }
     if any(path, &s.chain_link_models) {
         return if s.small { make(Kind::ChainLink, Stuff::ChainLink, Form::Panel) } else { Err("switched off: [Small] bSmall") };
@@ -139,8 +166,8 @@ pub fn make_of(path: &str, soup: &Soup, size: V3, s: &Settings) -> Result<Make, 
     if any(path, &s.metal_barrel_models) {
         return boxes(s.small, Kind::Barrel, Stuff::SheetMetal);
     }
-    if any(path, &s.shelf_models) || any(path, &s.wood_shelf_models) {
-        return Err("shelves are not built yet");
+    if any(path, &s.shelf_models) || any(path, &s.wood_shelf_models) || any(path, &s.ramp_models) {
+        return shack(Kind::Shelf);
     }
     let rv = any(path, &s.rv_models);
     // (A street sign is no tree.)
@@ -164,8 +191,9 @@ pub fn make_of(path: &str, soup: &Soup, size: V3, s: &Settings) -> Result<Make, 
         }
         return make(if rv { Kind::Rv } else { Kind::Car }, Stuff::SheetMetal, Form::Shell);
     }
-    if any(path, &s.ramp_models) {
-        return if s.shacks { make(Kind::Shack, Stuff::SheetMetal, Form::Panel) } else { Err("switched off: [Shacks] bShacks") };
+    if rv {
+        // A boxcar's or a junk wall: flat, and still panel by panel.
+        return if s.rv_panels { make(Kind::Rv, Stuff::SheetMetal, Form::Built) } else { Err("switched off: vehicles") };
     }
     let crate_like = path.contains("crate") && !path.contains("container");
     let flat = thin <= 40.0 && thin <= mid * 0.6;
@@ -270,6 +298,19 @@ mod tests {
         }
         // The barricade nailed over a door is named by the list, not kept by its name.
         assert_eq!(kind(of("meshes\\x\\doorbarricade.nif", [60.0, 6.0, 90.0], 9)), Some((Kind::Barricade, Form::Panel)));
+    }
+
+    #[test]
+    fn shacks_shelves_and_barricades_go_by_their_parts() {
+        assert_eq!(kind(of("meshes\\x\\woodshackpile02.nif", [300.0, 200.0, 100.0], 17)), Some((Kind::Shack, Form::Built)));
+        assert_eq!(kind(of("meshes\\x\\metalshelving01.nif", [60.0, 20.0, 70.0], 17)), Some((Kind::Shelf, Form::Built)));
+        assert_eq!(of("meshes\\x\\shelveswooden01.nif", [60.0, 20.0, 70.0], 9).unwrap().stuff, Stuff::Wood);
+        assert_eq!(kind(of("meshes\\x\\junkwall01.nif", [160.0, 8.0, 70.0], 17)), Some((Kind::Rv, Form::Built)));
+        let soup = crate::built::tests::boxes(&[([0.0, 0.0, 20.0], [80.0, 2.0, 9.0], 0.0, 9), ([0.0, 0.0, 45.0], [80.0, 2.0, 9.0], 4.0, 9), ([0.0, 0.0, 70.0], [80.0, 2.0, 9.0], 0.0, 9)]);
+        let size = crate::cover::best_size(&soup, 1.0).unwrap();
+        assert_eq!(make_of("doorbarricade.nif", &soup, size, &Settings::default()).unwrap().form, Form::Built);
+        let off = Settings { shacks: false, ..Settings::default() };
+        assert!(make_of("woodshackpile.nif", &soup, size, &off).is_err());
     }
 
     #[test]

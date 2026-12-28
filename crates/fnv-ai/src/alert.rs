@@ -1141,9 +1141,14 @@ impl Ai {
         let sidestep = matches!(post.kind, PostKind::Dodge | PostKind::BackOff) && self.sidesteps(actor);
         let a = self.agents.get_mut(&actor).expect("listed");
         let from = a.walker.feet;
-        let point = nav.nearest(space, post.at, 256.0).map(|(_, p)| p);
+        // Through what it broke: no way of the navmesh's goes there.
+        let straight = post.kind == PostKind::Breach;
+        let point = if straight { Some(post.at) } else { nav.nearest(space, post.at, 256.0).map(|(_, p)| p) };
         (a.walker.speed, a.walk_pace) = (speed, None);
         let path = point.and_then(|p| {
+            if straight {
+                return Some(a.walker.go_straight(p));
+            }
             let path = a.walker.go_to(nav, Place { space, pos: p }, &params).ok()?;
             let length = path.length;
             let legs = path.legs.len();

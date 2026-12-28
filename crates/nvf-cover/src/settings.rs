@@ -56,6 +56,16 @@ impl Value for Vec<String> {
     }
 }
 
+/// A form ID, written in hexadecimal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Record(pub u32);
+
+impl Value for Record {
+    fn read(s: &str) -> Option<Record> {
+        u32::from_str_radix(s.trim_start_matches("0x").trim_start_matches("0X"), 16).ok().map(Record)
+    }
+}
+
 fn list(s: &str) -> Vec<String> {
     Value::read(s).unwrap_or_default()
 }
@@ -84,6 +94,13 @@ settings! {
     vehicle_openings: bool = true, "Rules" "bVehicleOpenings";
     vehicle_wipe: bool = true, "Rules" "bVehicleWipe";
     wipe_open: f32 = 0.6, "Rules" "fWipeOpen";
+    /// A vehicle is wiped out by a blast this many times over what takes a panel, on this
+    /// share of it, and once so much of its skin is gone.
+    wipe_pressure: f32 = 3.0, "Rules" "fWipePressure";
+    wipe_share: f32 = 0.6, "Rules" "fWipeShare";
+    wipe_skin_gone: f32 = 0.9, "Rules" "fWipeSkinGone";
+    /// A swing dents metal until it falls.
+    metal_dents: bool = true, "Rules" "bMetalDents";
     posts: bool = true, "Rules" "bPosts";
     wood_lumps: bool = true, "Rules" "bWoodLumps";
     wood_blast_reach: f32 = 1.5, "Rules" "fWoodBlastReach";
@@ -113,6 +130,8 @@ settings! {
     /// The inside walls of holes.
     rims: bool = true, "Look" "bRims";
     ragged: bool = true, "Look" "bRagged";
+    /// What comes down shakes the view a little.
+    collapse_shake: bool = true, "Look" "bCollapseShake";
 
     /// A line in the log for every hit.
     hits: bool = false, "Log" "bHits";
@@ -128,6 +147,12 @@ settings! {
     wood_blast_damage: f32 = 800.0, "Planks" "fBlastDamage";
     /// How fast (m/s) what is blown off leaves.
     blow_speed: f32 = 2.5, "Planks" "fBlowSpeed";
+    /// A door barricade's boards fall when no other holds them.
+    plank_collapse: bool = false, "Planks" "bCollapse";
+    /// A two-handed weapon of this damage goes on into so many boards beside, this near.
+    follow_boards: usize = 2, "Planks" "iFollowBoards";
+    follow_damage: f32 = 70.0, "Planks" "fFollowDamage";
+    follow_cm: f32 = 60.0, "Planks" "fFollowCm";
 
     rv_panels: bool = true, "RVs" "bPanels";
     rv_models: Vec<String> = list("mobilehomeasnv,camper01,car03hulkbody,ramshacklebuscover,bushulk,car01hulkbody,carstack,nv_truck,truckarmy,trucktrailer,boxcar,junkwall"), "RVs" "sModels";
@@ -136,6 +161,12 @@ settings! {
     rv_blast_damage: f32 = 2250.0, "RVs" "fBlastDamage";
     /// Broken metal's folded edge, in centimetres.
     edge_cm: f32 = 2.5, "RVs" "fEdgeCm";
+    /// A blast this strong (kPa) on a panel leaves nothing of it.
+    obliterate_kpa: f32 = 1500.0, "RVs" "fObliterateKPa";
+    /// The frame comes down in sections with the rest.
+    rv_frames: bool = true, "RVs" "bFrames";
+    /// With this share of its metal down the rest comes down (0: never).
+    rv_collapse: f32 = 0.7, "RVs" "fCollapseShare";
 
     shacks: bool = true, "Shacks" "bShacks";
     shack_models: Vec<String> = list("woodshackpile"), "Shacks" "sModels";
@@ -143,6 +174,13 @@ settings! {
     shelf_models: Vec<String> = list("metalshelving"), "Shacks" "sShelves";
     wood_shelf_models: Vec<String> = list("shelveswooden"), "Shacks" "sWoodShelves";
     sheet_health: f32 = 100.0, "Shacks" "fSheetHealth";
+    shack_board_health: f32 = 110.0, "Shacks" "fBoardHealth";
+    shack_edge_cm: f32 = 1.2, "Shacks" "fEdgeCm";
+    shack_collapse: f32 = 0.4, "Shacks" "fCollapseShare";
+    /// The deck: wood lying flat within so much of the shack's lowest.
+    ground_cm: f32 = 25.0, "Shacks" "fGroundCm";
+    /// What rests on it falls when what held it goes.
+    rest_falls: bool = true, "Shacks" "bRestFalls";
     sheet_round_mul: f32 = 0.3, "Shacks" "fSheetRoundMul";
     sheet_blast_damage: f32 = 9000.0, "Shacks" "fBlastDamage";
     max_pieces: usize = 100, "Shacks" "iMaxPieces";
@@ -155,35 +193,39 @@ settings! {
     chain_link_models: Vec<String> = list("clutter\\clfence\\"), "Small" "sChainLink";
     metal_round_mul: f32 = 0.05, "Small" "fMetalRoundMul";
     metal_blast: f32 = 300.0, "Small" "fMetalBlast";
+
+    /// Deathclaws' swings break cover.
+    claws: bool = true, "Creatures" "bClaws";
+    /// One with no way to its target comes through what breaks.
+    break_through: bool = true, "Creatures" "bBreakThrough";
+    /// So do people with a weapon that breaks cover.
+    people: bool = true, "Creatures" "bPeople";
+    people_reach: f32 = 130.0, "Creatures" "fPeopleReach";
+    claw_models: Vec<String> = list("deathclaw"), "Creatures" "sModels";
+    /// The weapon a claw counts as.
+    claw_weapon: Record = Record(0x4352), "Creatures" "iWeapon";
+    claw_reach: f32 = 220.0, "Creatures" "fReach";
+    /// Seconds no closer to its target before it swings at what is in the way.
+    stall_secs: f32 = 0.7, "Creatures" "fStallSecs";
+    swing_secs: f32 = 1.1, "Creatures" "fSwingSecs";
+    /// It comes in from this far off at most.
+    look: f32 = 2000.0, "Creatures" "fLook";
+    /// Half the width and the height it needs to get through.
+    body_half: f32 = 38.0, "Creatures" "fBodyHalf";
+    body_tall: f32 = 156.0, "Creatures" "fBodyTall";
 }
 
 /// Keys of parts that are not built yet, as `Section.key` in lower case: what they switch
 /// is missing, whatever they say.
-pub const NOT_YET: [&str; 24] = [
+pub const NOT_YET: [&str; 8] = [
     "rules.fvehiclemax",
-    "look.bcollapseshake",
     "rvs.freachcm",
-    "rules.bmetaldents",
-    "rules.bpiecesspareplayer",
     "rules.bpaintfollows",
-    "rules.fwipepressure",
-    "rules.fwipeshare",
-    "rules.fwipeskingone",
     "rules.bsheetholes",
-    "planks.bcollapse",
     "planks.bloose",
-    "planks.ifollowboards",
-    "rvs.fobliteratekpa",
     "rvs.bowngroup",
     "rvs.bpiecesmeet",
-    "rvs.bframes",
-    "rvs.fcollapseshare",
-    "shacks.brestfalls",
-    "shacks.fcollapseshare",
     "small.fmetalshare",
-    "creatures.bclaws",
-    "creatures.bbreakthrough",
-    "creatures.bpeople",
 ];
 
 impl Settings {
@@ -221,6 +263,10 @@ impl Settings {
         self.wrecked = self.wrecked.clamp(0.05, 1.0);
         self.splinter = self.splinter.clamp(1.0, 10.0);
         self.max_pieces = self.max_pieces.min(400);
+        self.follow_boards = self.follow_boards.min(20);
+        for t in [&mut self.stall_secs, &mut self.swing_secs] {
+            *t = t.clamp(0.1, 60.0);
+        }
     }
 }
 
@@ -281,6 +327,6 @@ mod tests {
 
     #[test]
     fn what_is_asked_for_and_missing_is_named() {
-        assert_eq!(asked_but_missing("[Creatures]\nbClaws=1\nbPeople=0\n[Rules]\nbMelee=1\n"), ["[Creatures] bClaws"]);
+        assert_eq!(asked_but_missing("[Rules]\nbPaintFollows=1\nbSheetHoles=0\nbMelee=1\n"), ["[Rules] bPaintFollows"]);
     }
 }

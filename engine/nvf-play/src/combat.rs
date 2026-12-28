@@ -1826,7 +1826,7 @@ pub struct Combat {
     /// script caller source actor (for `PlaceAtMe` blasts without a weapon `Cause`).
     boom: Vec<QueuedBlast>,
     /// What struck placed objects, for cover that breaks (`crate::cover`).
-    pub(crate) cover: crate::cover::Struck,
+    pub cover: crate::cover::Struck,
     /// The explosions Meltdown gives off, for the No Self Meltdown Damage tweak [design: docs/design/tweaks.md].
     meltdowns: HashSet<FormId>,
     /// The mines that went off and whose blast has not been queued for showing yet: its

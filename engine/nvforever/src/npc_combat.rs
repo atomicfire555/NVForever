@@ -593,6 +593,8 @@ impl RangedAttack {
 struct Fighter {
     target: FormId,
     arm: Arm,
+    /// Its target is within its melee reach.
+    near: bool,
     /// Seconds since it first saw its target in this fight; seconds it has fired at it.
     seen_for: f32,
     firing_for: f32,
@@ -979,9 +981,48 @@ pub struct Fighters {
     lunge_rng: u64,
     /// (fighter, target) pairs held back by the Max Targeting FOV, logged once (§17.5).
     fov_waits: std::collections::HashSet<(u32, u32)>,
+    /// Where those who break through cover go ([`crate::cover_breakers`]), set anew each
+    /// frame before the fights are worked out.
+    pub(crate) breach: HashMap<u32, V3>,
+    /// The melee blows that met no target since [`crate::cover_breakers`] last took them.
+    pub(crate) missed_blows: Vec<MissedBlow>,
     /// The player's swings seen so far (`CombatStats::swings`), and when the last began.
     player_swings: u32,
     player_swing_at: f32,
+}
+
+/// A melee fighter and its target, for [`crate::cover_breakers`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Striker {
+    pub id: u32,
+    pub target: FormId,
+    /// The melee weapon in its hands; none: its fists, or a creature's own body.
+    pub weapon: Option<FormId>,
+    pub creature: bool,
+    /// Its target is within its reach.
+    pub near: bool,
+}
+
+/// A melee blow whose target was out of reach as it landed: from the chest, that way.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct MissedBlow {
+    pub actor: u32,
+    pub from: V3,
+    pub dir: V3,
+}
+
+impl Fighters {
+    /// Everyone who fights hand to hand.
+    pub(crate) fn strikers(&self) -> impl Iterator<Item = Striker> + '_ {
+        self.fighters.iter().filter_map(|(&id, f)| {
+            let (weapon, creature) = match f.arm {
+                Arm::Melee(w) => (w, false),
+                Arm::Creature(..) => (None, true),
+                Arm::Gun(_) => return None,
+            };
+            Some(Striker { id, target: f.target, weapon, creature, near: f.near })
+        })
+    }
 }
 
 /// A co-op puppet's aim (coop.rs), drawn as a fighter's ([`Fighters::set_puppet`]).
@@ -2542,6 +2583,7 @@ pub(crate) fn fight(
                         blast_held: None,
                         urgent_posted: None,
                         target_absent_since: None,
+                        near: false,
                     },
                 );
                 // This fight's confidence modifier, not for the foolhardy; the first
@@ -2851,7 +2893,8 @@ pub(crate) fn fight(
                 _ => None,
             };
             let gun_reaches = far.map(|far| GunShot { in_range: !far, blind_for: fighter.gun_blind_for });
-            let unreachable = hides_out_of_reach(marked, gun_reaches);
+            // (One that breaks its way to it does not hide.)
+            let unreachable = hides_out_of_reach(marked, gun_reaches) && !f.breach.contains_key(&id);
             if !unreachable && fighter.reach_hide.take().is_some() {
                 f.stats.reach_again += 1;
                 if marked {
@@ -3326,7 +3369,8 @@ pub(crate) fn fight(
             if fighter.dodge.is_some() && (clock >= fighter.maneuver_until || fleeing || flinch.is_some_and(|fl| staggers(fl.at, fl.clip.clip.length(), clock))) {
                 fighter.dodge = None;
             }
-            let urgent = fighter.evade.post().or(fighter.dodge);
+            let breach = f.breach.get(&id).filter(|_| !fleeing).map(|&at| Post { at, kind: PostKind::Breach, run: true });
+            let urgent = fighter.evade.post().or(breach).or(fighter.dodge);
             match urgent {
                 Some(p) => {
                     g.awareness.tactics.posts.insert(me, p);
@@ -3952,6 +3996,7 @@ pub(crate) fn fight(
                     f.stats.melee_closest = Some(f.stats.melee_closest.map_or(away, |c| c.min(away)));
                     fighter.strike_in = (fighter.strike_in - dt).max(0.0);
                     let near = in_melee_reach(&arm, away, gap, radii, reach);
+                    fighter.near = near;
                     // The last blow's clip, once started: its blow lands at its own `Hit`
                     // key, and the next decision comes at its `a:` key (module notes).
                     if let Some(sw) = fighter.swing.as_mut() {
@@ -3980,6 +4025,7 @@ pub(crate) fn fight(
                             strike.write(ActorStrike { point: tchest, ..b });
                         } else {
                             f.stats.missed += 1;
+                            f.missed_blows.push(MissedBlow { actor: id, from: [feet[0], feet[1], feet[2] + (eyes[2] - feet[2]) * CHEST], dir: b.dir });
                         }
                     }
                     // The melee decision: block (against close combat, §14.3), attack, or
@@ -5818,6 +5864,7 @@ mod tests {
             leashed: false,
             evade: Evade::default(),
             blast_held: None,
+            near: false,
             urgent_posted: None,
             target_absent_since: None,
         };

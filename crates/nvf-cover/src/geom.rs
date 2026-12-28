@@ -100,6 +100,58 @@ impl Soup {
         Soup { stride: 3, layout: Layout::default(), verts: verts.concat(), tris: tris.to_vec(), tags }
     }
 
+    /// A mesh of the same kind with nothing in it.
+    pub fn none_of(&self) -> Soup {
+        Soup { stride: self.stride, layout: self.layout, ..Soup::default() }
+    }
+
+    /// Its triangles by the ones they hang together with, by the places of their corners.
+    pub fn connected(&self) -> Vec<Vec<u32>> {
+        let mut by: std::collections::HashMap<[i32; 3], u32> = std::collections::HashMap::new();
+        let mut up: Vec<u32> = Vec::new();
+        fn root(up: &mut [u32], mut i: u32) -> u32 {
+            while up[i as usize] != i {
+                up[i as usize] = up[up[i as usize] as usize];
+                i = up[i as usize];
+            }
+            i
+        }
+        let mut of = Vec::with_capacity(self.tris.len());
+        for t in &self.tris {
+            let ids = t.map(|i| {
+                let k = self.pos(i).map(|v| (v * 20.0).round() as i32);
+                *by.entry(k).or_insert_with(|| {
+                    up.push(up.len() as u32);
+                    up.len() as u32 - 1
+                })
+            });
+            let a = root(&mut up, ids[0]);
+            for i in &ids[1..] {
+                let b = root(&mut up, *i);
+                up[b as usize] = a;
+            }
+            of.push(ids[0]);
+        }
+        let mut at: std::collections::HashMap<u32, usize> = std::collections::HashMap::new();
+        let mut out: Vec<Vec<u32>> = Vec::new();
+        for (t, i) in of.into_iter().enumerate() {
+            let r = root(&mut up, i);
+            let k = *at.entry(r).or_insert_with(|| {
+                out.push(Vec::new());
+                out.len() - 1
+            });
+            out[k].push(t as u32);
+        }
+        out
+    }
+
+    /// Only these of its triangles, over the same vertices.
+    pub fn only(&self, tris: &[u32]) -> Soup {
+        let mut s = Soup { tris: tris.iter().map(|&t| self.tris[t as usize]).collect(), tags: tris.iter().map(|&t| self.tags[t as usize]).collect(), stride: self.stride, layout: self.layout, verts: self.verts.clone() };
+        s.compact();
+        s
+    }
+
     pub fn vertex_count(&self) -> usize {
         self.verts.len().checked_div(self.stride).unwrap_or(0)
     }
@@ -644,6 +696,8 @@ pub struct Hole {
     pub sheet: f32,
     /// How far along n from its middle the surface may lie.
     pub reach: f32,
+    /// No hole: the metal is pushed in there, `deep` at its middle.
+    pub dent: bool,
 }
 
 /// A number in 0..1 out of whole numbers, always the same one.
@@ -672,7 +726,7 @@ fn outline(h: &Hole) -> Vec<V2> {
 }
 
 /// The convex hull of points, counter-clockwise.
-fn hull(mut p: Vec<V2>) -> Vec<V2> {
+pub(crate) fn hull(mut p: Vec<V2>) -> Vec<V2> {
     p.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
     let turn = |o: V2, a: V2, b: V2| (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
     let half = |pts: &mut dyn Iterator<Item = V2>| {
@@ -696,7 +750,7 @@ fn hull(mut p: Vec<V2>) -> Vec<V2> {
 pub fn cut_hole(parts: &mut [Soup], h: &Hole) -> bool {
     let mut changed = false;
     for soup in parts.iter_mut() {
-        if let Some(s) = cut_one(soup, h) {
+        if let Some(s) = if h.dent { dented(soup, h) } else { cut_one(soup, h) } {
             *soup = s;
             changed = true;
         }
@@ -733,6 +787,221 @@ fn cut_one(soup: &Soup, h: &Hole) -> Option<Soup> {
             Some(out)
         }
         Some(deep) => crater(soup, &lines, h, poly, deep, back),
+    }
+}
+
+/// The mesh with its surface pushed in about the middle of `h`: its triangles there are made
+/// small enough to bend first. An edge is halved by its own two ends alone, so the faces on
+/// both its sides halve it alike and no crack opens.
+fn dented(soup: &Soup, h: &Hole) -> Option<Soup> {
+    let (f, r, deep) = (&h.frame, h.radius, h.deep?);
+    let within = |l: V3| l[2].abs() <= h.reach;
+    // An edge is halved while it is long for how far off the middle it is: finer and finer
+    // towards the dent, also in the middle of a big triangle no edge of which comes near.
+    let halved = |a: V3, b: V3| {
+        // The nearest the edge comes to the middle, seen along n.
+        let (a, b) = if a < b { (a, b) } else { (b, a) };
+        let e = [b[0] - a[0], b[1] - a[1]];
+        let t = (-(a[0] * e[0] + a[1] * e[1]) / (e[0] * e[0] + e[1] * e[1]).max(1e-9)).clamp(0.0, 1.0);
+        let w = a[2] + (b[2] - a[2]) * t;
+        let (off, long) = ((a[0] + e[0] * t).hypot(a[1] + e[1] * t), len(sub(a, b)));
+        long > r * 0.42 && off < r + long * 0.9 && w.abs() <= h.reach + long * 0.9
+    };
+    // Only where the surface lies in the dent's reach: not the thing's far side.
+    let faces = |l: [V3; 3]| {
+        let g = cross(sub(l[1], l[0]), sub(l[2], l[0]));
+        let at = if g[2].abs() > 1e-6 { l[0][2] + (g[0] * l[0][0] + g[1] * l[0][1]) / g[2] } else { f32::INFINITY };
+        at.abs() <= h.reach || l.iter().any(|c| within(*c) && c[0].hypot(c[1]) <= r)
+    };
+    let mut local: Vec<V3> = (0..soup.vertex_count() as u32).map(|i| f.local(soup.pos(i))).collect();
+    // Nothing of it under the dent: left as it is.
+    let under = |l: [V3; 3]| {
+        let edge = |a: V3, b: V3| {
+            let e = [b[0] - a[0], b[1] - a[1]];
+            let t = (-(a[0] * e[0] + a[1] * e[1]) / (e[0] * e[0] + e[1] * e[1]).max(1e-9)).clamp(0.0, 1.0);
+            (a[0] + e[0] * t).hypot(a[1] + e[1] * t) < r
+        };
+        let side = |a: V3, b: V3| a[0] * b[1] - a[1] * b[0];
+        let s = [side(l[0], l[1]), side(l[1], l[2]), side(l[2], l[0])];
+        faces(l) && (edge(l[0], l[1]) || edge(l[1], l[2]) || edge(l[2], l[0]) || s.iter().all(|v| *v >= 0.0) || s.iter().all(|v| *v <= 0.0))
+    };
+    if !soup.tris.iter().any(|t| under(t.map(|i| local[i as usize]))) {
+        return None;
+    }
+    let hit = |l: [V3; 3]| under(l) || halved(l[0], l[1]) || halved(l[1], l[2]) || halved(l[2], l[0]);
+    let mut out = Soup { stride: soup.stride, layout: soup.layout, verts: soup.verts.clone(), tris: Vec::with_capacity(soup.tris.len()), tags: Vec::with_capacity(soup.tris.len()) };
+    let mut work: Vec<([u32; 3], u32)> = Vec::new();
+    for (t, &tag) in soup.tris.iter().zip(&soup.tags) {
+        if hit(t.map(|i| local[i as usize])) {
+            work.push((*t, tag));
+        } else {
+            out.tris.push(*t);
+            out.tags.push(tag);
+        }
+    }
+    const MOST: usize = 6000;
+    for _ in 0..12 {
+        let mut mids: std::collections::HashMap<(u32, u32), Option<u32>> = std::collections::HashMap::new();
+        let mut next = Vec::with_capacity(work.len() * 2);
+        let mut split_any = false;
+        for (t, tag) in &work {
+            let m: [Option<u32>; 3] = std::array::from_fn(|k| {
+                let (a, b) = (t[k], t[(k + 1) % 3]);
+                *mids.entry((a.min(b), a.max(b))).or_insert_with(|| {
+                    let (la, lb) = (local[a as usize], local[b as usize]);
+                    if !halved(la, lb) {
+                        return None;
+                    }
+                    let v: Vec<f32> = out.vertex(a).iter().zip(out.vertex(b)).map(|(x, y)| (x + y) * 0.5).collect();
+                    local.push(scale(add(la, lb), 0.5));
+                    Some(out.push(&v))
+                })
+            });
+            split_any |= m.iter().any(Option::is_some);
+            let mut put = |a: u32, b: u32, c: u32| next.push(([a, b, c], *tag));
+            match m {
+                [None, None, None] => put(t[0], t[1], t[2]),
+                [Some(x), Some(y), Some(z)] => {
+                    put(t[0], x, z);
+                    put(x, t[1], y);
+                    put(z, y, t[2]);
+                    put(x, y, z);
+                }
+                _ => {
+                    // Turned so that the first side is halved and the last is not.
+                    let k = (0..3).find(|&k| m[k].is_some() && m[(k + 2) % 3].is_none()).unwrap_or(0);
+                    let (a, b, c) = (t[k], t[(k + 1) % 3], t[(k + 2) % 3]);
+                    let x = m[k].unwrap_or(a);
+                    match m[(k + 1) % 3] {
+                        Some(y) => {
+                            put(x, b, y);
+                            put(a, x, y);
+                            put(a, y, c);
+                        }
+                        None => {
+                            put(a, x, c);
+                            put(x, b, c);
+                        }
+                    }
+                }
+            }
+        }
+        work = next;
+        if !split_any || work.len() > MOST {
+            break;
+        }
+    }
+    for (t, tag) in work {
+        out.tris.push(t);
+        out.tags.push(tag);
+    }
+    let mut moved = false;
+    for (i, l) in local.iter().enumerate() {
+        let d = l[0].hypot(l[1]) / r;
+        if d >= 1.0 || !within(*l) {
+            continue;
+        }
+        moved = true;
+        let k = 1.0 - d * d;
+        // Not a clean bowl: struck metal buckles.
+        let rough = 0.8 + 0.2 * (l[1].atan2(l[0]) * 3.0 + h.seed as f32).sin() * d;
+        let (at, v) = (i * out.stride, scale(f.n, -deep * k * k * rough));
+        for a in 0..3 {
+            out.verts[at + a] += v[a];
+        }
+        let slope = 4.0 * deep * d * k / r;
+        let way = if d > 1e-4 { [l[0] / (d * r), l[1] / (d * r)] } else { [0.0; 2] };
+        let grad = f.dir([way[0] * slope, way[1] * slope, 0.0]);
+        for a in [out.layout.normal, out.layout.tangent].into_iter().flatten() {
+            let o = at + a;
+            let was = [out.verts[o], out.verts[o + 1], out.verts[o + 2]];
+            let turned = if Some(a) == out.layout.normal { sub(was, scale(grad, dot(f.n, was))) } else { sub(was, scale(f.n, dot(grad, was))) };
+            if let Some(u) = unit(turned) {
+                out.verts[o..o + 3].copy_from_slice(&u);
+            }
+        }
+    }
+    moved.then_some(out)
+}
+
+/// A box in a frame: its lowest and highest corner there.
+pub type Boxed = (Frame, V3, V3);
+
+/// Take what hangs together and lies wholly in one of the boxes out of an object's meshes,
+/// or (`keep`) return it alone: a sheet with its battens and its rivets, a board with its
+/// nails. With, by box, whether that was all of the part: most of its breadth is covered by
+/// what was taken, so nothing has to be cut out for it.
+pub fn take_boxed(parts: &[Soup], boxes: &[Boxed], keep: bool) -> (Vec<Soup>, Vec<bool>) {
+    let mut cover = vec![0.0f32; boxes.len()];
+    let out = parts
+        .iter()
+        .map(|s| {
+            if boxes.is_empty() || s.tris.is_empty() {
+                return if keep { s.none_of() } else { s.clone() };
+            }
+            let inside = |p: V3, b: &Boxed| {
+                let l = b.0.local(p);
+                (0..3).all(|k| l[k] >= b.1[k] && l[k] <= b.2[k])
+            };
+            let mut take: Vec<u32> = Vec::new();
+            let mut stay: Vec<u32> = Vec::new();
+            for c in s.connected() {
+                let first = s.pos(s.tris[c[0] as usize][0]);
+                let of = (0..boxes.len()).filter(|&k| inside(first, &boxes[k])).find(|&k| c.iter().flat_map(|&t| s.tris[t as usize]).all(|i| inside(s.pos(i), &boxes[k])));
+                let Some(k) = of else {
+                    stay.extend(c);
+                    continue;
+                };
+                for &t in &c {
+                    let [a, b, d] = s.tris[t as usize].map(|i| s.pos(i));
+                    cover[k] += dot(cross(sub(b, a), sub(d, a)), boxes[k].0.n).abs() * 0.5;
+                }
+                take.extend(c);
+            }
+            match (keep, take.is_empty()) {
+                (true, true) => s.none_of(),
+                (true, false) => s.only(&take),
+                (false, true) => s.clone(),
+                (false, false) => s.only(&stay),
+            }
+        })
+        .collect();
+    let all = boxes.iter().zip(cover).map(|(b, c)| c >= 0.4 * (b.2[0] - b.1[0]) * (b.2[1] - b.1[1])).collect();
+    (out, all)
+}
+
+/// [`cut_patches`] of one sheet or board among many, out of meshes at hand: only the
+/// triangles about it are touched.
+pub fn cut_out(parts: &mut [Soup], frame: &Frame, corners: &[V2], patches: &[Patch], depth: Depth, sheet: f32) {
+    let Depth::Slab(lo, hi) = depth else { return };
+    let (a, b) = poly_bounds(patches.iter().flat_map(|p| p.corners).map(|c| corners[c as usize]));
+    let (a, b) = ([a[0] - 1.0, a[1] - 1.0, lo], [b[0] + 1.0, b[1] + 1.0, hi]);
+    // Its box in the object's own directions, for a quick look.
+    let far: V3 = std::array::from_fn(|k| frame.u[k].abs() * (b[0] - a[0]) * 0.5 + frame.v[k].abs() * (b[1] - a[1]) * 0.5 + frame.n[k].abs() * (b[2] - a[2]) * 0.5);
+    let mid = frame.world(scale(add(a, b), 0.5));
+    for s in parts {
+        let (mut near, mut rest) = (Vec::new(), Vec::new());
+        for (i, t) in s.tris.iter().enumerate() {
+            let p = t.map(|i| s.pos(i));
+            let by = (0..3).all(|k| p.iter().any(|q| q[k] > mid[k] - far[k]) && p.iter().any(|q| q[k] < mid[k] + far[k]));
+            if by { &mut near } else { &mut rest }.push(i as u32);
+        }
+        if near.is_empty() {
+            continue;
+        }
+        let mut to: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
+        let mut part = s.none_of();
+        for &t in &near {
+            let ids = s.tris[t as usize].map(|i| *to.entry(i).or_insert_with(|| part.push(s.vertex(i))));
+            part.tris.push(ids);
+            part.tags.push(s.tags[t as usize]);
+        }
+        let cut = cut_patches(&[part], frame, corners, patches, depth, sheet, false).pop().unwrap_or_default();
+        let from = s.vertex_count() as u32;
+        (s.tris, s.tags) = (rest.iter().map(|&t| s.tris[t as usize]).collect(), rest.iter().map(|&t| s.tags[t as usize]).collect());
+        s.verts.extend_from_slice(&cut.verts);
+        s.tris.extend(cut.tris.iter().map(|t| t.map(|i| i + from)));
+        s.tags.extend_from_slice(&cut.tags);
     }
 }
 
@@ -848,22 +1117,38 @@ pub enum Depth {
     Through,
     /// The first surface met from +n and this much behind it: the skin of a hollow thing.
     Skin(f32),
+    /// What lies between two heights along n: one sheet or board among others.
+    Slab(f32, f32),
 }
 
 /// Take patches out of an object's meshes, or (`keep`) return what lies under them alone,
 /// a piece with its own edges. `sheet`: the edge shown by a sheet with no back.
 pub fn cut_patches(parts: &[Soup], frame: &Frame, corners: &[V2], patches: &[Patch], depth: Depth, sheet: f32, keep: bool) -> Vec<Soup> {
     if patches.is_empty() {
-        return if keep { parts.iter().map(|p| Soup { verts: Vec::new(), tris: Vec::new(), tags: Vec::new(), ..*p }).collect() } else { parts.to_vec() };
+        return if keep { parts.iter().map(Soup::none_of).collect() } else { parts.to_vec() };
     }
     let outline = |p: &Patch| p.corners.map(|c| corners[c as usize]);
     let (lo, hi) = poly_bounds(patches.iter().flat_map(outline));
+    if let Depth::Slab(a, b) = depth {
+        // One of many sheets: most of the object is nowhere near it.
+        let near = |s: &Soup| {
+            s.tris.iter().any(|t| {
+                let l = t.map(|i| frame.local(s.pos(i)));
+                let over = |k: usize, a: f32, b: f32| l.iter().any(|c| c[k] > a) && l.iter().any(|c| c[k] < b);
+                over(0, lo[0], hi[0]) && over(1, lo[1], hi[1]) && over(2, a, b)
+            })
+        };
+        if !parts.iter().any(near) {
+            return if keep { parts.iter().map(Soup::none_of).collect() } else { parts.to_vec() };
+        }
+    }
     let lines: Vec<Lines> = parts.iter().map(|s| Lines::new(s, frame, ([lo[0] - 1.0, lo[1] - 1.0], [hi[0] + 1.0, hi[1] + 1.0]))).collect();
     // How far each patch reaches along n: for a skin, about the first surface under it.
     let ranges: Vec<Option<(f32, f32)>> = patches
         .iter()
         .map(|p| match depth {
             Depth::Through => Some((f32::NEG_INFINITY, f32::INFINITY)),
+            Depth::Slab(a, b) => Some((a, b)),
             Depth::Skin(thick) => {
                 let c = outline(p);
                 let mid = [c.iter().map(|q| q[0]).sum::<f32>() / 4.0, c.iter().map(|q| q[1]).sum::<f32>() / 4.0];
@@ -954,7 +1239,7 @@ pub fn cut_patches(parts: &[Soup], frame: &Frame, corners: &[V2], patches: &[Pat
                 let (a, b) = (p.corners[k], p.corners[(k + 1) % 4]);
                 // Through a wall every patch asks the same of a corner; a skin's reach is
                 // its own.
-                let key = |c: u32| (c, if depth == Depth::Through { 0 } else { i as u32 });
+                let key = |c: u32| (c, if matches!(depth, Depth::Skin(_)) { i as u32 } else { 0 });
                 for c in [a, b] {
                     known.entry(key(c)).or_insert_with(|| walls.stretches(corners[c as usize]));
                 }
@@ -1044,7 +1329,7 @@ mod tests {
     fn a_hole_through_a_wall_takes_its_own_volume_and_leaves_it_closed() {
         let mut p = [wall_soup([50.0, 3.0, 40.0])];
         let v = p[0].volume();
-        let h = Hole { frame: front([4.0, -3.0, 7.0]), radius: 5.0, ragged: 1.0, seed: 9, deep: None, sheet: 0.0, reach: 20.0 };
+        let h = Hole { frame: front([4.0, -3.0, 7.0]), radius: 5.0, ragged: 1.0, seed: 9, deep: None, sheet: 0.0, reach: 20.0, dent: false };
         assert!(cut_hole(&mut p, &h));
         let gone = v - p[0].volume();
         let want = area(&outline(&h)) * 6.0;
@@ -1059,7 +1344,7 @@ mod tests {
     fn the_walls_of_a_hole_face_into_it() {
         let mut p = [wall_soup([50.0, 3.0, 40.0])];
         let before = p[0].tris.len();
-        cut_hole(&mut p, &Hole { frame: front([0.0, -3.0, 0.0]), radius: 8.0, ragged: 0.0, seed: 1, deep: None, sheet: 0.0, reach: 20.0 });
+        cut_hole(&mut p, &Hole { frame: front([0.0, -3.0, 0.0]), radius: 8.0, ragged: 0.0, seed: 1, deep: None, sheet: 0.0, reach: 20.0, dent: false });
         let s = &p[0];
         assert!(s.tris.len() > before);
         let mut seen = 0;
@@ -1081,7 +1366,7 @@ mod tests {
     fn two_holes_that_meet_leave_it_closed() {
         let mut p = [wall_soup([50.0, 3.0, 40.0])];
         for (x, seed) in [(0.0, 1), (5.0, 2), (2.0, 3)] {
-            assert!(cut_hole(&mut p, &Hole { frame: front([x, -3.0, x]), radius: 5.0, ragged: 0.6, seed, deep: None, sheet: 0.0, reach: 20.0 }));
+            assert!(cut_hole(&mut p, &Hole { frame: front([x, -3.0, x]), radius: 5.0, ragged: 0.6, seed, deep: None, sheet: 0.0, reach: 20.0, dent: false }));
         }
         assert!(len(p[0].open_area()) < 0.3, "{:?}", p[0].open_area());
         assert!(p[0].volume() < 50.0 * 3.0 * 40.0 * 8.0 - 300.0);
@@ -1091,13 +1376,13 @@ mod tests {
     fn a_crater_leaves_a_solid_closed_and_thicker_behind_than_it_is_deep() {
         let mut p = [wall_soup([50.0, 12.0, 40.0])];
         let v = p[0].volume();
-        assert!(cut_hole(&mut p, &Hole { frame: front([4.0, -12.0, 7.0]), radius: 9.0, ragged: 1.0, seed: 5, deep: Some(6.0), sheet: 0.0, reach: 30.0 }));
+        assert!(cut_hole(&mut p, &Hole { frame: front([4.0, -12.0, 7.0]), radius: 9.0, ragged: 1.0, seed: 5, deep: Some(6.0), sheet: 0.0, reach: 30.0, dent: false }));
         assert!(p[0].volume() < v - 200.0 && p[0].volume() > v - 2000.0);
         assert!(len(p[0].open_area()) < 0.05, "{:?}", p[0].open_area());
         let d = ray_all(&p[0], [4.0, -50.0, 7.0], [0.0, 1.0, 0.0], 100.0);
         assert!(d.len() == 2 && (d[0] - 44.0).abs() < 0.2, "{d:?}");
         // Asked for more than the solid has, it stops short of the back.
-        assert!(cut_hole(&mut p, &Hole { frame: front([-30.0, -12.0, 7.0]), radius: 9.0, ragged: 0.5, seed: 6, deep: Some(60.0), sheet: 0.0, reach: 30.0 }));
+        assert!(cut_hole(&mut p, &Hole { frame: front([-30.0, -12.0, 7.0]), radius: 9.0, ragged: 0.5, seed: 6, deep: Some(60.0), sheet: 0.0, reach: 30.0, dent: false }));
         assert_eq!(ray_all(&p[0], [-30.0, -50.0, 7.0], [0.0, 1.0, 0.0], 100.0).len(), 2);
     }
 
@@ -1105,7 +1390,7 @@ mod tests {
     fn a_hole_beside_the_mesh_changes_nothing() {
         let mut p = [wall_soup([50.0, 3.0, 40.0])];
         let was = p[0].clone();
-        assert!(!cut_hole(&mut p, &Hole { frame: front([400.0, -3.0, 0.0]), radius: 5.0, ragged: 1.0, seed: 9, deep: None, sheet: 0.0, reach: 20.0 }));
+        assert!(!cut_hole(&mut p, &Hole { frame: front([400.0, -3.0, 0.0]), radius: 5.0, ragged: 1.0, seed: 9, deep: None, sheet: 0.0, reach: 20.0, dent: false }));
         assert_eq!(p[0], was);
     }
 
@@ -1117,7 +1402,7 @@ mod tests {
         s.tags.truncate(keep.len());
         s.tris = keep;
         let mut p = [s];
-        cut_hole(&mut p, &Hole { frame: front([0.0, -3.0, 0.0]), radius: 8.0, ragged: 0.0, seed: 1, deep: None, sheet: 1.5, reach: 20.0 });
+        cut_hole(&mut p, &Hole { frame: front([0.0, -3.0, 0.0]), radius: 8.0, ragged: 0.0, seed: 1, deep: None, sheet: 1.5, reach: 20.0, dent: false });
         let deep = p[0].tris.iter().flatten().map(|&i| p[0].pos(i)[1]).fold(f32::NEG_INFINITY, f32::max);
         assert!((deep + 1.5).abs() < 1e-3, "{deep}");
     }

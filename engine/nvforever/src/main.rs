@@ -135,6 +135,7 @@ mod actor_feet;
 mod tumble;
 mod menu_view;
 mod cover_audit;
+mod cover_breakers;
 mod cover_draw;
 mod turret_aim;
 mod actor_jumps;
@@ -3196,6 +3197,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     .add_plugins(destroyed::DestroyedPlugin)
     // Cover that breaks, while the mod NV Destruction is installed (cover_draw.rs).
     .add_plugins(cover_draw::CoverDrawPlugin)
+    // Deathclaws and people who break through it to their target (cover_breakers.rs).
+    .add_plugins(cover_breakers::CoverBreakersPlugin)
     .add_plugins(view_hold::ViewHoldPlugin)
     // The full-detail scenery ring (#2701), off unless the settings or --graphics-only turn
     // it on: draw-only cells beyond the loaded ones (full_detail.rs).

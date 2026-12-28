@@ -926,6 +926,19 @@ impl Walker {
         Ok(&self.follower.as_ref().expect("just set").path)
     }
 
+    /// Start straight for `to`, whatever the navmesh says of the way: for a gap that was
+    /// broken into cover, which it knows nothing of. The body's collision still holds it.
+    /// How long the way is.
+    pub fn go_straight(&mut self, to: [f32; 3]) -> f32 {
+        let length = hdist(self.feet, to);
+        let leg = Leg { space: self.space, points: vec![self.feet, to], corridor: Vec::new(), door: None, door_stops: Vec::new(), hops: Vec::new() };
+        self.sidestep = false;
+        self.reach_for = None;
+        self.trip = None;
+        self.follower = Some(Follower::new(Path { legs: vec![leg], length, expanded: 0, start_snap: 0.0, goal_snap: 0.0 }));
+        length
+    }
+
     /// `old` said [`Steer::OffPath`] with the feet at `feet`: the follower of a new path
     /// from there to the place asked for, or `None` when the height is waived and the
     /// walk ends as if it fitted (no tries left, no such path, a path through a door, a

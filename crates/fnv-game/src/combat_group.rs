@@ -99,6 +99,9 @@ pub enum PostKind {
     Withdraw,
     /// A run out of a live grenade's blast (§17.7).
     Evade,
+    /// Straight at cover that breaks, or through the gap made in it, off the navmesh
+    /// (docs/design/breakable-cover.md §6).
+    Breach,
 }
 
 impl PostKind {
@@ -117,6 +120,7 @@ impl PostKind {
             PostKind::Hide => "a hiding place from a target out of reach",
             PostKind::Withdraw => "a move away from a target out of reach",
             PostKind::Evade => "a run from a grenade",
+            PostKind::Breach => "a way through what it breaks",
         }
     }
 }

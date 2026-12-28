@@ -6,11 +6,15 @@
 //! - [`geom`]: cutting triangle meshes (drawn and collision alike).
 //! - [`settings`]: the mod's settings file.
 //! - [`tables`]: how hard rounds and blasts hit: the mod's tables, and an estimate.
+//! - [`built`]: the sheets and boards a thing is put together of.
 //! - [`kinds`]: what breaks, and as what.
-//! - [`cover`]: one object, what is left of it and what a hit does.
+//! - [`cover`]: one object, what is left of it and what a hit does; `plates`: the same for
+//!   one of many parts, each with its health, that hold each other up.
 
+pub mod built;
 pub mod cover;
 pub mod geom;
 pub mod kinds;
+pub(crate) mod plates;
 pub mod settings;
 pub mod tables;
