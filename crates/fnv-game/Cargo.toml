@@ -62,6 +62,11 @@ path = "tests/anim_sound_visibility.rs"
 name = "extender_registry"
 path = "tests/extender_registry.rs"
 
+# The same for the game's own commands without a number (the mod scanner's).
+[[test]]
+name = "unnumbered_commands"
+path = "tests/unnumbered_commands.rs"
+
 # Change process-wide state (mod_files' roots, nvse_jg7's combat-music flag,
 # source_compile's mode).
 [[test]]

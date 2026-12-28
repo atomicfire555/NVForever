@@ -37,7 +37,7 @@ const FIRST_EXTENDER_OPCODE: u16 = 0x1400;
 /// pieces go in when it is built, in the frame it opens].
 const MENU_FRAMES: u32 = 3;
 /// How many names one line gives; the rest are counted.
-const NAMES: usize = 8;
+const NAMES: usize = 40;
 
 /// Whose doing a finding is (module notes).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -129,6 +129,8 @@ const DLLS: &[(&str, Dll)] = &[
     ("highresbloom", Dll::OriginalOnly),
     ("highreswaterdepth", Dll::OriginalOnly),
     ("supdatechecker", Dll::OriginalOnly),
+    ("fogculling", Dll::OriginalOnly),
+    ("fallout shader loader", Dll::OriginalOnly),
     // The editor's.
     ("zegaryhax", Dll::OriginalOnly),
 ];

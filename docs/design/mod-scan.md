@@ -28,7 +28,10 @@ Nothing is run or loaded for the scan. The engine meets every gap while it loads
   A table (`mod_scan::DLLS`) names those whose work the engine does and those that only serve the
   original program, and a name that ends in "fix" is taken for one of the latter; any other counts. One that is new to the table therefore counts until it is added.
 - **Script commands** the plugins' scripts use, read once on a thread of its own when the scripts are
-  ready. A command the function table names and nothing answers is NVForever's. A command no table
+  ready. A command the function table names and nothing answers is NVForever's. What answers is held
+  by three lists: the numbered functions, the extender registry, and the game's own commands that have
+  no number in the catalogue and run by name (`crates/fnv-game/data/unnumbered_commands.txt`; the test
+  `unnumbered_commands` runs every one and keeps the list to what runs). A command no table
   names is judged by the bytes the author's compiler made of the same script: an opcode no table has
   there means that compiler knew a command NVForever does not (certain); bytes that do not read in
   full mean it may have (can't tell); bytes that read whole mean it knew none either (the mod's own).

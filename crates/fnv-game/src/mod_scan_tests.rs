@@ -54,10 +54,10 @@ fn report_of(data: &GameData) -> Report {
 
 #[test]
 fn a_dll_counts_unless_something_here_stands_for_it() {
-    let s = Scan::new(["XRayThing.dll", "jip_nvse.dll", "JIP_NVSE.DLL", "NVTF.dll", "Some Lag Fix.dll", "DiagonalNPC.dll", "NVTF.ini", "XRayThing.pdb"].map(String::from));
+    let s = Scan::new(["XRayThing.dll", "jip_nvse.dll", "JIP_NVSE.DLL", "NVTF.dll", "Some Lag Fix.dll", "FogCulling.dll", "DiagonalNPC.dll", "NVTF.ini", "XRayThing.pdb"].map(String::from));
     let r = s.report(None);
     assert_eq!(r.built_in, ["jip_nvse.dll"]);
-    assert_eq!(r.original_only, ["NVTF.dll", "Some Lag Fix.dll"]);
+    assert_eq!(r.original_only, ["FogCulling.dll", "NVTF.dll", "Some Lag Fix.dll"]);
     assert_eq!(
         texts(&r, Cause::NvForever),
         [
@@ -121,6 +121,18 @@ fn a_known_command_nothing_answers_is_found_before_it_runs() {
     let found = texts(&r, Cause::NvForever);
     assert_eq!(found.len(), 1, "{r:?}");
     assert!(found[0].to_lowercase().contains("disableallactors"), "{found:?}");
+}
+
+#[test]
+fn a_command_that_runs_by_name_alone_is_no_gap() {
+    // The game's own, without a number in the catalogue: the machine or its host has them.
+    let source = "if eval (Sin 30 + Cos 30 + Tan 30 + Log 2) > 1\nKillAllActors\nendif\nif eval Player.GetIsFormType \"ACTI\"\nendif";
+    let data = build(&[scpt(0x0100_0901, "Calls", vec![], source)], &[]);
+    assert!(data.source_units.iter().all(|u| u.error.is_none()), "{:?}", data.source_units);
+    let calls: usize = data.units.iter().filter_map(|c| callees(&c.program).ok()).map(|(c, _)| c.len()).sum();
+    assert!(calls >= 5, "the script's calls are seen: {calls}");
+    let r = report_of(&data);
+    assert!(r.findings.is_empty(), "{r:?}");
 }
 
 #[test]

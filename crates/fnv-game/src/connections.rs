@@ -98,8 +98,8 @@ pub fn opcode_status(table: &FunctionTable, opcode: u16) -> (Status, Option<&'st
 /// The status of a call by `name` (any case), as [`opcode_status`] gives one by number:
 /// the extender registry ([`crate::ext_state::nvse::extender_registry`]) first, as `Game::ext_call`
 /// dispatches by name, then the game's and the console's registries by catalogue name or
-/// alias ([`crate::functions::lookup_alias`]). A catalogue name neither answers is
-/// `Unhandled`; a name the catalogue does not know is `Unknown`. The reason names what
+/// alias ([`crate::functions::lookup_alias`]), then the game's commands that only a name
+/// reaches ([`unnumbered_commands`]). A catalogue name none of them answers is `Unhandled`; a name the catalogue does not know is `Unknown`. The reason names what
 /// handles a registered name.
 pub fn name_status(table: &FunctionTable, name: &str) -> (Status, Option<String>) {
     use crate::functions::{lookup, lookup_alias, lookup_console, Kind};
@@ -120,9 +120,18 @@ pub fn name_status(table: &FunctionTable, name: &str) -> (Status, Option<String>
         Some(Kind::NoOp(why)) => (Status::NoOp, Some((*why).to_string())),
         Some(Kind::Stub(why)) => (Status::Stub, Some((*why).to_string())),
         Some(Kind::CodeMod { .. }) => (Status::Unhandled, None),
+        None if unnumbered_commands().any(|n| n == lower) => (Status::Registered, Some("by name".into())),
         None if table.by_name(&lower).is_some() || table.unnumbered.contains_key(&lower) => (Status::Unhandled, None),
         None => (Status::Unknown, None),
     }
+}
+
+/// The game's own commands without a number in the catalogue that the script machine or its
+/// host answers by name (Sin, GetIsFormType), lower case, in order. The extender registry
+/// leaves them out: it holds the extender's family alone. The test `unnumbered_commands` runs
+/// every such name and fails when the list and what answers differ [fork only].
+pub fn unnumbered_commands() -> impl Iterator<Item = &'static str> {
+    include_str!("../data/unnumbered_commands.txt").lines().filter(|l| !l.is_empty() && !l.starts_with('#'))
 }
 
 #[derive(Debug, Serialize)]
@@ -239,6 +248,11 @@ mod tests {
         // A catalogue name no registry handles.
         assert!(table.unnumbered.contains_key("disableallactors"));
         assert_eq!(name_status(&table, "DisableAllActors"), (Status::Unhandled, None));
+        // The game's own, answered by name: in the machine, in the host.
+        for n in ["Sin", "Log", "GetIsFormType", "SetDefaultOpen", "GetVATSLeftAreaFree"] {
+            assert_eq!(name_status(&table, n), (Status::Registered, Some("by name".into())), "{n}");
+        }
+        assert_eq!(name_status(&table, "ToggleDemigodMode"), (Status::Unhandled, None));
         // A numbered catalogue name no registry handles.
         assert!(table.by_name("CenterOnCell").is_some());
         assert_eq!(name_status(&table, "CenterOnCell"), (Status::Unhandled, None));
