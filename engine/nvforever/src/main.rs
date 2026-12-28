@@ -108,6 +108,9 @@ mod vegas_ray_mirror;
 mod vegas_ray_shade;
 mod vegas_rays;
 mod vegas_menu;
+mod mod_scan_menu;
+#[cfg(test)]
+mod tool_picture;
 mod vegas_overlap;
 mod vegas_particles;
 mod vegas_screen;
@@ -2053,6 +2056,16 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     };
     pre_window.plugins = t0.elapsed().as_secs_f64();
     args.plugins = opened.plugins.iter().map(|p| p.name.clone()).collect();
+    // The mod scanner's (nvf_play::mod_scan): the mods' folders, for their names, and the
+    // plugins nobody could read.
+    nvf_play::mod_scan::note_mods(
+        match &mo2 {
+            Some(l) => l.mod_roots(),
+            None if mo2_start => fnv_install::mo2::Layout::current().map(|l| l.mod_roots()).unwrap_or_default(),
+            None => launcher_layers.clone(),
+        },
+        opened.left_out.iter().filter(|l| l.why == nvf_play::pause::left_out_notice::Why::Unreadable).map(|l| l.plugin.clone()).collect(),
+    );
     // The plugins left out, told to the player over the main menu (left_out.rs, #9500).
     let left_out_notice = left_out::notice(
         left_out::Run {
@@ -3785,7 +3798,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         // Panels of live in-game tools (#5831); idle until a tool opens one.
         app.add_plugins(tool_panel::ToolPanelPlugin);
         // The visual preset editor (#5831) on that panel; closed until its binding.
-        app.add_plugins((preset_editor::PresetEditorPlugin, vegas_menu::VegasMenuPlugin));
+        app.add_plugins((preset_editor::PresetEditorPlugin, vegas_menu::VegasMenuPlugin, mod_scan_menu::ModScanMenuPlugin));
         register_codemod_devtools(&mut app, dev_cfg);
     }
 

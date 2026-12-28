@@ -28,14 +28,14 @@ pub enum Status {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-enum Callee {
+pub(crate) enum Callee {
     Opcode(u16),
     Name(String),
 }
 
 /// Inspect the serialized IR, including nested expression calls. An unread bytecode
 /// statement is counted separately, never inferred to be a supported call.
-fn callees(program: &Program) -> Result<(BTreeMap<Callee, usize>, usize), String> {
+pub(crate) fn callees(program: &Program) -> Result<(BTreeMap<Callee, usize>, usize), String> {
     fn walk(v: &serde_json::Value, out: &mut BTreeMap<Callee, usize>, unread: &mut usize, sites: &mut usize) -> Result<(), String> {
         use serde_json::Value;
         match v {

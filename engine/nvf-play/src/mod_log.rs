@@ -208,14 +208,8 @@ impl ModLog {
     }
 }
 
-/// The game keeps what scripts ask about plugins from here on.
-pub fn keep_questions(game: &mut fnv_game::Game<'_>) {
-    game.plugin_questions.get_or_insert_with(Default::default);
-}
-
 /// The run's start, once the scripts are ready: the start lines go to the log.
-pub fn start(game: &mut fnv_game::Game<'_>) -> ModLog {
-    keep_questions(game);
+pub fn start(game: &fnv_game::Game<'_>) -> ModLog {
     let data = game.data;
     let keys: Vec<(String, bool)> = data.units.iter().map(|c| (c.key(), c.raw > 0)).collect();
     info!("mods: test aid {ENV}: how the load order's mods loaded and what their scripts met");
@@ -225,11 +219,11 @@ pub fn start(game: &mut fnv_game::Game<'_>) -> ModLog {
     ModLog::default()
 }
 
-/// A frame's events and the questions asked since the last call.
-pub fn frame(log: &mut ModLog, game: &mut fnv_game::Game<'_>, events: &[Event]) {
-    for q in game.plugin_questions.as_mut().map(|q| q.take()).unwrap_or_default() {
+/// A frame's events and the questions asked since the last call (`ModScan::questions`).
+pub fn frame(log: &mut ModLog, asked: &[Question], events: &[Event]) {
+    for q in asked {
         let absent = q.absent();
-        let line = log.question(&q);
+        let line = log.question(q);
         if absent {
             warn!("mods: {line}");
         } else {
@@ -349,8 +343,8 @@ pub fn mcm_list_line(ui: &fnv_ui::Ui) -> Option<String> {
 
 /// A frame under the pause menu's Mods page: the questions asked there, and MCM's list
 /// when it changed.
-pub fn mods_page(log: &mut ModLog, game: &mut fnv_game::Game<'_>) {
-    frame(log, game, &[]);
+pub fn mods_page(log: &mut ModLog, asked: &[Question], game: &fnv_game::Game<'_>) {
+    frame(log, asked, &[]);
     if let Some(line) = mcm_list_line(&game.ui_tree).filter(|l| *l != log.mcm_list) {
         info!("mods: {line}");
         log.mcm_list = line;
@@ -358,8 +352,8 @@ pub fn mods_page(log: &mut ModLog, game: &mut fnv_game::Game<'_>) {
 }
 
 /// At exit: what is left to say, then the counts.
-pub fn finish(log: &mut ModLog, game: &mut fnv_game::Game<'_>) {
-    frame(log, game, &[]);
+pub fn finish(log: &mut ModLog, asked: &[Question]) {
+    frame(log, asked, &[]);
     for line in log.final_lines() {
         info!("mods: {line}");
     }
@@ -377,6 +371,7 @@ mod tests {
             error: error.map(|(line, kind)| SourceError { line, kind, detail: "set x to Secret".to_string() }),
             unknown_functions: functions.iter().map(|s| s.to_string()).collect(),
             unknown_enums: enums.iter().map(|s| s.to_string()).collect(),
+            bytes: Default::default(),
         }
     }
 

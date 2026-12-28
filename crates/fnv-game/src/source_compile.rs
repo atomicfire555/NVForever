@@ -202,6 +202,9 @@ pub struct SourceUnit {
     pub unknown_functions: Vec<String>,
     /// The enumeration names the table lacks (`kind: name`), each once.
     pub unknown_enums: Vec<String>,
+    /// How the bytes it came with read, for a unit with an error or unknown functions (the
+    /// default for the others): `crate::mod_scan` tells a gap of ours from a slip in the text.
+    pub bytes: crate::mod_scan::BytesRead,
 }
 
 /// The names a compile's warnings of `kind` carry, each once, in order.
@@ -332,7 +335,7 @@ fn index_units(lo: &LoadOrder<'_>, schema: &Schema) -> Vec<ScriptUnit> {
 
 /// Put [`compile_picked`]'s results in, in place. Units whose source does not compile keep
 /// their bytes (noted in `issues`). Returns what became of each unit, in list order.
-pub(crate) fn apply(units: &mut [Compiled], recompiled: Recompiled, issues: &mut Issues) -> Vec<SourceUnit> {
+pub(crate) fn apply(units: &mut [Compiled], recompiled: Recompiled, table: &FunctionTable, issues: &mut Issues) -> Vec<SourceUnit> {
     let mut out = Vec::with_capacity(recompiled.0.len());
     for Made { at, result: r, unknown_functions, unknown_enums } in recompiled.0 {
         let c = &mut units[at];
@@ -340,6 +343,11 @@ pub(crate) fn apply(units: &mut [Compiled], recompiled: Recompiled, issues: &mut
         for name in &unknown_functions {
             issues.note("script_calls_unknown_function", || format!("{key}: {name}"));
         }
+        let bytes = if r.is_err() || !unknown_functions.is_empty() {
+            crate::mod_scan::BytesRead::of(&c.program, c.raw, c.unit.bytes.is_empty(), table)
+        } else {
+            Default::default()
+        };
         let error = match r {
             // The seed keeps every existing index; names the lists lacked come after them.
             Ok((bytes, program, raw, refs, variables)) => {
@@ -356,7 +364,7 @@ pub(crate) fn apply(units: &mut [Compiled], recompiled: Recompiled, issues: &mut
                 Some(e)
             }
         };
-        out.push(SourceUnit { key, plugin, error, unknown_functions, unknown_enums });
+        out.push(SourceUnit { key, plugin, error, unknown_functions, unknown_enums, bytes });
     }
     out
 }
@@ -380,7 +388,7 @@ mod tests {
     use super::*;
 
     fn unit(key: &str, names: &[&str]) -> SourceUnit {
-        SourceUnit { key: key.into(), plugin: "Mod.esp".into(), error: None, unknown_functions: names.iter().map(|n| n.to_string()).collect(), unknown_enums: Vec::new() }
+        SourceUnit { key: key.into(), plugin: "Mod.esp".into(), error: None, unknown_functions: names.iter().map(|n| n.to_string()).collect(), unknown_enums: Vec::new(), bytes: Default::default() }
     }
 
     #[test]

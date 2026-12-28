@@ -195,6 +195,7 @@ pub mod poker_tables;
 pub mod menu;
 pub mod menu_shapes;
 pub mod mod_log;
+pub mod mod_scan;
 pub mod gas_traps;
 pub mod grass_fire;
 pub mod mines;
