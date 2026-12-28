@@ -332,7 +332,7 @@ pub(crate) fn follow(
     time: Res<Time<Virtual>>,
     graphics: Res<Graphics>,
     control: Option<Res<nvf_play::control::PlayerControl>>,
-    mut frame: Option<ResMut<VegasFrame>>,
+    (mut frame, frontier): (Option<ResMut<VegasFrame>>, Option<Res<crate::frontier_weather::FrontierWeather>>),
     smoke: Option<Res<crate::vegas_smoke::GunSmoke>>,
     points: Query<(&GlobalTransform, &PointLight, Option<&InheritedVisibility>)>,
     mut cams: Query<(&GlobalTransform, &Projection, &Camera, &mut VegasScreen), With<FlyCam>>,
@@ -357,7 +357,7 @@ pub(crate) fn follow(
     let snow = if outdoors && graphics.vegas_snow { forced(P::SnowForce, share(&sky, |w| w.classification & SNOW != 0)) } else { 0.0 };
     let rain = frame.as_deref().map_or(0.0, |f| f.wet.z);
     // Drops and flakes in the world itself take the place of these (vegas_drops.rs).
-    let (rain, snow) = if P::FallOn.on() { (0.0, 0.0) } else { (rain, if crate::vegas_drops::flakes(graphics.vegas_snow) { 0.0 } else { snow }) };
+    let (rain, snow) = if P::FallOn.on() || frontier.is_some_and(|f| f.now().is_some()) { (0.0, 0.0) } else { (rain, if crate::vegas_drops::flakes(graphics.vegas_snow) { 0.0 } else { snow }) };
 
     // The mean of this turn and the two before, as texels of the picture.
     let (yaw, pitch, _) = rotation.to_euler(EulerRot::YXZ);

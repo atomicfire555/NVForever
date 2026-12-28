@@ -91,6 +91,7 @@ mod vegas_blood;
 mod vegas_cloth;
 mod vegas_clouds;
 mod vegas_coats;
+mod frontier_weather;
 mod vegas_drops;
 mod vegas_finish;
 mod vegas_first;

@@ -236,7 +236,7 @@ fn follow(
     mut phys: Option<ResMut<PhysState>>,
     graphics: Res<crate::graphics::Graphics>,
     code_mods: Res<bevy::render::globals::SurfaceWeather>,
-    under: Option<Res<crate::underwater::CameraSubmerged>>,
+    (under, frontier): (Option<Res<crate::underwater::CameraSubmerged>>, Option<Res<crate::frontier_weather::FrontierWeather>>),
     mut st: Local<State>,
     mut out: ResMut<VegasFrame>,
 ) {
@@ -303,9 +303,9 @@ fn follow(
         st.drifts = Drifts::default();
         out.marks[7] = Vec4::ZERO;
     }
-    // (Vegas Shaders' shade under roofs reads the cover too.)
+    // (Vegas Shaders' shade under roofs reads the cover too, and so do The Frontier's snow and rain.)
     let roofs = P::RoofOn.on();
-    if !(roofs || wet || snowing || st.snow > 0.0 || st.drifts.most > 0.0) {
+    if !(roofs || wet || snowing || frontier.is_some_and(|f| f.now().is_some()) || st.snow > 0.0 || st.drifts.most > 0.0) {
         return;
     }
     if let (Some(p), Some(phys)) = (player.as_deref(), phys.as_deref_mut()) {

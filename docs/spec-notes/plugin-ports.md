@@ -42,10 +42,32 @@ Terrain and Town RT16 change the original's renderer.
 
 **The Frontier** (`TheFrontier.dll`, `frontier_tweaks.dll`). No page tells what the two do.
 
+- **Falling snow and rain** (nvforever `frontier_weather.rs`, drawn by `vegas_drops.rs`), our own work
+  and not a port: written from the sources below, by a session that opened neither DLL, no note on
+  them and no earlier try at this, and was told of the DLL only that the snow, the rain and their
+  sounds are its work.
+  - The mod's page lists "Snow, rain, mist and fog." [documented: Nexus Mods `newvegas/mods/68009`,
+    read 2026-12-28]. Snow can fall anywhere in The Frontier but not all the time; rain falls round
+    Bright Town's ruins, maybe elsewhere too [observed: the fork's owner, who played it, by word,
+    2026-12-28].
+  - Which weathers: those that `The Frontier.esm` itself brings [observed: the file's name in the
+    owner's NVForever log of 2026-12-27] and classifies Snow or Rainy in WTHR DATA (world.md §6)
+    [hypothesis: that the mod sets those classes; nobody has read its records here]. Only when it
+    classifies none so, a word for snow or rain in a weather's editor ID or precipitation model
+    counts [hypothesis]. When neither is there nothing falls, and the log lists the weathers with
+    their class, model and number of sounds ("the Frontier's weather: none of its ...").
+  - When and where follow from that: the climate's and the regions' weather rolls and the scripts'
+    weathers, as ever. It thickens and thins over the weather's precipitation fade bytes, and over
+    four seconds at the least [design]; outdoors only.
+  - A weather whose own precipitation model is drawn keeps that instead (`weather_fx.rs`), and the
+    menu's "Without the game's rain and snow" takes it away. The look, the numbers and the flakes'
+    size are ours [design]. No file of the mod is needed or shipped.
+  - Sound: what the weather names. Rain in a weather that names none has Honest Hearts' rain loop
+    [design]; snow is silent.
 - `TheFrontier`: its commands `AddFrontierAchievement` and `GetIsFrontierSteamVersion` [observed: the
   mod's scripts call them] answer 0 [hypothesis, by their names]; there is no Steam achievement to
-  give. The rest of it is not built: what is known of it can only be read out of the DLL, and that
-  is no source here (LEGAL.md, "Other mods' public files").
+  give. What else the DLL may do is not known here, and it is no source (LEGAL.md, "Other mods'
+  public files").
 - `frontier_tweaks`: the file's description, as Windows shows it, says that it fixes bugs of the
   original program and makes it faster. Nothing to build.
 

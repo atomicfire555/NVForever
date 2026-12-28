@@ -137,6 +137,23 @@ pub struct WeatherFx {
     pub flashes: u32,
 }
 
+impl WeatherFx {
+    fn new(aid: Aid) -> WeatherFx {
+        WeatherFx { loops: Vec::new(), precip: None, next_flash: None, flash: None, thunder: Vec::new(), rng: SplitMix(0x7e47_4e3d_9b1f_0c25), aid, flashes: 0 }
+    }
+
+    /// For a test: nothing going on.
+    #[cfg(test)]
+    pub(crate) fn quiet() -> WeatherFx {
+        WeatherFx::new(Aid::default())
+    }
+
+    /// Whether a weather's own precipitation model is drawn now.
+    pub fn draws_a_model(&self) -> bool {
+        self.precip.as_ref().is_some_and(|(_, e)| *e != Entity::PLACEHOLDER)
+    }
+}
+
 /// The holder of the precipitation model.
 #[derive(Component)]
 struct PrecipHolder;
@@ -145,19 +162,12 @@ pub struct WeatherFxPlugin;
 
 impl Plugin for WeatherFxPlugin {
     fn build(&self, app: &mut App) {
-        app.insert_resource(WeatherFx {
-            loops: Vec::new(),
-            precip: None,
-            next_flash: None,
-            flash: None,
-            thunder: Vec::new(),
-            rng: SplitMix(0x7e47_4e3d_9b1f_0c25),
-            aid: Aid::from_env(),
-            flashes: 0,
-        })
+        app.insert_resource(WeatherFx::new(Aid::from_env()))
+        .init_resource::<crate::frontier_weather::FrontierWeather>()
         .add_systems(
             Update,
-            weather_fx
+            (weather_fx, crate::frontier_weather::follow)
+                .chain()
                 .after(crate::codemod_weather::sync_and_fold)
                 .before(crate::sky::update_sky)
                 .before(nvf_play::sfx::SfxSet)

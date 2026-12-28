@@ -1125,6 +1125,16 @@ fn valley(name: &str, on: &[&str], hour: f32, days: f32, heading: f32, pitch: f3
     sky.set_vegas_sun(on.contains(&"vegas-sun"));
     app.insert_resource(sky);
     app.init_resource::<VegasFrame>();
+    if let Some((falls, roof)) = *FALLS.lock().unwrap() {
+        app.insert_resource(crate::frontier_weather::FrontierWeather::falling(falls));
+        if roof {
+            // As vegas_weather.rs writes it: the highest thing is far over the eye, all round it.
+            let half = bevy::render::globals::RAIN_COVER_SIDE as f32 * 0.5;
+            let mut frame = VegasFrame { cover_at: Vec4::new(-half, -half, 0.0, 1.0), ..default() };
+            frame.cover.iter_mut().for_each(|c| *c = bevy::math::UVec4::MAX);
+            app.insert_resource(frame);
+        }
+    }
     own_light(&mut app);
     app.add_plugins((NifMaterialPlugin, crate::vegas_settings::VegasSettingsPlugin, crate::vegas_smoke::VegasSmokePlugin, crate::vegas_screen::VegasScreenPlugin, crate::vegas_look::VegasLookPlugin));
     app.add_plugins((
@@ -1516,4 +1526,35 @@ fn vegas_gpu_far_mountains_stand_in_the_fog() {
     eprintln!("the mountains {m0:.3} and in the fog {m1:.3}; the ridge {r0:.3} and {r1:.3}");
     assert!(light(m1) > light(m0) + 0.05, "no fog on the mountains");
     assert!(light(m1) > light(r1), "the ridge is paler than the mountains behind it");
+}
+
+/// What falls in the valley (frontier_weather.rs), and whether a roof is over it.
+static FALLS: std::sync::Mutex<Option<(crate::frontier_weather::Falls, bool)>> = std::sync::Mutex::new(None);
+
+/// The Frontier's snow and rain, with and without the Vegas Shaders look, in the open and under a roof.
+#[test]
+#[ignore = "needs a Vulkan device"]
+fn vegas_gpu_the_frontiers_snow_and_rain_fall() {
+    use crate::frontier_weather::Falls;
+    let _alone = alone();
+    let look: &[&str] = &["vegas-sun", "vegas-fog", "vegas-snow"];
+    for (name, on) in [("plain", &[][..]), ("look", look)] {
+        // (One to warm up on, not looked at.)
+        valley("frontier-warm-up", on, 11.0, 0.0, 330.0, -4.0, false);
+        let picture = |what: &str, falls| {
+            *FALLS.lock().unwrap() = falls;
+            let data = valley(&format!("frontier-{name}-{what}"), on, 11.0, 0.0, 330.0, -4.0, false);
+            *FALLS.lock().unwrap() = None;
+            data
+        };
+        let (snow, rain, roof) = (picture("snow", Some((Falls::Snow, false))), picture("rain", Some((Falls::Rain, false))), picture("under-a-roof", Some((Falls::Snow, true))));
+        // (Last: the first picture of a run was seen without its sky.)
+        let bare = picture("bare", None);
+        // The share of the picture that is not as it is without.
+        let other = |data: &[u8]| data.chunks(4).zip(bare.chunks(4)).filter(|(a, b)| (0..3).any(|i| a[i].abs_diff(b[i]) > 6)).count() as f32 / (960.0 * 540.0);
+        let [snow, rain, roof] = [&snow, &rain, &roof].map(|d| other(d));
+        eprintln!("{name}: snow on {snow:.4} of the picture, rain on {rain:.4}, under a roof {roof:.4}");
+        assert!(snow > 0.004 && snow < 0.5 && rain > 0.004 && rain < 0.5, "{name}: snow {snow}, rain {rain}");
+        assert!(roof < snow * 0.2, "{name}: {roof} under a roof");
+    }
 }

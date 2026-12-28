@@ -127,6 +127,8 @@ const DLLS: &[(&str, Dll)] = &[
     // The engine's own: the console's Tab (console.md) and the book menu (book_menu.rs).
     ("nvse_console_autocomplete", Dll::BuiltIn),
     ("bookmenurestored", Dll::BuiltIn),
+    // Its falling snow and rain (nvforever's frontier_weather.rs; plugin-ports.md).
+    ("thefrontier", Dll::BuiltIn),
     // This fork's own port (docs/design/vegas-shaders.md).
     ("vegasshaders", Dll::BuiltIn),
     // docs/settings-reference.md `npc-diagonal-movement`, off by default.

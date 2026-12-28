@@ -235,6 +235,9 @@ its own pace (`marks[450]`, `[451]`; vegas_marks.wesl `vegas_gear`).
 them draws. Rain comes with `vegas-materials`; `vegas-sandstorm`, `vegas-snow` and
 `vegas-motion-blur` are rows of their own, off by default as in Vegas Shaders, and act at once.
 
+"Drops and Flakes" (`vegas_drops.rs`) has rain and snow as single drops in the world instead. The Frontier's
+own weathers fall through it too, whatever is on here (`frontier_weather.rs`, docs/spec-notes/plugin-ports.md).
+
 Different from Vegas Shaders: the pass is after tone mapping, so the storm's glow toward the sun is
 rolled off; rain takes 0.4 of the picture behind a drop in place of the bloom picture; motion blur is one pass,
 and measured per 60th of a second, so the frame rate does not change it.

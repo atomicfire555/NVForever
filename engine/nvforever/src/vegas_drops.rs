@@ -63,6 +63,12 @@ impl Material for VegasDrops {
     }
 }
 
+/// The Frontier's snow and rain against the menu's numbers: how many times as many, how many times as
+/// large [design: its snow is known as thick; a mod exists to make it "less blinding", Nexus Mods
+/// `newvegas/mods/70887`].
+const FRONTIER_SNOW: [f32; 2] = [2.5, 1.7];
+const FRONTIER_RAIN: [f32; 2] = [1.5, 1.0];
+
 /// How many squares its mesh has.
 #[derive(Component)]
 struct Falling(u32);
@@ -82,9 +88,15 @@ pub fn flakes(row: bool) -> bool {
 }
 
 /// What falls now: how much (0 to 1), and whether it is snow. `snow`: whether the snow is on
-/// (the Graphics row).
-pub fn falling(sky: &crate::sky::SkyState, raining: f32, snow: bool) -> Option<(f32, bool)> {
-    if sky.interior.is_some() || !P::FallOn.on() && !(flakes(snow) && (P::SnowForce.on() || sky.weather.classification & 8 != 0)) {
+/// (the Graphics row). `frontier`: what The Frontier's own weather lets fall (frontier_weather.rs).
+pub fn falling(sky: &crate::sky::SkyState, raining: f32, snow: bool, frontier: Option<(f32, bool)>) -> Option<(f32, bool)> {
+    if sky.interior.is_some() {
+        return None;
+    }
+    if frontier.is_some() {
+        return frontier;
+    }
+    if !P::FallOn.on() && !(flakes(snow) && (P::SnowForce.on() || sky.weather.classification & 8 != 0)) {
         return None;
     }
     let snows = P::SnowForce.on() || sky.weather.classification & 8 != 0;
@@ -99,10 +111,12 @@ fn follow(
     frame: Option<Res<VegasFrame>>,
     under: Option<Res<crate::underwater::CameraSubmerged>>,
     graphics: Res<crate::graphics::Graphics>,
+    frontier: Option<Res<crate::frontier_weather::FrontierWeather>>,
     (mut meshes, mut materials): (ResMut<Assets<Mesh>>, ResMut<Assets<VegasDrops>>),
     drawn: Query<(Entity, &Falling, &MeshMaterial3d<VegasDrops>)>,
 ) {
-    let now = sky.as_deref().filter(|_| !under.is_some_and(|u| u.0)).and_then(|s| falling(s, frame.map_or(0.0, |f| f.wet.z), graphics.vegas_snow).map(|f| (s, f)));
+    let frontier = frontier.and_then(|f| f.now());
+    let now = sky.as_deref().filter(|_| !under.is_some_and(|u| u.0)).and_then(|s| falling(s, frame.map_or(0.0, |f| f.wet.z), graphics.vegas_snow, frontier).map(|f| (s, f)));
     let Some((sky, (much, snow))) = now else {
         for (e, ..) in &drawn {
             commands.entity(e).despawn();
@@ -114,12 +128,13 @@ fn follow(
     let blow = wind.xyz() * wind.w * if own { 170.0 * P::FlakeWind.v() } else if snow { 120.0 } else { 260.0 };
     let linear = |t: ColorType| Vec3::from(sky.color_bytes(t).map(|b| (b / 255.0).clamp(0.0, 1.0).powf(2.2)));
     let light = linear(ColorType::Ambient) + crate::vegas_sun::effects_light(sky) * 0.3 + linear(ColorType::Fog) * 0.4;
+    let [many, large] = if frontier.is_none() { [1.0; 2] } else if snow { FRONTIER_SNOW } else { FRONTIER_RAIN };
     // About as many as his grid holds at its fullest.
-    let count = if own { (28_000.0 * P::FlakeMany.v() * (P::FlakeFar.v() / 1200.0).powi(2)) as u32 } else { P::FallCount.v() as u32 };
+    let count = if own { (28_000.0 * P::FlakeMany.v() * (P::FlakeFar.v() / 1200.0).powi(2)) as u32 } else { (P::FallCount.v() * many) as u32 };
     let (look, how) = if own {
         (Vec4::new(P::FlakeFar.v(), P::FlakeSize.v(), P::FlakeSolid.v(), P::FlakeMarks.v()), Vec4::new(1.0, P::FlakeGusts.v(), 0.0, 0.0))
     } else {
-        (Vec4::new(P::FallRadius.v(), P::FallSize.v(), P::FallOpacity.v(), P::FallSplash.v()), Vec4::new(P::FallSpeed.v(), 0.0, 0.0, 0.0))
+        (Vec4::new(P::FallRadius.v(), P::FallSize.v() * large, P::FallOpacity.v(), P::FallSplash.v()), Vec4::new(P::FallSpeed.v(), 0.0, 0.0, 0.0))
     };
     if count == 0 {
         return;
