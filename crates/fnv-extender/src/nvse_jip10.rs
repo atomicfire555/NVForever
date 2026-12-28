@@ -346,7 +346,7 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
             g.ext.jip.refmaps.retain(|k, _| keep(maps, k));
             zero
         }
-        // `ClearModNVSEVars [keepArrays]` (0x275D): legacy JIP LN helper taking an
+        // `ClearModNVSEVars [keepArrays]`: legacy JIP LN helper taking an
         // optional array-preservation argument for clearing mod-owned NVSE variables
         // without touching JIP `AuxVar`s/`RefMap`s (`ClearJIPSavedData` handles those)
         // [hypothesis: no standalone GECK Wiki page exists; no JIP DLL or source

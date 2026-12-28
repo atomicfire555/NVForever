@@ -229,7 +229,9 @@ impl Lists {
             let result: Result<Entry, String> = (|| {
                 let parts = split_fields(text);
                 if !(2..=3).contains(&parts.len()) || parts.iter().any(|s| s.is_empty()) || !parts[0].to_ascii_lowercase().ends_with(".xml") {
-                    return Err("malformed include/target".into());
+                    // The line itself, so that a player's log shows what its author wrote.
+                    let shown: String = text.chars().take(160).collect();
+                    return Err(format!("malformed include/target: {shown:?}"));
                 }
                 let condition = match lines.get(i) {
                     // [design] 1-line UIO public lists (e.g. `<prefab>::<target>` with no

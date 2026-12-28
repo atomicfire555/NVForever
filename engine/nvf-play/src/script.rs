@@ -3759,6 +3759,22 @@ pub(crate) fn run_scripts(
                     if let Some(s) = samples {
                         info!("scripts: sources that do not compile, for example {s}");
                     }
+                    // Every one, with the kind of its first error: the samples above are only
+                    // the first few. No text of the script but a name it does not know.
+                    const LISTED: usize = 100;
+                    let all: Vec<String> = data
+                        .source_units
+                        .iter()
+                        .filter_map(|u| u.error.as_ref().map(|e| (u, e)))
+                        .take(LISTED)
+                        .map(|(u, e)| {
+                            let name = if e.detail.len() <= 64 && !e.detail.contains(char::is_whitespace) { e.detail.as_str() } else { "" };
+                            format!("{} line {} {} {name}", u.key, e.line, e.kind).trim_end().to_string()
+                        })
+                        .collect();
+                    if !all.is_empty() {
+                        info!("scripts: all sources that do not compile: {}", all.join("; "));
+                    }
                 }
                 // The functions mods call that NVForever has no entry for: their calls
                 // do nothing and read 0, so a mod relying on one works in part only. Named

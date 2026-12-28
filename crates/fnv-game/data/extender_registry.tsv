@@ -328,6 +328,7 @@ clearmedialocationcontrolleroverride	nvse_unlisted2	stub	Always returns 1 withou
 clearmessagequeue	nvse_hud	implemented	Zeroes the queued corner message count and note notices and latches a clear request with an event watermark so the engine queue removes shown and waiting messages while same frame messages queued after the call still show.
 clearmlcoverride	script	stub	Always returns 1 without reading arguments or changing state.
 clearmodelalttextures	nvse_unlisted2	stub	Shared fallback returns 0 without reading arguments or changing state.
+clearmodnvsevars	nvse_jip10	stub	Answers 0 and clears nothing. Arrays that nothing reaches any more are freed by themselves, so there is nothing for it to clean up; what it answers in the original is not known.
 clearquestmessagequeue	nvse_showoff4	review	Alias of ClearCinematicTextQueue: drops waiting quest lines via quest_updates_killed. On-screen line clearing is [hypothesis].
 clearraceeyes	nvse_itr1	partial	Empties the race list (generic list 1) so GetRaceEyes reads empty. The character creator still offers the loaded race eyes.
 clearradioqueue	nvse_itr1	partial	Removes every queued track and returns the count removed. The engine never plays the queue so the clear shows only through the queue size.

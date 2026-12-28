@@ -1,4 +1,4 @@
-//! Clean-room integration tests for `ClearModNVSEVars` (0x275D).
+//! Clean-room integration tests for `ClearModNVSEVars`.
 use crate::common::*;
 use fnv_esm::{LoadOrder, Plugin, Schema};
 use fnv_game::{Game, GameConfig, GameData};
