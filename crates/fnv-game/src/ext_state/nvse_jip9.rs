@@ -67,7 +67,14 @@ pub struct Jip9State {
 impl Game<'_> {
     /// The player's immortal mode (ToggleImmortalMode): 0 off, 1 Health not below 1,
     /// 2 no Health or limb damage.
+    ///
+    /// ToggleDemigodMode reads as 2 too: "Like god mode but without unlimited ammo"
+    /// [documented: GECK wiki ToggleDemigodMode; design: that nothing else of god mode
+    /// (Action Points, rads, carry weight) goes with it is not known].
     pub fn immortal_mode(&self) -> u8 {
+        if self.toggles.demigod_mode {
+            return 2;
+        }
         // Another byte value is kept and read back and holds nothing [observed: jip9
         // immortal.5; w4d_18_immortal_mode_oob: mode 3 lets DamageAV Health 10 drop
         // HP 200.0->190.0].

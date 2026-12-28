@@ -12,6 +12,7 @@ const MISC1: u32 = 0x902;
 const MISC2: u32 = 0x903;
 const CELL: u32 = 0x904;
 const CONT_REF: u32 = 0x910;
+const OTHER_REF: u32 = 0x911;
 
 #[test]
 fn getcontainerinventorycount_counts_distinct_item_kinds_like_getnumitems() {
@@ -20,7 +21,8 @@ fn getcontainerinventorycount_counts_distinct_item_kinds_like_getnumitems() {
     let m2 = record(b"MISC", 0, MISC2, &[sub(b"EDID", z("W6D9Junk")), sub(b"DATA", [5i32.to_le_bytes(), 1f32.to_le_bytes()].concat())]);
     let cell = record(b"CELL", 0, CELL, &[sub(b"EDID", z("W6D9CCell")), sub(b"DATA", vec![1])]);
     let refr = record(b"REFR", 0x400, CONT_REF, &[sub(b"EDID", z("W6D9ContRef")), sub(b"NAME", CONT.to_le_bytes().to_vec()), sub(b"DATA", vec![0; 24])]);
-    let cell_grp = [cell, group(CELL.to_le_bytes(), 6, &group(CELL.to_le_bytes(), 8, &refr))].concat();
+    let other = record(b"REFR", 0x400, OTHER_REF, &[sub(b"EDID", z("W6D9OtherRef")), sub(b"NAME", CONT.to_le_bytes().to_vec()), sub(b"DATA", vec![0; 24])]);
+    let cell_grp = [cell, group(CELL.to_le_bytes(), 6, &group(CELL.to_le_bytes(), 8, &[refr, other].concat()))].concat();
     let bytes = [tes4(), top(b"MISC", &[m1, m2].concat()), top(b"CONT", &cont), top(b"CELL", &cell_grp)].concat();
     let plugins = vec![Plugin::parse(&bytes, "W6d9Test.esm".into()).unwrap()];
     let lo = LoadOrder::new(&plugins).unwrap();
@@ -50,4 +52,13 @@ let n1 := W6D9ContRef.GetNumItems
         RunCtx::default(),
     ).unwrap();
     assert_eq!(res, XVal::Num(22.0));
+
+    // DuplicateAllItems: both hold them after [observed: w6d9_33, `dup(s=4,d=4)`].
+    let q = |g: &mut Game, body: &str| g.run_query(&format!("Begin Function {{ }}\n{body}\nEnd\n"), RunCtx::default()).unwrap();
+    q(&mut g, "W6D9ContRef.DuplicateAllItems W6D9OtherRef");
+    for (item, n) in [("W6D9Cap", 10.0), ("W6D9Junk", 5.0)] {
+        for holder in ["W6D9ContRef", "W6D9OtherRef"] {
+            assert_eq!(q(&mut g, &format!("SetFunctionValue ({holder}.GetItemCount {item})")), XVal::Num(n), "{holder} {item}");
+        }
+    }
 }

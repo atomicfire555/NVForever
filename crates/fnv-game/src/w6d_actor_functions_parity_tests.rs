@@ -248,3 +248,37 @@ fn acting_guest_special_drives_derived_carry_weight_and_max_health() {
     assert_eq!(inspect_actor_value(&g, FormId::PLAYER_REF, CARRY_WEIGHT).unwrap(), host_cw);
     assert_eq!(g.max_health(FormId::PLAYER_REF), host_hp);
 }
+
+/// The functions mods reach by name (`functions::by_name`): the two observed calls of
+/// ModFactionRank, its floor, and a level, attribute and skill copied.
+#[test]
+fn functions_without_a_number_are_called_by_name() {
+    let f = fixture();
+    let mut g = game(&f);
+    let ask = |g: &mut Game, body: &str| q(g, &format!("SetFunctionValue ({body})"));
+    q(&mut g, "CompA.ModFactionRank FacOne 2");
+    assert_eq!(ask(&mut g, "CompA.GetFactionRank FacOne"), XVal::Num(1.0), "from -1");
+    q(&mut g, "CompA.AddToFaction FacOne 0\nCompA.ModFactionRank FacOne 3");
+    assert_eq!(ask(&mut g, "CompA.GetFactionRank FacOne"), XVal::Num(3.0));
+    q(&mut g, "CompA.ModFactionRank FacOne -9");
+    assert_eq!(ask(&mut g, "CompA.GetFactionRank FacOne"), XVal::Num(0.0), "a member stays one");
+    q(&mut g, "CompB.ModFactionRank FacOne -1");
+    assert_eq!(ask(&mut g, "CompB.GetFactionRank FacOne"), XVal::Num(-1.0));
+
+    q(&mut g, "CompB.SetLevel 7\nCompB.SetAV Strength 9\nCompB.SetAV Guns 61\nCompA.DuplicateNPCStats CompB");
+    assert_eq!(ask(&mut g, "CompA.GetLevel"), XVal::Num(7.0));
+    assert_eq!(ask(&mut g, "CompA.GetAV Strength"), XVal::Num(9.0));
+    assert_eq!(ask(&mut g, "CompA.GetAV Guns"), ask(&mut g, "CompB.GetAV Guns"));
+
+    let hurt = |g: &mut Game| {
+        let health = |g: &mut Game| crate::functions::actor::actor_value(g, FormId::PLAYER_REF, crate::combat::HEALTH).unwrap();
+        let before = health(g);
+        q(g, "player.DamageAV Health 10");
+        before - health(g)
+    };
+    q(&mut g, "ToggleDemigodMode");
+    assert_eq!(hurt(&mut g), 0.0);
+    assert!(!g.toggles.god_mode, "ammunition and the rest go on");
+    q(&mut g, "ToggleDemigodMode");
+    assert_eq!(hurt(&mut g), 10.0);
+}

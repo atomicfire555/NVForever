@@ -17,6 +17,7 @@
 
 pub mod actor;
 mod ai_state;
+pub(crate) mod by_name;
 pub mod camera;
 pub mod console;
 pub mod codemod;

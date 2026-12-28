@@ -61,6 +61,9 @@ pub struct Toggles {
     pub scripts_off: bool,
     /// God mode, as `tgm` last left it (GetDebugModeState 0).
     pub god_mode: bool,
+    /// ToggleDemigodMode: the player takes no Health or limb damage, and shots still use
+    /// ammunition ([`Game::immortal_mode`]).
+    pub demigod_mode: bool,
     /// Toggles asked since the engine last looked, in order, for it to switch and report.
     pub asked: Vec<Toggle>,
 }

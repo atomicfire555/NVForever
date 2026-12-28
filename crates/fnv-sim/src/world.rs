@@ -1898,6 +1898,23 @@ impl<'a> World<'a> {
         Ok(stacks)
     }
 
+    /// Copy what [`World::transfer_all_owned`] would move, condition, mods and owner kept,
+    /// nothing worn on arrival; returns the stacks copied. The source keeps its own.
+    pub fn copy_all(&mut self, from: FormId, to: FormId) -> Result<Vec<(FormId, i32)>, SimError> {
+        self.inventory(to)?;
+        let groups: Vec<_> = self.inventory(from)?.groups().collect();
+        let groups: Vec<_> = groups.into_iter().filter(|&(i, e, n)| n > 0 && !e.live && !self.stays(from, i)).collect();
+        let mut stacks: Vec<(FormId, i32)> = Vec::new();
+        for (item, e, n) in groups {
+            self.inventory(to)?.add_extra(item, n, Extra { equipped: false, ..e });
+            match stacks.last_mut().filter(|s| s.0 == item) {
+                Some(s) => s.1 += n,
+                None => stacks.push((item, n)),
+            }
+        }
+        Ok(stacks)
+    }
+
     /// Empty an inventory except for non-playable items (and the player's quest items,
     /// [`World::stays`]), which stay as they are
     /// (equipped ones stay equipped); returns the stacks removed. [observed in game,

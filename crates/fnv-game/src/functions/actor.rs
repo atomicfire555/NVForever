@@ -92,7 +92,7 @@ fn world_special(g: &Game, actor: FormId, code: u16) -> Option<f64> {
 }
 
 /// The base value: SetActorValue's number, else the record's or the formula's.
-fn base(g: &mut Game, actor: FormId, code: u16) -> Result<f64, String> {
+pub(super) fn base(g: &mut Game, actor: FormId, code: u16) -> Result<f64, String> {
     match base_override(g, actor, code) {
         Some(v) => Ok(v),
         None => g.base_actor_value(actor, code),
@@ -974,9 +974,14 @@ fn parse_faction_and_rank(a: &Args) -> Result<(FormId, i8), String> {
 pub fn add_to_faction(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
     let (f, rank) = parse_faction_and_rank(a)?;
-    g.extra.entry(r).or_default().factions.insert(f, rank);
-    forget_factions(g, r);
+    set_reference_rank(g, r, f, rank);
     none()
+}
+
+/// The reference's own rank in the faction, its base untouched.
+pub(crate) fn set_reference_rank(g: &mut Game, r: FormId, faction: FormId, rank: i8) {
+    g.extra.entry(r).or_default().factions.insert(faction, rank);
+    forget_factions(g, r);
 }
 
 /// `SetFactionRank`: sets the calling actor's rank in the faction on both the reference
