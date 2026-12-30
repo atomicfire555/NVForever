@@ -1512,7 +1512,8 @@ mod tests {
         let refs = fnv_sim::RefTable::build(&order, &schema);
         let data = fnv_game::GameData::build(&order, &schema, fnv_script::FunctionTable::load(&functions).unwrap(), &catalogue, &refs);
         let world = fnv_sim::World::new(&forms, &refs, Default::default());
-        f(&mut fnv_game::Game::new(&data, world, Default::default()));
+        // Installs the extender's functions too, so a test here runs by itself or first.
+        f(&mut fnv_extender::new_game(&data, world, Default::default()));
     }
 
     /// A rig playing `keys` once, `at` seconds in.
