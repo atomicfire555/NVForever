@@ -213,9 +213,20 @@ pub(crate) fn udf_data_path(path: &str) -> Option<String> {
 }
 
 /// A loose Data file's bytes from the read roots on disk (NVForever's layer before the
-/// game's Data), never falling back to BSA archives.
+/// game's Data), never falling back to BSA archives. With mod folders left to the host's
+/// index ([`Roots::hosted_from`]), its loose file, which is the mods' before Data's.
 pub fn read_loose_data_file(path: &str) -> Option<Vec<u8>> {
-    roots().disk_roots_for(path).into_iter().filter_map(|root| on_disk_any_case(root, path)).find_map(|p| std::fs::read(p).ok())
+    let r = roots();
+    let on = |root: &PathBuf| on_disk_any_case(root, path).and_then(|p| std::fs::read(p).ok());
+    if !r.hosted() || !path.contains(['\\', '/']) {
+        return r.disk_roots_for(path).into_iter().find_map(on);
+    }
+    let first = r.hosted_from.unwrap_or(0);
+    r.read[..first].iter().find_map(on).or_else(|| {
+        let path = &path.replace('/', "\\");
+        let loose = r.lookup.as_ref().is_some_and(|f| f(path) == 1);
+        r.reader.as_ref().filter(|_| loose).and_then(|f| f(path))
+    }).or_else(|| r.read.last().and_then(on))
 }
 
 /// A Data file's bytes: the first read root's loose copy (NVForever's layer before the

@@ -52,7 +52,7 @@ Terrain and Town RT16 change the original's renderer.
     2026-12-28].
   - Which weathers: those that `The Frontier.esm` itself brings [observed: the file's name in the
     owner's NVForever log of 2026-12-27] and classifies Snow or Rainy in WTHR DATA (world.md §6)
-    [hypothesis: that the mod sets those classes; nobody has read its records here]. Only when it
+    [observed: it does, in 17 and 3 of its 65, 2026-12-30]. Only when it
     classifies none so, a word for snow or rain in a weather's editor ID or precipitation model
     counts [hypothesis]. When neither is there nothing falls, and the log lists the weathers with
     their class, model and number of sounds ("the Frontier's weather: none of its ...").
@@ -62,6 +62,16 @@ Terrain and Town RT16 change the original's renderer.
   - A weather whose own precipitation model is drawn keeps that instead (`weather_fx.rs`), and the
     menu's "Without the game's rain and snow" takes it away. The look, the numbers and the flakes'
     size are ours [design]. No file of the mod is needed or shipped.
+  - Its clouds: the mod paints its own on the game's flat cloud layers, the driving snow of its
+    snowy weathers among them, on a `clouds.nif` of its own [observed: the textures its weathers
+    name and the file its scripts check]. Vegas Shaders' clouds hid them [observed: the owner's
+    pictures and log, 2026-12-30]; now they leave the sky, and the shade, to the mod's in its own
+    weathers (`vegas_clouds.rs` `CloudsAside`), unless "The Frontier keeps its own" on the
+    Volumetric Clouds page is off [design].
+  - Its weather comes without its intro: the climate and the regions of its world list it, every
+    gate open from the start, and the mod's own weather quest only sets the change's length, the
+    moons and the wind [observed: its records and scripts]. Its towns' region gives light snow 40
+    times in 100, its climate snow a little more often.
   - Sound: what the weather names. Rain in a weather that names none has Honest Hearts' rain loop
     [design]; snow is silent.
 - `TheFrontier`: its commands `AddFrontierAchievement` and `GetIsFrontierSteamVersion` [observed: the

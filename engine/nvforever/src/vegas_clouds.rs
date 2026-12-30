@@ -146,6 +146,24 @@ pub fn wanted() -> bool {
     P::CloudOn.on()
 }
 
+/// Whether these clouds leave the sky to the weather's own now (The Frontier's, frontier_weather.rs).
+#[derive(Resource, Debug, Default, PartialEq, Eq)]
+pub struct CloudsAside(pub bool);
+
+/// Whether the game's flat clouds are off the picture for these.
+fn in_their_place(on: bool, flat_off: bool, aside: &CloudsAside) -> bool {
+    on && flat_off && !aside.0
+}
+
+/// Seen by every pass that asks whether these clouds are there ([`CloudsAside`]).
+fn leave_the_sky(mut aside: ResMut<CloudsAside>, sky: Option<Res<SkyState>>, frontier: Option<Res<crate::frontier_weather::FrontierWeather>>) {
+    let now = sky.zip(frontier).is_some_and(|(sky, f)| f.keeps_its_clouds(&sky));
+    if aside.0 != now {
+        info!("Vegas Shaders' clouds: {}", if now { "the sky is The Frontier's own" } else { "no longer set aside for The Frontier's own" });
+        aside.0 = now;
+    }
+}
+
 /// How a weather looks: how much of the sky is cloud, how rainy, and flat (below 0) or heaped: by
 /// its class, and by how much of the sky its own flat clouds fill where that is known (`WeatherLook`).
 /// Rain and snow never get less than their class has.
@@ -292,12 +310,12 @@ fn follow(
     (spheres, dome): (Query<(Entity, &MeshMaterial3d<CloudShow>, &Transform, &CloudSphere)>, Query<(&Mesh3d, &Transform), (With<crate::sky::SkyDome>, Without<CloudSphere>)>),
     made: Option<Res<VegasCloudPictures>>,
     (mut images, mut meshes, mut materials): (ResMut<Assets<Image>>, ResMut<Assets<Mesh>>, ResMut<Assets<CloudShow>>),
-    data: Option<Res<GameData>>,
+    (data, aside): (Option<Res<GameData>>, Res<CloudsAside>),
     (mut st, mut fills): (Local<Follow>, Local<Fills>),
 ) {
     let cam = cams.iter_mut().next();
     let outdoors = sky.as_deref().is_some_and(|s| s.interior.is_none()) && !under.is_some_and(|u| u.0);
-    let (Some(sky), Some((e, gt, Projection::Perspective(p), view, clouds)), true) = (sky.as_deref(), cam, wanted() && outdoors) else {
+    let (Some(sky), Some((e, gt, Projection::Perspective(p), view, clouds)), true) = (sky.as_deref(), cam, wanted() && outdoors && !aside.0) else {
         if !spheres.is_empty() || made.is_some() {
             for (e, ..) in &spheres {
                 commands.entity(e).despawn();
@@ -435,9 +453,9 @@ fn follow(
 /// The engine's flat cloud layers, off the picture while these clouds are on (as
 /// volumetric_clouds.rs `hide_flat_layers` does for its own, which agrees).
 #[allow(clippy::type_complexity)]
-fn hide_flat_layers(mut commands: Commands, mut hidden: Local<bool>, flat: Query<(Entity, Has<bevy::camera::visibility::RenderLayers>), With<CloudLayer>>) {
+fn hide_flat_layers(mut commands: Commands, aside: Res<CloudsAside>, mut hidden: Local<bool>, flat: Query<(Entity, Has<bevy::camera::visibility::RenderLayers>), With<CloudLayer>>) {
     use bevy::camera::visibility::RenderLayers;
-    let wanted = || wanted() && P::CloudFlat.on();
+    let wanted = || in_their_place(wanted(), P::CloudFlat.on(), &aside);
     if !wanted() && !*hidden {
         return;
     }
@@ -563,6 +581,8 @@ impl Plugin for VegasCloudsPlugin {
             ExtractComponentPlugin::<VegasClouds>::default(),
             UniformComponentPlugin::<VegasClouds>::default(),
         ))
+        .init_resource::<CloudsAside>()
+        .add_systems(Update, leave_the_sky.after(crate::frontier_weather::follow))
         .add_systems(PostUpdate, (follow, hide_flat_layers).after(bevy::transform::TransformSystems::Propagate).before(bevy::asset::AssetEventSystems));
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
         render_app
@@ -574,6 +594,25 @@ impl Plugin for VegasCloudsPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn they_leave_the_sky_to_the_frontiers_own() {
+        let hidden = |aside| in_their_place(true, true, &CloudsAside(aside));
+        assert_eq!((hidden(false), hidden(true)), (true, false));
+        // The passes hear of it, and of its end in a weather that is not the mod's.
+        let mut app = App::new();
+        app.init_resource::<CloudsAside>().add_systems(Update, leave_the_sky);
+        app.update();
+        assert!(!app.world().resource::<CloudsAside>().0, "no sky yet");
+        let mut sky = crate::sky::authored_session_sky();
+        sky.weather = Weather { form_id: 0x0500_0801, cloud_textures: [Some("sky\\MadeUp.dds".into()), None, None, None], ..default() };
+        app.insert_resource(sky).insert_resource(crate::frontier_weather::FrontierWeather::at(5));
+        app.update();
+        assert!(app.world().resource::<CloudsAside>().0);
+        app.world_mut().resource_mut::<SkyState>().weather.form_id = 0x0000_0801;
+        app.update();
+        assert!(!app.world().resource::<CloudsAside>().0);
+    }
 
     #[test]
     fn the_noise_fills_its_pictures() {

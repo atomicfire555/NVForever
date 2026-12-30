@@ -16,6 +16,10 @@
 //!   `weather_fx.rs` draws takes their place, and so does a code mod's precipitation. The Vegas
 //!   Shaders menu's "Drops and Flakes" page has their number, size and pace, and "Without the
 //!   game's rain and snow" leaves them out.
+//! - **Its clouds**: the mod paints its own on the game's flat layers, the driving snow of its
+//!   snowy weathers among them [observed: the cloud textures its records name], so Vegas Shaders'
+//!   clouds leave the sky to them in its weathers ([`FrontierWeather::keeps_its_clouds`]), unless
+//!   that is switched off on their page of the menu [design].
 //! - **Sound**: the weather's own sounds are `weather_fx.rs`'. Rain in a weather that names none
 //!   has Honest Hearts' rain loop, if that is there [design].
 
@@ -68,7 +72,7 @@ fn classed(w: &Weather) -> Option<Falls> {
 
 /// The weathers `plugin` brings (not those it changes of another's) in which something falls.
 fn read(lo: &LoadOrder, schema: &Schema, plugin: &str) -> HashMap<u32, Falls> {
-    let Some(pi) = lo.plugins.iter().position(|p| p.name.eq_ignore_ascii_case(plugin)) else { return HashMap::new() };
+    let Some(pi) = index_of(lo, plugin) else { return HashMap::new() };
     let ids = lo.records[pi].iter().filter(|r| &r.header.sig == b"WTHR").filter_map(|r| lo.to_global(pi, r.header.form_id)).filter(|id| (id >> 24) as usize == pi);
     let mut own: Vec<Weather> = ids.filter_map(|id| fnv_world::sky::weather(lo, schema, id)).collect();
     own.sort_by_key(|w| w.form_id);
@@ -104,6 +108,8 @@ fn share(w: &Weather, role: Role) -> f32 {
 pub struct FrontierWeather {
     /// The mod's weathers, once read.
     of: Option<HashMap<u32, Falls>>,
+    /// The mod's place in the load order.
+    index: Option<u8>,
     falls: Option<Falls>,
     much: f32,
     /// The rain loop, looked up once, and whether it plays.
@@ -117,6 +123,12 @@ impl FrontierWeather {
     /// How much falls (above 0, to 1), and whether it is snow.
     pub fn now(&self) -> Option<(f32, bool)> {
         self.falls.filter(|_| self.much > 0.01).map(|f| (self.much, f == Falls::Snow))
+    }
+
+    /// Whether the weather shown is one of the mod's own, with clouds of its own to show.
+    pub fn keeps_its_clouds(&self, sky: &SkyState) -> bool {
+        let w = &sky.weather;
+        P::CloudFrontier.on() && self.index.is_some_and(|i| w.form_id >> 24 == u32::from(i)) && w.cloud_textures.iter().flatten().any(|t| !t.to_ascii_lowercase().ends_with("alpha.dds"))
     }
 
     /// Whether anything can fall in the weather shown or the one fading out.
@@ -177,7 +189,8 @@ pub(crate) fn follow(
     let now = &mut *now;
     if now.of.is_none() {
         let Some(w) = world else { return };
-        now.of = Some(if lo_has(w.lo) { read(w.lo, w.schema, PLUGIN) } else { HashMap::new() });
+        now.index = index_of(w.lo, PLUGIN).and_then(|i| u8::try_from(i).ok());
+        now.of = Some(read(w.lo, w.schema, PLUGIN));
     }
     if now.of.as_ref().is_none_or(HashMap::is_empty) {
         return;
@@ -202,8 +215,8 @@ pub(crate) fn follow(
     }
 }
 
-fn lo_has(lo: &LoadOrder) -> bool {
-    lo.plugins.iter().any(|p| p.name.eq_ignore_ascii_case(PLUGIN))
+fn index_of(lo: &LoadOrder, plugin: &str) -> Option<usize> {
+    lo.plugins.iter().position(|p| p.name.eq_ignore_ascii_case(plugin))
 }
 
 #[cfg(test)]
@@ -211,6 +224,11 @@ impl FrontierWeather {
     /// For a drawing test: this falls, fully.
     pub(crate) fn falling(falls: Falls) -> Self {
         FrontierWeather { falls: Some(falls), much: 1.0, ..Default::default() }
+    }
+
+    /// For a test: the mod stands there in the load order.
+    pub(crate) fn at(index: u8) -> Self {
+        FrontierWeather { index: Some(index), ..Default::default() }
     }
 }
 
@@ -316,6 +334,20 @@ mod tests {
         sky.look.fade = 0.8;
         f.step(&sky, false, 10.0);
         assert_eq!((f.now(), f.falls), (None, None));
+    }
+
+    #[test]
+    fn its_own_weathers_keep_their_clouds() {
+        let painted = |id| Weather { cloud_textures: [Some("sky\\MadeUp.dds".into()), Some("sky\\Alpha.dds".into()), None, None], ..weather(id) };
+        let (mut f, mut sky) = state();
+        sky.weather = painted(CLEAR);
+        assert!(!f.keeps_its_clouds(&sky), "the mod is not there");
+        f.index = Some(1);
+        assert!(f.keeps_its_clouds(&sky));
+        sky.weather = painted(0x0000_0801);
+        assert!(!f.keeps_its_clouds(&sky), "the base game's");
+        sky.weather = Weather { cloud_textures: [Some("sky\\alpha.dds".into()), None, None, None], ..weather(CLEAR) };
+        assert!(!f.keeps_its_clouds(&sky), "none painted");
     }
 
     #[test]

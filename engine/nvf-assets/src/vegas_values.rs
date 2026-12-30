@@ -1585,6 +1585,7 @@ table! {
         CloudOwnMaps "FromWeatherTextures" "Cover by the weather's own clouds" [1.0] 0.0 1.0 n "";
         CloudCalm "Stable" "Steadier" [0.0] 0.0 1.0 b "For uneven frame rates and frame generation.";
         CloudFlat "HideGameClouds" "In place of the game's flat clouds" [1.0] 0.0 1.0 b "";
+        CloudFrontier "FrontierClouds" "The Frontier keeps its own" [1.0] 0.0 1.0 b "Off: these clouds in that mod's world too.";
         CloudClock "GameTime" "Move while you wait and sleep" [1.0] 0.0 1.0 b "";
         CloudShadeSide "ShadowResolution" "Detail of their shade" [256.0] 128.0 2048.0 w "";
         CloudShadeReal "PhysicalShadows" "A thick cloud takes all the sun" [0.0] 0.0 1.0 b "";

@@ -2261,13 +2261,15 @@ fn hide_flat_layers(
     mut moved: ResMut<FlatLayersMoved>,
     flat: FlatLayers,
     (cover, sky): (Option<Res<CloudCoverPublished>>, Option<Res<SkyState>>),
+    aside: Option<Res<crate::vegas_clouds::CloudsAside>>,
 ) {
+    let vegas = crate::vegas_clouds::wanted() && !aside.is_some_and(|a| a.0);
     let aux = RenderLayers::layer(FLAT_CLOUD_LAYER);
     let left_out = cover.as_deref().and_then(|c| c.0.as_ref()).map_or(&[][..], |c| c.left_out.as_slice());
     for (e, cl, layers) in &flat {
         let backdrop = !left_out.is_empty() && sky.as_deref().and_then(|s| cl.texture(s)).is_some_and(|t| left_out.iter().any(|l| l == t));
         // (Vegas Shaders' own clouds hide every layer, vegas_clouds.rs.)
-        let hide = (shown.0 && !backdrop) || crate::vegas_clouds::wanted();
+        let hide = (shown.0 && !backdrop) || vegas;
         let on_aux = layers.is_some_and(|l| *l == aux);
         if hide && !on_aux {
             commands.entity(e).insert(aux.clone());

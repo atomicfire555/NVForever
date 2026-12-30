@@ -218,11 +218,13 @@ fn follow(
     frame: Option<Res<bevy::render::globals::VegasFrame>>,
     images: Res<Assets<Image>>,
     (frames, time): (Res<FrameCount>, Res<Time>),
-    sky: Option<Res<crate::sky::SkyState>>,
+    (sky, aside): (Option<Res<crate::sky::SkyState>>, Option<Res<crate::vegas_clouds::CloudsAside>>),
     under: Option<Res<crate::underwater::CameraSubmerged>>,
     suns: Query<(&GlobalTransform, &DirectionalLight), With<crate::sky::Sun>>,
     mut cams: Query<(Entity, &GlobalTransform, &Projection, Option<&mut VegasLight>, Option<&EnvironmentMapLight>, Option<&bevy::camera::Exposure>), With<FlyCam>>,
 ) {
+    // No shade of clouds that are not there.
+    let clouds_on = P::CloudOn.on() && !aside.is_some_and(|a| a.0);
     for (e, gt, projection, light, surroundings, exposure) in &mut cams {
         let Projection::Perspective(p) = projection else { continue };
         if !wanted() {
@@ -306,7 +308,7 @@ fn follow(
             if sky.interior.is_none() && !under.as_ref().is_some_and(|u| u.0) && sun.shadow_maps_enabled {
                 let day = fnv_world::sky::day_factor(&sky.climate, sky.hour);
                 let (air, gathers) = air(day);
-                let (air, look) = wide(air, P::CloudOn.on() && P::CloudShade.v() > 0.0);
+                let (air, look) = wide(air, clouds_on && P::CloudShade.v() > 0.0);
                 now.wide = look;
                 let way: Vec3 = at.back().into();
                 let colour = crate::vegas_sun::effects_light(sky) * ours;
@@ -316,7 +318,7 @@ fn follow(
                 (now.air, now.sun, now.sun_light) = (air, way.extend(gathers), colour.extend(fade));
             }
         }
-        if let (true, Some(sky), Some((at, _))) = (P::CloudOn.on(), sky.as_deref(), suns.iter().next()) {
+        if let (true, Some(sky), Some((at, _))) = (clouds_on, sky.as_deref(), suns.iter().next()) {
             if sky.interior.is_none() && !under.as_ref().is_some_and(|u| u.0) {
                 let day = fnv_world::sky::day_factor(&sky.climate, sky.hour);
                 let way: Vec3 = at.back().into();

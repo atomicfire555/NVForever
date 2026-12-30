@@ -527,7 +527,20 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
         // jg8), "" for missing or archive-only files
         // (w6d3p2_16_md5_sha1_bsa_and_sleepwait_state)].
         "md5file" => XVal::Str(text(args, 0).and_then(|p| loose_game_file(&p)).map(|b| hex(&md5(&b))).unwrap_or_default()),
-        "sha1file" => XVal::Str(text(args, 0).and_then(|p| loose_game_file(&p)).map(|b| hex(&sha1(&b))).unwrap_or_default()),
+        "sha1file" => {
+            let path = text(args, 0).unwrap_or_default();
+            let bytes = loose_game_file(&path);
+            let sum = bytes.as_ref().map(|b| hex(&sha1(b))).unwrap_or_default();
+            // A mod checks its own files so and may warn of another's: which one it saw, once.
+            static SAID: std::sync::Mutex<std::collections::BTreeSet<String>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
+            if SAID.lock().is_ok_and(|mut said| said.len() < 64 && said.insert(format!("{path} {sum}"))) {
+                match &bytes {
+                    Some(b) => tracing::info!("SHA1File: {path}: a loose file of {} bytes, {sum}", b.len()),
+                    None => tracing::info!("SHA1File: {path}: no loose file"),
+                }
+            }
+            XVal::Str(sum)
+        }
         // `name`: an archive the game loaded, by its file name in Data, any case
         // [documented: IsBSALoaded; the host lists them, `mod_files::Roots::archives`;
         // observed: a name with `Data\` before it reads 0 (probe set jg8)].

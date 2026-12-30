@@ -1,8 +1,8 @@
 //! The text readers of paths under the game's folder (`ModFiles::read_root`) find a
 //! `Data\...` file that only a Mod Organizer 2 mod folder holds, as GetFiles, FileExists
 //! and the byte reader do (#9642): one test per kind of reader, the order of the layers,
-//! and the paths that stay refused. Made-up files in temporary folders, no game data. A
-//! test binary of its own: the roots are process-wide.
+//! the paths that stay refused, and the file hashes. Made-up files in temporary folders, no
+//! game data. A test binary of its own: the roots are process-wide.
 
 mod common;
 
@@ -257,5 +257,23 @@ fn a_path_out_of_the_folders_is_refused() {
             assert_eq!(ask(g, &format!(r#"ReadStringFromFile "{p}""#)), s(""), "{p}");
         }
         assert_eq!(ask(g, r#"ReadStringFromFile "Data\Config\in.txt""#), s("in"));
+    });
+}
+
+/// MD5File and SHA1File see the loose file the game would: a mod folder's before Data's own,
+/// NVForever's layer's before both [observed: a mod's script that checks its own model so and
+/// warns when another has taken its place].
+#[test]
+fn the_file_hashes_read_a_mod_folders_file() {
+    const ABC: &str = "A9993E364706816ABA3E25717850C26C9CD0D89D";
+    let f = Files::new("hashes");
+    f.put("mods/TestMod/meshes/made/up.nif", "abc").put("game/Data/meshes/made/up.nif", "older").put("game/Data/meshes/made/own.nif", "abc").mo2();
+    with_game(|g| {
+        assert_eq!(ask(g, r#"SHA1File "Data\meshes\made\up.nif""#), s(ABC));
+        assert_eq!(ask(g, r#"MD5File "data/Meshes/Made/UP.nif""#), s("900150983CD24FB0D6963F7D28E17F72"));
+        assert_eq!(ask(g, r#"SHA1File "Data\meshes\made\own.nif""#), s(ABC));
+        assert_eq!(ask(g, r#"SHA1File "Data\meshes\made\none.nif""#), s(""));
+        f.put("layer/meshes/made/up.nif", "newer");
+        assert_ne!(ask(g, r#"SHA1File "Data\meshes\made\up.nif""#), s(ABC), "NVForever's layer first");
     });
 }
