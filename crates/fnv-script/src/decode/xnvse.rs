@@ -14,7 +14,7 @@
 //!   [observed: §1 "The u16 after `01` counts the bytes that follow including itself";
 //!   hypothesis: `01` is the argument count, so a block of N arguments repeats the
 //!   length + expression N times];
-//! - the postfix tokens `V` `B` `R` `S` `X` `F` and the one-byte operators of §3
+//! - the postfix tokens `V` `B` `R` `S` `X` `x` `F` and the one-byte operators of §3
 //!   [observed]; an operator byte the note does not list is an error, never a guess;
 //! - `Begin Function {…}` (event 0x000D) with its parameter bytes `01`, count, then per
 //!   parameter u16 variable index + type byte, then trailing locals [observed: §4];
@@ -101,6 +101,7 @@ pub fn operator(b: u8) -> Option<XOperator> {
         0x1E => Assign(XAssign::Div),   // case 04
         0x20 => Assign(XAssign::Sub),   // cases 04, 05
         0x22 => Unary(XUnary::Unbox),   // The Frontier
+        0x25 => Unary(XUnary::Box),     // Loot Assist
         _ => return None,
     })
 }
@@ -111,6 +112,10 @@ const T_BYTE: u8 = b'B';
 const T_REF: u8 = b'R';
 const T_STR: u8 = b'S';
 const T_CALL: u8 = b'X';
+/// A call on the value before it (`(aList[i]).Fn`), its [`MEMBER`] byte right after it.
+const T_CALL_ON: u8 = b'x';
+/// Joins a value and the [`T_CALL_ON`] call after it.
+const MEMBER: u8 = 0x28;
 const T_LAMBDA: u8 = b'F';
 const T_FLOAT: u8 = b'Z';
 const T_GLOBAL: u8 = b'G';
@@ -205,8 +210,11 @@ fn expression(c: &mut Ctx<'_>, b: &[u8], base: usize, arrow_ok: bool) -> Result<
                 let s = r.take(n as usize).ok_or_else(|| short(&r))?;
                 push_node(&mut stack, at, XExpr::Str { s: fnv_util::text::decode(s) }, 1)?;
             }
-            T_CALL => {
+            T_CALL | T_CALL_ON => {
                 let on = r.u16().ok_or_else(|| short(&r))?;
+                if t == T_CALL_ON && on != 0 {
+                    return err(at, format!("a call on a value that also names reference {on}"));
+                }
                 let opcode = r.u16().ok_or_else(|| short(&r))?;
                 let n = r.u16().ok_or_else(|| short(&r))? as usize;
                 let (from, start) = (r.i, base + r.i);
@@ -245,9 +253,20 @@ fn expression(c: &mut Ctx<'_>, b: &[u8], base: usize, arrow_ok: bool) -> Result<
                         }
                     }
                 }
-                let Some((call, height)) = read else {
+                let Some((mut call, mut height)) = read else {
                     return Err(why.unwrap_or_else(|| short(&r)));
                 };
+                if t == T_CALL_ON {
+                    let at = base + r.i;
+                    if r.u8() != Some(MEMBER) {
+                        return err(at, "a call on a value without the byte that joins them");
+                    }
+                    let Some((value, depth)) = stack.pop() else { return err(at, "a call on a value with no value before it") };
+                    if let XExpr::Call { call } = &mut call {
+                        call.on = Some(Box::new(value));
+                    }
+                    height = height.max(depth + 1);
+                }
                 push_node(&mut stack, at, call, height)?;
             }
             T_LAMBDA => {

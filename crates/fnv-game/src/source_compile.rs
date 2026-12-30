@@ -374,7 +374,8 @@ pub(crate) fn apply(units: &mut [Compiled], recompiled: Recompiled, table: &Func
             issues.note("script_calls_unknown_function", || format!("{key}: {name}"));
         }
         let bytes = if r.is_err() || !unknown_functions.is_empty() {
-            crate::mod_scan::BytesRead::of(&c.program, c.raw, c.unit.bytes.is_empty(), table)
+            let why = (c.raw > 0).then(|| unread_reasons(&fnv_script::decode_unit(&c.unit, table).report.issues)).and_then(|r| r.into_iter().next());
+            crate::mod_scan::BytesRead { why: why.map(|(r, _)| r), ..crate::mod_scan::BytesRead::of(&c.program, c.raw, c.unit.bytes.is_empty(), table) }
         } else {
             Default::default()
         };

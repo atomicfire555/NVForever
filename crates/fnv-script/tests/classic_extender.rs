@@ -377,3 +377,19 @@ fn project_ui_tile_classic_0x2925_decodes_dispatches_handles_null_ref_and_reject
     assert!(matches!(run(&table, &mut bad_host, &malformed), Err(VmError::Raw("parameter"))));
     assert!(bad_host.calls.is_empty());
 }
+
+/// MessageExAlt's values stand after its text as ordinary tagged ones, though the catalogue
+/// leaves their kind open [observed: Loot Assist.esp]: seconds, text, a number, a form.
+#[test]
+fn message_ex_alt_reads_its_seconds_text_and_values() {
+    let table = table();
+    let text = b"%.0f made-up things";
+    let body = [&4u16.to_le_bytes()[..], b"z", &0.5f64.to_le_bytes(), &(text.len() as u16).to_le_bytes(), text, b"n\x03\0\0\0r\x01\0"].concat();
+    let bytes = [&0x2738u16.to_le_bytes()[..], &(body.len() as u16).to_le_bytes(), &body].concat();
+    let decoded = fnv_script::decode(&bytes, &table);
+    assert!(decoded.report.issues.is_empty(), "{:?}", decoded.report.issues);
+    let mut host = HostState { refs: vec![0x99], ..Default::default() };
+    run(&table, &mut host, &bytes).unwrap();
+    assert_eq!(host.call_names, ["messageexalt"]);
+    assert_eq!(host.calls[0].1[..2], [XVal::Num(0.5), XVal::Str("3 made-up things".into())]);
+}

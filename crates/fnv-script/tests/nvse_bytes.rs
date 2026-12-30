@@ -407,6 +407,37 @@ fn a_number_with_a_fraction_and_a_global_are_read() {
 }
 
 #[test]
+fn a_box_and_a_call_on_a_value_are_read() {
+    let value = |t: &[u8]| {
+        let (p, r) = run(&gamemode(&stmt(0x1539, &args(&[&cat(&[&v(1, 1), t, &[0x00]])]))));
+        match &p.blocks[0].body[..] {
+            [Stmt::Let { expr: XExpr::Assign { value, .. } }] => Ok((**value).clone()),
+            _ => Err(r.issues.iter().map(|i| i.detail.clone()).collect::<Vec<_>>().join("; ")),
+        }
+    };
+    // `let iA := &rRef`.
+    assert_eq!(value(&cat(&[&v(4, 4), &[0x25]])), Ok(XExpr::Unary { op: XUnary::Box, e: Box::new(refvar(4)) }));
+    // `let iA := (aArr[iB]).GetAmmo`, its length counting itself.
+    let element = cat(&[&v(3, 5), &v(1, 2), &[0x18]]);
+    let mut call = x(0, 0x140D, &[0, 0]);
+    call[0] = b'x';
+    call[5] = 4;
+    let got = value(&cat(&[&element, &call, &[0x28]])).unwrap();
+    let XExpr::Call { call: XCall { on: Some(on), args: given, .. } } = &got else { panic!("{got:?}") };
+    assert_eq!(**on, bin(XOp::Subscript, var(5), var(2)));
+    assert!(given.is_empty());
+    // Without the joining byte, without a value, or with a reference of its own: left unread.
+    assert!(value(&cat(&[&element, &call])).unwrap_err().contains("joins them"));
+    assert!(value(&cat(&[&element, &call, &[0x0E]])).unwrap_err().contains("joins them"));
+    call[1] = 1;
+    assert!(value(&cat(&[&element, &call, &[0x28]])).unwrap_err().contains("reference 1"));
+    let mut alone = x(0, 0x140D, &[0, 0]);
+    alone[0] = b'x';
+    let (_, r) = run(&gamemode(&stmt(0x1539, &args(&[&cat(&[&alone, &[0x28]])]))));
+    assert!(r.issues.iter().any(|i| i.detail.contains("no value before it")), "{:?}", r.issues);
+}
+
+#[test]
 fn a_variable_token_of_type_zero_reads_as_the_other_types_do() {
     // `let fA := fA + rRef.GetActorValue Health`, its float written with type 00, as a
     // released plugin holds one before a call token.
@@ -437,11 +468,11 @@ fn a_variable_of_another_script_is_reached_through_its_reference() {
 
 #[test]
 fn every_recorded_operator_byte_has_one_meaning_and_operands_are_not_operators() {
-    for b in *b"VBRSXFZG" {
+    for b in *b"VBRSXxFZG" {
         assert!(xnvse::operator(b).is_none(), "{}", b as char);
     }
     let known: Vec<u8> = (0..=255u8).filter(|&b| xnvse::operator(b).is_some()).collect();
-    assert_eq!(known, vec![0x00, 0x01, 0x02, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x18, 0x1A, 0x1B, 0x1C, 0x1D, 0x1E, 0x20, 0x22]);
+    assert_eq!(known, vec![0x00, 0x01, 0x02, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x18, 0x1A, 0x1B, 0x1C, 0x1D, 0x1E, 0x20, 0x22, 0x25]);
 }
 
 // ------------------------------------------------------------------ round trip

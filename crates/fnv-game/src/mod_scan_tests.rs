@@ -291,3 +291,13 @@ fn findings_are_put_together_by_mod() {
     let lines = r.lines(&owner);
     assert_eq!(lines[..4], ["2 mods not working in full because of NVForever", "Climbing Mod (Climb.dll): one", "Climbing Mod (Climbing.esp): two", "Other.esp: three"]);
 }
+
+/// The log names what keeps the first unread piece from being read, not only how many there are.
+#[test]
+fn how_a_script_runs_from_its_bytes_names_the_first_unread_piece() {
+    let why = Some("statement 2: misplaced_scriptname ".trim_end().to_string());
+    let read = |unread| BytesRead { unread, why: why.clone(), ..BytesRead::default() }.to_string();
+    assert_eq!(read(1), "runs from its compiled form but for 1 piece, statement 2: misplaced_scriptname");
+    assert_eq!(read(4), "runs from its compiled form but for 4 pieces, first statement 2: misplaced_scriptname");
+    assert_eq!(BytesRead { unread: 3, ..BytesRead::default() }.to_string(), "runs from its compiled form but for 3 pieces");
+}

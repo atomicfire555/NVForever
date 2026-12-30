@@ -208,6 +208,8 @@ pub struct BytesRead {
     pub unnumbered: bool,
     /// Of those, ones no table here has a name for: a plugin NVForever knows nothing of.
     pub unnamed: bool,
+    /// What keeps the first unread piece from being read, for the log.
+    pub why: Option<String>,
 }
 
 impl BytesRead {
@@ -215,7 +217,7 @@ impl BytesRead {
         let strange: Vec<u16> = callees(program)
             .map(|(calls, _)| calls.into_keys().filter_map(|c| if let Callee::Opcode(op) = c { Some(op) } else { None }).filter(|op| table.get(*op).is_none() && table.ext_name(*op).is_none()).collect())
             .unwrap_or_default();
-        BytesRead { empty, unread: raw, unnumbered: !strange.is_empty(), unnamed: strange.iter().any(|op| crate::command_opcodes::opcode_names(u32::from(*op)).is_empty()) }
+        BytesRead { empty, unread: raw, unnumbered: !strange.is_empty(), unnamed: strange.iter().any(|op| crate::command_opcodes::opcode_names(u32::from(*op)).is_empty()), why: None }
     }
 
     /// Some of it does not run from the bytes.
@@ -231,7 +233,10 @@ impl std::fmt::Display for BytesRead {
             (true, ..) => write!(f, "the plugin holds no compiled form of it"),
             (_, 0, false) => write!(f, "runs whole from its compiled form"),
             (_, 0, true) => write!(f, "runs from its compiled form but for commands of unknown numbers"),
-            (_, n, _) => write!(f, "runs from its compiled form but for {n} pieces"),
+            (_, n, _) => {
+                write!(f, "runs from its compiled form but for {n} piece{}", if n == 1 { "" } else { "s" })?;
+                self.why.as_ref().map_or(Ok(()), |w| write!(f, ", {}{w}", if n == 1 { "" } else { "first " }))
+            }
         }
     }
 }

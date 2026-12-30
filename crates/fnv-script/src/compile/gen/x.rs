@@ -733,8 +733,11 @@ impl Gen<'_> {
             // as a space does), so there the comma also comes
             // before a first argument the function can go without [observed: Universal
             // Item Sorter.esp 1.2.5 ships a `set` line with a comma between GetWeaponSkill
-            // and its one optional argument, with compiled bytes].
-            let leading = args.is_empty() && (self.first_param_required(f) || self.set_line) && starts_operand(p.peek2());
+            // and its one optional argument, with compiled bytes]. Nor does a call that is not
+            // itself an argument or in parentheses stand in one (`aList = Ref.Fn, 0`)
+            // [observed: Loot Assist.esp, whose compiled bytes hold the 0 as its argument].
+            let listed = self.in_args || self.in_paren;
+            let leading = args.is_empty() && (self.first_param_required(f) || self.set_line || !listed) && starts_operand(p.peek2());
             if (!args.is_empty() || leading) && p.peek().is_some_and(|t| t.kind == XKind::Comma) {
                 p.next();
                 comma = true;

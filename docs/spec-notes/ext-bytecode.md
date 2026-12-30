@@ -111,16 +111,22 @@ Operators, one byte each [observed]:
 | 04 | `==` | Frontier | 1e | `/=` | 04 |
 | 05 | `!=` | Frontier | 20 | `-=` | 04, 05 |
 | 14 | unary `-` | Frontier | 22 | unary `*` (unbox) | Frontier |
+| 25 | unary `&` (box) | Loot Assist | | | |
 
 "Frontier": The Frontier's own plugin, 2026-12-29, statements of it whose bytes and source
-stand in the same unit, each operator in the place its source line has it.
+stand in the same unit, each operator in the place its source line has it. "Loot Assist": the
+same, from Loot Assist.esp, 2026-12-30.
+
+A call on a value (`rA = (aList[i]).Fn`) is `x`, u16 0, the opcode and the parameters with their
+length as `X` has them, after the value's own tokens, and a byte 28 right after it [observed:
+Loot Assist, one case, on an array element]. Read only in that order.
 
 The observed bytes 01, 02, 04 to 07, 0e, 14 and 15 count through the operator table of
 ext-syntax.md §2 in its order (`||` `&&` `:` `==` `!=` `>` `<` `>=` `<=` `|` `&` `<<` `>>` `+`
 `-` `*` `/` `%` `^` unary `-` `!`), with as many bytes between them as the table has
 operators. So the ones between are read by their place [hypothesis: nine fixed points, no gap
 left over]: 08 `>=`, 09 `<=`, 0a `|`, 0b `&`, 0c `<<`, 0d `>>`, 0f `-`, 10 `*`, 11 `/`, 12 `%`,
-13 `^`. 03 (`:`), 16, 17, 19, 1f, 21 and from 23 on stay unread.
+13 `^`. 03 (`:`), 16, 17, 19, 1f, 21, 23, 24 and from 26 on stay unread.
 
 What the order shows:
 - `iA || iB && iC` → `V V V 02 01`: **`&&` binds tighter than `||`** [observed: case 21].
@@ -212,7 +218,7 @@ or full-mod execution result.
 ## 8. Open
 
 Integers over 255 (`B` only covers small ones here); the meaning of the `01`
-prefix and of `while`'s jump; other operators (`:`, `::`, `->`, `#`, box, `^=`), and a case for
+prefix and of `while`'s jump; other operators (`:`, `::`, `->`, `#`, `^=`), and a case for
 each one read by its place (§3); more user-function parameter lists.
 The expression probes' compiled scripts in the same plugin cover most of these and can be
 read the same way.
@@ -241,6 +247,9 @@ The decoder preserves the raw payload for commands
 with axis, actor-value, unknown, other, array or variable operands, whose
 classic extender encoding the catalogue does not establish, and
 continues to defer SpawnTempParticle's native layout (`ext-itr.md`, #5737).
+MessageExAlt is read though the catalogue leaves the kind of its values open: a tagged number,
+the length-prefixed text, then tagged values [observed: Loot Assist.esp, 2026-12-30, two calls
+whose bytes and source stand in the same unit].
 Decoded arguments go to the
 existing named implementations. A classic statement can call an extender that
 returns text. A classic numeric expression still applies vanilla value conversion
@@ -275,7 +284,7 @@ only what §1-§5 record:
 - the statements of §1 (0x154D/0x154E as statements that do nothing);
 - an argument block as a count byte, then per argument a u16 length counting itself and
   a postfix expression [hypothesis: `01` is that count, §1];
-- the tokens `V` `B` `R` `S` `X` `F` and the operator bytes of §3; a `V` token's second
+- the tokens `V` `B` `R` `S` `X` `x` `F` and the operator bytes of §3; a `V` token's second
   field is the reference another script's variable is reached through, 0 for the unit's own
   (§3); its type byte 4 marks a `ref`;
 - a call token's parameters as an argument block, a classic block, or a classic block

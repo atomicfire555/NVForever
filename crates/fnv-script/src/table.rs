@@ -480,7 +480,10 @@ impl FunctionTable {
             // No classic layout is established here for untagged axis or actor-value
             // arguments, nor for kinds the catalogue cannot place (`unknown`,
             // `other`, `array`, `variable`): a guessed layout must not dispatch.
-            if opcode == 0x40DE || function.params.iter().any(|param| {
+            // MessageExAlt's values after its text are tagged like any other [observed:
+            // Loot Assist.esp, ext-bytecode.md "Classic extender calls"].
+            let values_known = name == "MessageExAlt";
+            if opcode == 0x40DE || !values_known && function.params.iter().any(|param| {
                 matches!(param.kind.as_str(), "axis" | "actor_value" | "unknown" | "other" | "array" | "variable")
             }) {
                 continue;

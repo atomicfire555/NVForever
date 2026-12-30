@@ -205,6 +205,26 @@ fn a_surplus_argument_after_a_comma_is_dropped_with_it() {
 }
 
 #[test]
+fn a_comma_before_an_optional_first_argument_is_not_a_surplus_one() {
+    let table = table();
+    let args = |line: &str| {
+        let source = format!("array_var aOwned\nBegin GameMode\n{line}\nEnd");
+        let seed = fnv_script::compile::Seed { variables: &[], refs: &[], unknown_calls: true };
+        let compiled = fnv_script::compile::compile(&source, &table, &Names, Some(seed));
+        assert!(compiled.errors().next().is_none(), "{line}: {:?}", compiled.diags);
+        let program = decode(&compiled.bytes, &table).program;
+        let [Stmt::Let { expr: fnv_script::ir::XExpr::Assign { value, .. } }] = &program.blocks[0].body[..] else { panic!("{program:?}") };
+        let fnv_script::ir::XExpr::Call { call } = &**value else { panic!("{value:?}") };
+        call.args.len()
+    };
+    assert_eq!(args("aOwned = player.GetAllItems, 0"), 1);
+    assert_eq!(args("let aOwned := player.GetAllItems, 0, 1"), 2);
+    assert_eq!(args("let aOwned := player.GetAllItems"), 0);
+    // In a list the comma still starts the next element.
+    assert_eq!(args("let aOwned := ar_List player.GetAllItems, 0"), 2);
+}
+
+#[test]
 fn a_let_of_a_lone_call_runs_in_a_plugins_source_and_nowhere_else() {
     let table = table();
     let source = "Begin GameMode\nlet player.IsAnimPlayingEx 2 3 0\nEnd";
