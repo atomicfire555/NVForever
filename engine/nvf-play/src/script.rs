@@ -799,7 +799,8 @@ fn source_compile_mode(unattended: bool) {
 
 /// The game INI text the script VM's INI functions read (`fnv_extender::nvse_settings`),
 /// lowest precedence first. `--mo2` sets the profile's own INIs and `initweaks.ini`
-/// (#1526 phase 2b). The LAND default is added below these layers at load.
+/// (#1526 phase 2b). The game folder's own defaults are added below these layers at load
+/// ([`ini_texts`]).
 static INI_TEXTS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
 /// Give the script VM the game INI text to read (start-up, before the scripts load).
@@ -807,11 +808,23 @@ pub fn set_ini_texts(texts: Vec<String>) {
     *INI_TEXTS.lock().unwrap_or_else(|e| e.into_inner()) = texts;
 }
 
-/// Seed only this native setting, below the profile and its tweaks.
+/// This native setting always has a value, below the profile and its tweaks.
 fn landscape_ini(defaults: &str) -> String {
     let value = fnv_install::mo2::ini_value(defaults, "Landscape", "fLandFriction")
         .and_then(|s| s.parse::<f32>().ok()).unwrap_or(2.5);
     format!("[Landscape]\nfLandFriction={value}")
+}
+
+/// The layers below the profile's: the game folder's `Fallout_default.ini` as it is, which
+/// the original makes its `Fallout.ini` from on a first start [documented: community INI
+/// guides], then [`landscape_ini`]. Without them a script that asks for a setting while no
+/// Mod Organizer 2 profile was named read -1, "no such setting": a mod that checks
+/// `uGridsToLoad:General` told the player to set it to 5 on every load [observed: a user's
+/// report, 2026-12-29]. The player's own `Fallout.ini` in `My Games\FalloutNV` is not read:
+/// NVForever loads its own cells by its own settings, 5 by 5 [design].
+fn default_ini_layers(defaults: String) -> Vec<String> {
+    let landscape = landscape_ini(&defaults);
+    vec![defaults, landscape]
 }
 
 pub(crate) fn ini_texts() -> Vec<String> {
@@ -819,9 +832,33 @@ pub(crate) fn ini_texts() -> Vec<String> {
         .and_then(|data| fnv_install::child_ci(data.parent()?, "Fallout_default.ini"))
         .and_then(|path| std::fs::read(path).ok())
         .unwrap_or_default();
-    let mut texts = vec![landscape_ini(&String::from_utf8_lossy(&defaults))];
+    let mut texts = default_ini_layers(String::from_utf8_lossy(&defaults).into_owned());
     texts.extend(INI_TEXTS.lock().unwrap_or_else(|e| e.into_inner()).iter().cloned());
     texts
+}
+
+/// Without a profile a script reads the game folder's own defaults, and the profile's
+/// values above them.
+#[test]
+fn a_script_reads_the_games_default_ini_below_the_profiles() {
+    use fnv_script::vm::XVal;
+    let read = |texts: Vec<String>, name: &str| {
+        let mut script = ScriptState::over_plugins_with(&[], |data| data.ini_texts = texts);
+        let game = &mut script.rt.as_mut().unwrap().game;
+        match fnv_extender::nvse::call(game, &fnv_game::game::RunCtx::default(), "getnumericinisetting", None, &[XVal::Str(name.into())]).unwrap().unwrap() {
+            XVal::Num(n) => n,
+            other => panic!("{other:?}"),
+        }
+    };
+    let defaults = || default_ini_layers("[General]\r\nuGridsToLoad=5\r\n[Landscape]\r\nfLandFriction=2.0\r\n".into());
+    assert_eq!(read(defaults(), "uGridsToLoad:General"), 5.0);
+    assert_eq!(read(defaults(), "fLandFriction:Landscape"), 2.0);
+    let mut profile = defaults();
+    profile.push("[General]\nuGridsToLoad=7\n".into());
+    assert_eq!(read(profile, "uGridsToLoad:General"), 7.0);
+    // No such file: as before.
+    assert_eq!(read(default_ini_layers(String::new()), "uGridsToLoad:General"), -1.0);
+    assert_eq!(read(default_ini_layers(String::new()), "fLandFriction:Landscape"), 2.5);
 }
 
 #[test]
@@ -857,7 +894,7 @@ fn start_loading(d: PlayData, refs: &'static RefTable) -> Receiver<Loaded> {
                 if d.index.merge_region_lists {
                     data.enable_hnvse_region_merge(d.lo, d.schema);
                 }
-                // The LAND default followed by any profile INIs and tweaks.
+                // The game folder's defaults followed by any profile INIs and tweaks.
                 data.ini_texts = ini_texts();
                 // The co-op perks (fnv_game::coop_perks): NVForever's own records.
                 fnv_game::coop_perks::add(&mut data);

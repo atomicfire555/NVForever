@@ -1658,6 +1658,13 @@ struct Core {
     /// Actors bound for the loaded cells taken in and not yet put at their package's
     /// place ([`Self::place_bound`]).
     bound_pending: Vec<FormId>,
+    /// Persistent actors placed in an exterior cell with a package that sends them to talk
+    /// to the player wherever the player is, built the first time it is asked
+    /// ([`Self::take_seekers`]).
+    seekers: Option<Vec<FormId>>,
+    /// Those still to be asked in this round, and the game time the round began.
+    seekers_round: Vec<FormId>,
+    seekers_round_at: f64,
     clock: Clock,
     /// The game's clock was set and its periodic choice switched on.
     prepared: bool,
@@ -2189,6 +2196,35 @@ fn bound_index(game: &Game) -> HashMap<FormId, Vec<FormId>> {
     out
 }
 
+/// Whether `def` sends `actor` to talk to the player from wherever it is
+/// ([`Core::take_seekers`]): a Dialogue package aimed at the player without a wait location
+/// (it stays at one, `fnv_ai::process`) or a trigger location (the player would have to
+/// come into that first).
+fn seeks_player(game: &Game, actor: FormId, def: &fnv_game::package::PackageDef) -> bool {
+    def.ty == fnv_game::package::PackageType::Dialogue && def.location.is_none() && def.location2.is_none() && game.package_target(actor, def) == Some(FormId::PLAYER_REF)
+}
+
+/// Every persistent actor placed in an exterior cell with a package in its list that
+/// [`seeks_player`], in FormID order ([`Core::take_seekers`]).
+fn seekers(game: &Game) -> Vec<FormId> {
+    let refs = game.world.placed;
+    let mut out: Vec<FormId> = refs
+        .refs
+        .iter()
+        .filter(|(id, r)| is_persistent_actor(refs, **id) && r.cell.is_some_and(|c| refs.world_of(c).is_some()))
+        .map(|(id, _)| *id)
+        .filter(|id| game.package_list(*id).iter().filter_map(|p| game.package_def(p)).any(|d| seeks_player(game, *id, d)))
+        .collect();
+    out.sort();
+    out
+}
+
+/// How many actors [`Core::take_seekers`] asks a frame, and the least seconds between two
+/// rounds of asking all of them [our choice: an answer within a few seconds is soon enough
+/// for a walk of minutes].
+const SEEKERS_A_FRAME: usize = 4;
+const SEEKERS_ROUND_SECONDS: f64 = 1.0;
+
 fn is_actor(refs: &RefTable, id: FormId) -> bool {
     refs.get(id).is_some_and(|r| matches!(&r.sig, b"ACHR" | b"ACRE"))
 }
@@ -2326,6 +2362,9 @@ impl Residents {
             loaded_seen: BTreeSet::new(),
             bound_index: None,
             bound_seen: BTreeSet::new(),
+            seekers: None,
+            seekers_round: Vec::new(),
+            seekers_round_at: f64::NEG_INFINITY,
             bound_pending: Vec::new(),
             clock,
             prepared: false,
@@ -3292,6 +3331,7 @@ impl Core {
     fn take_other_placements(&mut self, game: &mut Game) {
         self.take_placed_elsewhere(game);
         self.take_bound_here(game);
+        self.take_seekers(game);
     }
 
     /// With `all`: the placed actors that stand in a loaded cell other than the one they
@@ -3356,6 +3396,57 @@ impl Core {
             self.bound_pending.push(id);
             let label = self.list.last().map_or_else(|| id.to_string(), |r| r.label.clone());
             info!("ai [{}] {label}: placed elsewhere, its package {} leads into {}, loaded now: a resident from where it was placed", self.clock_text, game.data.name(package), game.data.name(cell));
+        }
+    }
+
+    /// With `all`: the persistent actors standing somewhere in the player's worldspace, in
+    /// a cell never loaded, whose package now sends them to talk to the player: residents
+    /// from where they stand, so the low process walks them over (`fnv_ai::process`, a
+    /// Dialogue package without a wait location). Only actors a script moved, or whose cell
+    /// had loaded, came before; one placed out there by a mod, whose conditions pass once
+    /// the player has a level or a quest stage, stood in its cell for good, and whatever its
+    /// conversation gives (a quest, a map marker) never came with it [observed: a user's
+    /// report of a mod's recruiter, 2026-12-29]. [design: the original processes every
+    /// persistent actor at the Low level (see [`Self::take_bound_here`]), and its Malcolm
+    /// Holmes goes to the player across the Mojave from cells the player was never in,
+    /// docs/spec-notes/ai-observer.md §13; ours: only within the worldspace, as a way
+    /// through doors into it would be looked for on every navmesh.] Its list is asked for
+    /// the package a few actors a frame, and only the one it would choose now counts.
+    fn take_seekers(&mut self, game: &mut Game) {
+        if self.seekers_round.is_empty() {
+            if (game.time - self.seekers_round_at).abs() < SEEKERS_ROUND_SECONDS {
+                return;
+            }
+            self.seekers_round_at = game.time;
+            let mut round = self.seekers.get_or_insert_with(|| seekers(game)).clone();
+            // A package a script gave (AddScriptPackage) is in no list.
+            let given: Vec<FormId> = game
+                .extra
+                .iter()
+                .filter(|(id, e)| e.script_package.is_some_and(|p| game.package_def(&p).is_some_and(|d| seeks_player(game, **id, d))) && is_persistent_actor(game.world.placed, **id))
+                .map(|(id, _)| *id)
+                .collect();
+            round.extend(given);
+            round.retain(|id| !self.known.contains(&id.0));
+            // Asked from the end.
+            round.sort_by(|a, b| b.cmp(a));
+            round.dedup();
+            self.seekers_round = round;
+        }
+        let Some(player @ Space::World(_)) = fnv_ai::goal::place_of_ref(game, FormId::PLAYER_REF).map(|p| p.space) else { return };
+        let left = self.seekers_round.len().saturating_sub(SEEKERS_A_FRAME);
+        for id in self.seekers_round.split_off(left).into_iter().rev() {
+            if self.known.contains(&id.0) || !game.world.is_enabled(id).unwrap_or(false) || game.is_dead(id) || game.no_low_level_processing(id) {
+                continue;
+            }
+            let Some(at) = fnv_ai::goal::place_of_ref(game, id).filter(|p| p.space == player) else { continue };
+            let Some(package) = game.select_package(id) else { continue };
+            if !game.package_def(&package).is_some_and(|d| seeks_player(game, id, d)) {
+                continue;
+            }
+            self.add(game.world.placed, id, None);
+            let label = self.list.last().map_or_else(|| id.to_string(), |r| r.label.clone());
+            info!("ai [{}] {label}: at ({:.0}, {:.0}, {:.0}), its package {} sends it to talk to the player: a resident from there", self.clock_text, at.pos[0], at.pos[1], at.pos[2], game.data.name(package));
         }
     }
 
@@ -7850,3 +7941,7 @@ mod wait_door_tests;
 #[cfg(test)]
 #[path = "residents/moved_seat_tests.rs"]
 mod moved_seat_tests;
+
+#[cfg(test)]
+#[path = "residents/seeker_tests.rs"]
+mod seeker_tests;

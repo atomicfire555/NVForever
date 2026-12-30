@@ -1069,6 +1069,21 @@ in `crates/fnv-ai/tests/carry.rs` ("process levels") and `cell_buffer.rs`.
   and the package is set aside (§5.2); Holmes's own package also needs the player in
   WastelandNV.
 
+- **Actors placed far away that go to the player** (2026-12-29, a user's report of a mod
+  whose recruiter, and the map marker he gives, never came): the AI only knew the actors of
+  cells that had loaded, of interiors one door away, those a script moved and those whose
+  package leads into a loaded cell (#5452). A persistent actor in a cell the player has never
+  been near, whose Dialogue package is aimed at the player and passes its conditions (a level,
+  a quest stage), stood there for good. Now it is handed over where it stands and the low
+  process walks it to the player as it does Holmes (above) [design: the original processes
+  every persistent actor at the Low level; hypothesis: that this covers one never loaded].
+  Only a Dialogue package without a wait and a trigger location counts, from the actor's list
+  or given by a script; only for a persistent, enabled, living actor without "No Low Level
+  Processing" that stands in the player's own exterior worldspace; and only when it is the
+  package the actor would choose now. All of them are asked once every few seconds, four a
+  frame at most (`ResidentsCore::take_seekers`; `residents/seeker_tests.rs`). The log says
+  "its package … sends it to talk to the player: a resident from there".
+
 - **Persistent actors behind child-worldspace doors (#3052)**
   [design, #3052]:
   - Behind a setting, off by default [design, maintainer decision 2026-12-13 on #4286]:

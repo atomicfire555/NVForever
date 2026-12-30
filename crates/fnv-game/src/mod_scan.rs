@@ -354,6 +354,10 @@ pub fn loaded(data: &GameData, ours: &(dyn Fn(&str) -> bool + Sync)) -> Loaded {
         looked.insert(&u.key);
         for name in &u.unknown_functions {
             if let Some(cause) = unknown_name(name, &u.bytes) {
+                // What keeps the bytes from settling it, for whoever reads the log.
+                if cause == Cause::Unsure {
+                    tracing::info!("mod scan: nothing here knows the word {name} in {}; the script {}", u.key, u.bytes);
+                }
                 add_gap(&mut out.gaps, &u.plugin, name, cause, &u.key);
             }
         }

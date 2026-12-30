@@ -66,16 +66,32 @@ pub enum XOperator {
     Arrow,
 }
 
-/// The operator a byte stands for, when ext-bytecode.md §3 records it.
+/// The operator a byte stands for, when ext-bytecode.md §3 records it: observed ones by
+/// their case or the plugin they stand in, the others by their place in the operator table
+/// between observed ones [hypothesis].
 pub fn operator(b: u8) -> Option<XOperator> {
     use XOperator::*;
     Some(match b {
         0x00 => Assign(XAssign::Set),   // case 01
         0x01 => Binary(XOp::Or),        // case 21
         0x02 => Binary(XOp::And),       // case 21
+        0x04 => Binary(XOp::Eq),        // The Frontier
+        0x05 => Binary(XOp::Ne),        // The Frontier
         0x06 => Binary(XOp::Gt),        // case 08
         0x07 => Binary(XOp::Lt),        // case 07
+        0x08 => Binary(XOp::Ge),        // by its place
+        0x09 => Binary(XOp::Le),        // by its place
+        0x0A => Binary(XOp::BitOr),     // by its place
+        0x0B => Binary(XOp::BitAnd),    // by its place
+        0x0C => Binary(XOp::Shl),       // by its place
+        0x0D => Binary(XOp::Shr),       // by its place
         0x0E => Binary(XOp::Add),       // cases 15, 20
+        0x0F => Binary(XOp::Sub),       // by its place
+        0x10 => Binary(XOp::Mul),       // by its place
+        0x11 => Binary(XOp::Div),       // by its place
+        0x12 => Binary(XOp::Mod),       // by its place
+        0x13 => Binary(XOp::Pow),       // by its place
+        0x14 => Unary(XUnary::Neg),     // The Frontier
         0x15 => Unary(XUnary::Not),     // case 06
         0x18 => Binary(XOp::Subscript), // cases 10, 13
         0x1A => Arrow,                  // cases 10, 11
@@ -84,6 +100,7 @@ pub fn operator(b: u8) -> Option<XOperator> {
         0x1D => Assign(XAssign::Mul),   // case 04
         0x1E => Assign(XAssign::Div),   // case 04
         0x20 => Assign(XAssign::Sub),   // cases 04, 05
+        0x22 => Unary(XUnary::Unbox),   // The Frontier
         _ => return None,
     })
 }
@@ -95,6 +112,8 @@ const T_REF: u8 = b'R';
 const T_STR: u8 = b'S';
 const T_CALL: u8 = b'X';
 const T_LAMBDA: u8 = b'F';
+const T_FLOAT: u8 = b'Z';
+const T_GLOBAL: u8 = b'G';
 
 /// A parsed expression: a value, or a `foreach` head (`var <- source`).
 enum Parsed {
@@ -153,8 +172,8 @@ fn expression(c: &mut Ctx<'_>, b: &[u8], base: usize, arrow_ok: bool) -> Result<
                 let ty = r.u8().ok_or_else(|| short(&r))?;
                 let on = r.u16().ok_or_else(|| short(&r))?;
                 let index = r.u16().ok_or_else(|| short(&r))?;
-                if !(1..=4).contains(&ty) {
-                    return err(at, format!("variable token of type {ty} (1-4 are recorded)"));
+                if !(0..=4).contains(&ty) {
+                    return err(at, format!("variable token of type {ty} (0-4 are recorded)"));
                 }
                 // Another script's variable (`Quest.var`): the second field is the reference
                 // list entry it is reached through, and its type is not in this unit's list
@@ -166,6 +185,16 @@ fn expression(c: &mut Ctx<'_>, b: &[u8], base: usize, arrow_ok: bool) -> Result<
             T_BYTE => {
                 let v = r.u8().ok_or_else(|| short(&r))?;
                 push_node(&mut stack, at, XExpr::Num { value: f64::from(v), text: v.to_string() }, 1)?;
+            }
+            T_FLOAT => {
+                let b = r.take(8).ok_or_else(|| short(&r))?;
+                let v = f64::from_le_bytes(b.try_into().expect("eight bytes"));
+                push_node(&mut stack, at, XExpr::Num { value: v, text: v.to_string() }, 1)?;
+            }
+            T_GLOBAL => {
+                let idx = r.u16().ok_or_else(|| short(&r))?;
+                let var = VarRef { on: None, var: VarSlot::Global { global: RefIndex(idx) } };
+                push_node(&mut stack, at, XExpr::Var { var, form: false }, 1)?;
             }
             T_REF => {
                 let idx = r.u16().ok_or_else(|| short(&r))?;

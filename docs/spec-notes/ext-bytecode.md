@@ -67,6 +67,8 @@ A binary postfix (reverse Polish) stream, unlike the base game's ASCII expressio
 |---|---|---|---|
 | 0x56 `V` | variable | type byte, u16 0, u16 variable index | [observed: all] |
 | 0x42 `B` | small integer literal | one byte | [observed: cases 01–09, 13, 16, 17] |
+| 0x5A `Z` | other number | 8 bytes, a double | [observed: "Frontier" below, a `Call` with a fraction] |
+| 0x47 `G` | global variable | u16 index into the script's references | [observed: the same, a `Call` with a global] |
 | 0x52 `R` | reference-list entry | u16 index into the script's references | [observed: cases 10, 11, 13, 16] |
 | 0x53 `S` | string literal | u16 length, the characters | [observed: cases 10, 12] |
 | 0x58 `X` | function call | u16 calling reference (0 none), u16 opcode, u16 parameter bytes, parameters | [observed: cases 06, 10, 12, 13, 16, 20] |
@@ -91,7 +93,10 @@ line it was compiled from is one that NVForever's compiler refused as `let` with
 assignment, so the editor took it [observed: the same log]. The call runs [hypothesis].
 
 The variable token's type byte: **01 number, 02 string, 03 array, 04 ref** [observed:
-cases 12 (string), 10 and 13 (array), 11 (ref), the int cases]. Floats: not covered.
+cases 12 (string), 10 and 13 (array), 11 (ref), the int cases]. **00 is a float** [observed: 2026-12-29, The
+Frontier's plugin, whose `float` variables on the left of a `let` stand so, the units' bytes
+laid beside their own source]; Loot Assist (SCPT 0x00222B) holds one too [observed: a user's
+log].
 
 Operators, one byte each [observed]:
 
@@ -103,8 +108,19 @@ Operators, one byte each [observed]:
 | 06 | `>` | 08 | 1b | `$` | 07 |
 | 07 | `<` | 07 | 1c | `+=` | 04, 05 |
 | 0e | `+` | 15, 20 | 1d | `*=` | 04 |
-|  |  |  | 1e | `/=` | 04 |
-|  |  |  | 20 | `-=` | 04, 05 |
+| 04 | `==` | Frontier | 1e | `/=` | 04 |
+| 05 | `!=` | Frontier | 20 | `-=` | 04, 05 |
+| 14 | unary `-` | Frontier | 22 | unary `*` (unbox) | Frontier |
+
+"Frontier": The Frontier's own plugin, 2026-12-29, statements of it whose bytes and source
+stand in the same unit, each operator in the place its source line has it.
+
+The observed bytes 01, 02, 04 to 07, 0e, 14 and 15 count through the operator table of
+ext-syntax.md §2 in its order (`||` `&&` `:` `==` `!=` `>` `<` `>=` `<=` `|` `&` `<<` `>>` `+`
+`-` `*` `/` `%` `^` unary `-` `!`), with as many bytes between them as the table has
+operators. So the ones between are read by their place [hypothesis: nine fixed points, no gap
+left over]: 08 `>=`, 09 `<=`, 0a `|`, 0b `&`, 0c `<<`, 0d `>>`, 0f `-`, 10 `*`, 11 `/`, 12 `%`,
+13 `^`. 03 (`:`), 16, 17, 19, 1f, 21 and from 23 on stay unread.
 
 What the order shows:
 - `iA || iB && iC` → `V V V 02 01`: **`&&` binds tighter than `||`** [observed: case 21].
@@ -195,9 +211,9 @@ or full-mod execution result.
 
 ## 8. Open
 
-Float literals (`B` only covers small integers here); the meaning of the `01` prefix and
-of `while`'s jump; other operators (`-`, `*`, `/`, `%`, `^`, `==`, `!=`, `<=`, `>=`, bit
-operators, `::`, `->`, `#`, unary `-`, box/unbox); more user-function parameter lists.
+Integers over 255 (`B` only covers small ones here); the meaning of the `01`
+prefix and of `while`'s jump; other operators (`:`, `::`, `->`, `#`, box, `^=`), and a case for
+each one read by its place (§3); more user-function parameter lists.
 The expression probes' compiled scripts in the same plugin cover most of these and can be
 read the same way.
 
@@ -276,7 +292,8 @@ Anything else (an unrecorded operator or token byte, a length that does not fit,
 byte and offset. A unit whose bytes use these forms and that has source still runs from
 its source (`c.nvse > 0` in `compile_picked`); the reading serves units without
 source and those whose source does not compile. At load the engine logs every unit
-that still holds unread pieces, with the first reason (`log_unread`).
+that still holds unread pieces, with each different reason and how often it stands there
+(`log_unread`).
 
 #9384 adds `fnvtool ext lineup` to check the reading on a load order's own plugins: for
 every unit with bytes and source that uses these forms, it compares the bytes' tree

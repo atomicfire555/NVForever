@@ -327,14 +327,14 @@ fn compiler_override_markers_do_nothing() {
 
 #[test]
 fn an_unrecorded_operator_keeps_the_statement_raw_and_says_why() {
-    // 0x0F is not in the note's table (it may be `-`, but nothing recorded says so).
-    let e = cat(&[&v(1, 1), &v(1, 2), &byte(1), &[0x0F, 0x00]]);
+    // 0x1F is not in the note's table (it may be `^=`, but nothing recorded says so).
+    let e = cat(&[&v(1, 1), &v(1, 2), &byte(1), &[0x1F, 0x00]]);
     let a = args(&[&e]);
     let (p, r) = run(&gamemode(&stmt(0x1539, &a)));
     assert_eq!(r.raw_statements, 1);
     assert!(matches!(&p.blocks[0].body[..], [Stmt::Raw { opcode: 0x1539, .. }]));
     let i = r.issues.iter().find(|i| i.kind == "nvse_unread").expect("a reason");
-    assert!(i.detail.contains("0x0F"), "{}", i.detail);
+    assert!(i.detail.contains("0x1F"), "{}", i.detail);
 }
 
 #[test]
@@ -378,6 +378,54 @@ fn a_call_length_that_counts_itself_reads_the_same() {
 }
 
 #[test]
+fn comparisons_a_minus_and_an_unbox_read_as_a_released_plugin_writes_them() {
+    let eval = |e: &[u8]| {
+        let b = body(&gamemode(&stmt(0x1539, &args(&[&cat(&[&v(1, 1), e, &[0x00]])]))));
+        let [Stmt::Let { expr: XExpr::Assign { value, .. } }] = &b[..] else { panic!("{b:?}") };
+        (**value).clone()
+    };
+    let un = |op, e| XExpr::Unary { op, e: Box::new(e) };
+    // `iB == 1`, `iB != 1`, `-1`, `*iB`.
+    assert_eq!(eval(&cat(&[&v(1, 2), &byte(1), &[0x04]])), bin(XOp::Eq, var(2), num(1)));
+    assert_eq!(eval(&cat(&[&v(1, 2), &byte(1), &[0x05]])), bin(XOp::Ne, var(2), num(1)));
+    assert_eq!(eval(&cat(&[&byte(1), &[0x14]])), un(XUnary::Neg, num(1)));
+    assert_eq!(eval(&cat(&[&v(1, 2), &[0x22]])), un(XUnary::Unbox, var(2)));
+    // By their place in the operator table: `iB - 1 >= 2`.
+    assert_eq!(eval(&cat(&[&v(1, 2), &byte(1), &[0x0F], &byte(2), &[0x08]])), bin(XOp::Ge, bin(XOp::Sub, var(2), num(1)), num(2)));
+}
+
+#[test]
+fn a_number_with_a_fraction_and_a_global_are_read() {
+    // `let iA := 0.75` and `let iA := gGlobal`, the global the script's third reference.
+    let value = |t: &[u8]| {
+        let b = body(&gamemode(&stmt(0x1539, &args(&[&cat(&[&v(1, 1), t, &[0x00]])]))));
+        let [Stmt::Let { expr: XExpr::Assign { value, .. } }] = &b[..] else { panic!("{b:?}") };
+        (**value).clone()
+    };
+    assert_eq!(value(&cat(&[b"Z", &0.75f64.to_le_bytes()])), XExpr::Num { value: 0.75, text: "0.75".into() });
+    assert_eq!(value(&cat(&[b"G", &u16le(3)])), XExpr::Var { var: VarRef { on: None, var: VarSlot::Global { global: RefIndex(3) } }, form: false });
+}
+
+#[test]
+fn a_variable_token_of_type_zero_reads_as_the_other_types_do() {
+    // `let fA := fA + rRef.GetActorValue Health`, its float written with type 00, as a
+    // released plugin holds one before a call token.
+    let mut f = v(1, 2);
+    f[1] = 0;
+    let health = cat(&[&u16le(1), &u16le(0x10)]);
+    let got = XExpr::Call { call: XCall { on: Some(Box::new(XExpr::Ref { r: RefIndex(1) })), func: FuncId::Opcode(0x100E), args: vec![XExpr::Enum { code: 0x10 }] } };
+    let e = |t: &[u8]| cat(&[t, t, &x(1, 0x100E, &health), &[0x0E, 0x00]]);
+    let zero = body(&gamemode(&stmt(0x1539, &args(&[&e(&f)]))));
+    assert_eq!(zero, body(&gamemode(&stmt(0x1539, &args(&[&e(&v(1, 2))])))));
+    let [Stmt::Let { expr: XExpr::Assign { value, .. } }] = &zero[..] else { panic!("{zero:?}") };
+    assert!(matches!(&**value, XExpr::Binary { op: XOp::Add, r, .. } if **r == got), "{value:?}");
+    // One above the recorded types stays unread.
+    f[1] = 5;
+    let (_, r) = run(&gamemode(&stmt(0x1539, &args(&[&e(&f)]))));
+    assert!(r.issues.iter().any(|i| i.kind == "nvse_unread" && i.detail.contains("type 5")));
+}
+
+#[test]
 fn a_variable_of_another_script_is_reached_through_its_reference() {
     // `let Quest.var := 1`: the token's second field is the reference list entry.
     let mut far = v(1, 6);
@@ -389,11 +437,11 @@ fn a_variable_of_another_script_is_reached_through_its_reference() {
 
 #[test]
 fn every_recorded_operator_byte_has_one_meaning_and_operands_are_not_operators() {
-    for b in *b"VBRSXF" {
+    for b in *b"VBRSXFZG" {
         assert!(xnvse::operator(b).is_none(), "{}", b as char);
     }
     let known: Vec<u8> = (0..=255u8).filter(|&b| xnvse::operator(b).is_some()).collect();
-    assert_eq!(known, vec![0x00, 0x01, 0x02, 0x06, 0x07, 0x0E, 0x15, 0x18, 0x1A, 0x1B, 0x1C, 0x1D, 0x1E, 0x20]);
+    assert_eq!(known, vec![0x00, 0x01, 0x02, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x18, 0x1A, 0x1B, 0x1C, 0x1D, 0x1E, 0x20, 0x22]);
 }
 
 // ------------------------------------------------------------------ round trip
@@ -415,7 +463,7 @@ fn encode(e: &XExpr) -> Vec<u8> {
 
 #[test]
 fn trees_of_recorded_operators_round_trip() {
-    let ops = [XOp::Or, XOp::And, XOp::Gt, XOp::Lt, XOp::Add];
+    let ops = [XOp::Or, XOp::And, XOp::Eq, XOp::Ne, XOp::Gt, XOp::Lt, XOp::Ge, XOp::Le, XOp::Add, XOp::Sub, XOp::Mul, XOp::Div, XOp::Mod, XOp::Pow];
     let mut cases = Vec::new();
     // Every pair of recorded binary operators, both nestings, plus unary and assignments.
     for &a in &ops {

@@ -106,11 +106,33 @@ pub fn calls_unknown(p: &Program, table: &FunctionTable) -> bool {
     stmts(&p.top, table) || p.blocks.iter().any(|b| stmts(&b.body, table))
 }
 
+/// The kinds of issue that leave a piece of a unit unread.
+const UNREAD_KINDS: [&str; 10] = ["nvse_unread", "raw_statement", "raw_token", "raw_params", "native_decode_deferred", "unknown_opcode", "misplaced_scriptname", "end_without_begin", "loop_without_while", "nested_too_deep"];
+
+/// Why pieces of `issues`' unit stay unread: each different reason once, in the order they
+/// first came, with the statement of its first piece and how many pieces it holds back. The
+/// place in the bytes and the bytes after it differ from piece to piece and do not make a
+/// reason another one, so one build's log names everything that is left to record, not only
+/// what stops the first piece.
+fn unread_reasons(issues: &[fnv_script::decode::Issue]) -> Vec<(String, usize)> {
+    let mut out: Vec<(String, String, usize)> = Vec::new();
+    for i in issues.iter().filter(|i| UNREAD_KINDS.contains(&i.kind)) {
+        let what = i.detail.split(" at byte ").next().unwrap_or_default();
+        let key = format!("{} {what}", i.kind);
+        match out.iter_mut().find(|(k, ..)| *k == key) {
+            Some((.., n)) => *n += 1,
+            None => out.push((key, format!("statement {}: {} {}", i.statement, i.kind, i.detail), 1)),
+        }
+    }
+    out.into_iter().map(|(_, text, n)| (text, n)).collect()
+}
+
 /// Log, once at load, every unit that still runs with pieces its bytes could not explain
-/// (after the source compile): its key and the first reason. Those pieces are skipped
-/// when they run (and reported then too); this says up front which units and why.
+/// (after the source compile): its key and each reason ([`unread_reasons`]). Those pieces are
+/// skipped when they run (and reported then too); this says up front which units and why.
 pub fn log_unread(units: &[Compiled], table: &FunctionTable) {
     const LINES: usize = 200;
+    const REASONS: usize = 12;
     let unread: Vec<&Compiled> = units.iter().filter(|c| c.raw > 0).collect();
     if unread.is_empty() {
         return;
@@ -126,10 +148,18 @@ pub fn log_unread(units: &[Compiled], table: &FunctionTable) {
     );
     for c in unread.iter().take(LINES) {
         let d = fnv_script::decode_unit(&c.unit, table);
-        let first = d.report.issues.iter().find(|i| matches!(i.kind, "nvse_unread" | "raw_statement" | "raw_token" | "raw_params" | "native_decode_deferred" | "unknown_opcode" | "misplaced_scriptname" | "end_without_begin" | "loop_without_while" | "nested_too_deep"));
-        let why = first.map(|i| format!("statement {}: {} {}", i.statement, i.kind, i.detail)).unwrap_or_else(|| "no reason recorded".into());
+        let reasons = unread_reasons(&d.report.issues);
         let from = if c.unit.source.is_some() { "has source" } else { "no source" };
-        tracing::warn!("script build: unread pieces: {} ({from}, {} piece(s)): {why}", c.key(), c.raw);
+        let first = reasons.first().map_or("no reason recorded", |(r, _)| r);
+        tracing::warn!("script build: unread pieces: {} ({from}, {} piece(s)): {first}", c.key(), c.raw);
+        if reasons.len() > 1 {
+            for (r, n) in reasons.iter().take(REASONS) {
+                tracing::warn!("script build: unread pieces: {}: {n} time(s): {r}", c.key());
+            }
+            if reasons.len() > REASONS {
+                tracing::warn!("script build: unread pieces: {}: {} more reason(s) not listed", c.key(), reasons.len() - REASONS);
+            }
+        }
     }
     if unread.len() > LINES {
         tracing::warn!("script build: unread pieces: {} more unit(s) not listed", unread.len() - LINES);
@@ -389,6 +419,24 @@ mod tests {
 
     fn unit(key: &str, names: &[&str]) -> SourceUnit {
         SourceUnit { key: key.into(), plugin: "Mod.esp".into(), error: None, unknown_functions: names.iter().map(|n| n.to_string()).collect(), unknown_enums: Vec::new(), bytes: Default::default() }
+    }
+
+    /// Every different reason once, wherever in the bytes it stands, in the order they came.
+    #[test]
+    fn a_units_unread_pieces_are_told_with_every_different_reason() {
+        let issue = |statement, kind, detail: &str| fnv_script::decode::Issue { kind, statement, detail: detail.into() };
+        let issues = [
+            issue(3, "nvse_unread", "operator 0x0F is not recorded at byte 9 (next: 0F00)"),
+            issue(4, "note", "nothing to do with it"),
+            issue(7, "nvse_unread", "operator 0x10 is not recorded at byte 2 (next: 10)"),
+            issue(8, "nvse_unread", "operator 0x0F is not recorded at byte 30 (next: 0F56)"),
+        ];
+        let got = unread_reasons(&issues);
+        assert_eq!(got, [
+            ("statement 3: nvse_unread operator 0x0F is not recorded at byte 9 (next: 0F00)".to_string(), 2),
+            ("statement 7: nvse_unread operator 0x10 is not recorded at byte 2 (next: 10)".to_string(), 1),
+        ]);
+        assert!(unread_reasons(&[]).is_empty());
     }
 
     #[test]
